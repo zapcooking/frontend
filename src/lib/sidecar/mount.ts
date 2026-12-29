@@ -28,7 +28,7 @@ import memeFonts from '$lib/vendor/sidecar/meme-fonts.css?raw';
 import { NDKEvent, NDKRelaySet, type NDKSigner } from '@nostr-dev-kit/ndk';
 import { getCurrentRelays, ndk, PANTRY_RELAY_URL } from '$lib/nostr';
 import { RELAY_SETS } from '$lib/relays/relaySets';
-import { isRecipeEdit, newestDate, withSent, type RecipeBasis } from '$lib/recipeBasis';
+import { isRecipeEdit, newestDate, openedUnchecked, withSent, type RecipeBasis } from '$lib/recipeBasis';
 import { beforePublishing, type FoundVersion } from '$lib/recipeVersions';
 import { signerAsks } from '$lib/services/pantryService';
 import { getOutboxRelays, getOutboxRelaysMany, relayListCache } from '$lib/relayListCache';
@@ -257,14 +257,14 @@ import SmileyIcon from 'phosphor-svelte/lib/Smiley';
 import GlobeIcon from 'phosphor-svelte/lib/Globe';
 import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
 import SparkleIcon from 'phosphor-svelte/lib/Sparkle';
-import LightningIcon from 'phosphor-svelte/lib/Lightning';
+import ZapIcon from '../../components/icons/ZapIcon.svelte';
 import ClockIcon from 'phosphor-svelte/lib/Clock';
 import CalendarBlankIcon from 'phosphor-svelte/lib/CalendarBlank';
 import FolderSimpleIcon from 'phosphor-svelte/lib/FolderSimple';
 import CloudCheckIcon from 'phosphor-svelte/lib/CloudCheck';
 import CloudArrowUpIcon from 'phosphor-svelte/lib/CloudArrowUp';
 import DeviceMobileIcon from 'phosphor-svelte/lib/DeviceMobile';
-import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+import RefreshIcon from '../../components/icons/RefreshIcon.svelte';
 import TrashIcon from 'phosphor-svelte/lib/Trash';
 import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
 import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRight';
@@ -2661,22 +2661,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   let recipeForm: RecipeEditorState = createEmptyRecipeState();
   let recipeDuplicateHref: string | null = null;
   let recipePublished: { naddr: string; title: string } | null = null;
-  // `draftId` is null for a change to a published recipe, which has no draft.
+  // `draftId` is null for a published recipe sent again unchanged, which has no draft.
   let recipeQueued: { draftId: string | null; address: string; naddr: string; title: string } | null = null;
   let recipeExtrasOpen = false;
-  // Changes to a published recipe (/fork) have no draft: they are published or lost.
-  let forkEdited = false;
-  const recipeIsUnsavable = () =>
+  /** A published recipe opened from /fork, with nothing changed: there is nothing to save. */
+  const recipeUntouched = () =>
     currentTab === 'recipes' && !!recipeForm.isFork && !recipePublished;
-  const hasUnsavedFork = () => !!recipeForm.isFork && forkEdited && !recipePublished;
-  /** Before anything that would drop those changes. */
-  function mayLeaveRecipe(): boolean {
-    if (hasUnsavedFork() && !window.confirm('Your changes to this recipe are not saved as a draft. Leave without publishing them?')) {
-      return false;
-    }
-    forkEdited = false;
-    return true;
-  }
 
   // What the saved copy of the recipe or article on screen held when it was opened
   // or last saved from here. A saved copy holding anything else was changed
@@ -2699,6 +2689,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const articleSum = (d: ArticleDraft) =>
     sumOf([d.title, d.subtitle, d.content, d.coverImage, d.tags || [], d.customSlug || '']);
 
+  /** The draft the page was told about, so that a reload opens it: only one that is stored. */
+  let toldDraft: string | null = null;
+  function tellRecipeDraft(id: string | null) {
+    toldDraft = id;
+    opts.onRecipeDraftChange?.(id);
+  }
+
   function loadRecipeState(next: RecipeEditorState) {
     recipeForm = {
       ...next,
@@ -2711,12 +2708,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     recipeDuplicateHref = null;
     recipePublished = null;
     recipeQueued = null;
-    forkEdited = false;
     recipeExtrasOpen = Boolean(recipeForm.additionalMarkdown.trim() || recipeForm.sourceUrl.trim());
     const stored = recipeForm.draftId ? getRecipeDraftWithSyncState(recipeForm.draftId) : undefined;
     recipeBase = stored ? recipeSum(stored) : '';
     recipeEdited = false;
-    opts.onRecipeDraftChange?.(recipeForm.draftId);
+    tellRecipeDraft(recipeForm.draftId);
   }
 
   function loadRecipeDraftById(draftId: string | null): boolean {
@@ -2816,7 +2812,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** The form on screen was changed by a finished upload: draw it, then save it. */
   function formChanged(tab: 'reads' | 'recipes') {
     if (tab === 'reads') articleEdited = true;
-    else recipeEdited = true;
+    else {
+      recipeEdited = true;
+      recipeForm.isFork = false;
+    }
     if (currentTab !== tab) {
       if (tab === 'reads') saveArticleNow(false);
       else saveRecipeNow(false);
@@ -3144,8 +3143,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function saveRecipeNow(syncToRelays = false): boolean {
-    // Forking/editing a live recipe from /fork/[slug] stays in-memory unless
-    // explicitly saved as a draft, so opening /fork never pollutes drafts.
+    // Opening /fork/[slug] doesn't make a draft. The first change does.
     if (recipeForm.isFork || recipePublished) return true;
     if (!recipeHasContent() && !recipeForm.draftId) return true;
     if (get(draftOwner) !== mountOwner) return false;
@@ -3164,7 +3162,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         if (result.deletedId) {
           recipeForm.draftId = null;
           recipeQueued = null;
-          opts.onRecipeDraftChange?.(null);
+          tellRecipeDraft(null);
         }
         return true;
       }
@@ -3172,7 +3170,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       recipeForm.draftId = result.draftId;
       recipeBase = recipeSum(result.draft);
       recipeForm.address = result.draft.address;
-      if (changedId) opts.onRecipeDraftChange?.(result.draftId);
+      if (changedId && recipeForm.unchecked) openedUnchecked.add(result.draftId);
+      if (!result.stored) return false;
+      if (toldDraft !== result.draftId) tellRecipeDraft(result.draftId);
       return true;
     } catch {
       return false;
@@ -3212,8 +3212,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           ? saveArticleNow(syncRemote)
           : saveEditor();
     if (!destroyed) {
-      if (ok && recipeIsUnsavable()) {
-        savedEl.textContent = forkEdited ? 'Not saved until you publish' : '';
+      if (ok && recipeUntouched()) {
+        savedEl.textContent = '';
       } else if (ok) {
         // A green check, not the drafts folder: "saved" is a state, the folder
         // is the place drafts are kept.
@@ -3458,9 +3458,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     stopSend('you changed it');
     tabDirty = true;
     blankSinceOpen = false;
-    if (currentTab === 'recipes') recipeEdited = true;
+    if (currentTab === 'recipes') {
+      recipeEdited = true;
+      recipeForm.isFork = false;
+    }
     if (currentTab === 'reads') articleEdited = true;
-    if (recipeIsUnsavable()) forkEdited = true;
     clearRepeatAsked();
     if (draftTimer) clearTimeout(draftTimer);
     draftTimer = setTimeout(saveNow, 600);
@@ -3590,7 +3592,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** A fresh note, poll, recipe, or article: the one on screen is kept. */
   function startNewDraft() {
     if (currentTab === 'recipes') {
-      if (!mayLeaveRecipe()) return;
       if (recipeHasContent()) saveRecipeNow(true);
       loadRecipeState(createEmptyRecipeState());
       tabDirty = false;
@@ -3946,7 +3947,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const syncBtn = document.createElement('button');
     syncBtn.type = 'button';
     syncBtn.className = 'tool-btn mono-icon-btn mono-drafts-sync';
-    syncBtn.append(ph(ArrowsClockwiseIcon, 16), document.createTextNode('Sync now'));
+    syncBtn.append(ph(RefreshIcon, 16), document.createTextNode('Sync now'));
     syncBtn.disabled = !mountOwner;
     syncBtn.title = mountOwner ? 'Send changed drafts to your relays and read theirs' : 'Sign in to sync drafts';
     syncBtn.addEventListener('click', async () => {
@@ -4181,7 +4182,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         state,
         `recipe:${r.id}`,
         () => {
-          if (!mayLeaveRecipe()) return;
           if (currentTab === 'recipes' && recipeForm.draftId !== r.id && recipeHasContent()) {
             saveRecipeNow(false);
           }
@@ -6172,8 +6172,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       );
       recipeForm.address = place.address;
 
-      // Exact-source duplicate check for non-fork recipes with a source URL
-      if (!recipeForm.isFork && recipeForm.sourceUrl.trim() && ndkInstance && pubkey && live && !dryRunRequested()) {
+      // Exact-source duplicate check for new recipes with a source URL
+      if (!recipeForm.isFork && !isRecipeEdit(recipeForm, pubkey) && recipeForm.sourceUrl.trim() && ndkInstance && pubkey && live && !dryRunRequested()) {
         const dup = await findSourceDuplicate(ndkInstance, pubkey, recipeForm.sourceUrl, place.identifier);
         assertStillHere();
         if (dup) {
@@ -6248,7 +6248,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           recipeForm.draftId = saved.draftId;
           recipeForm.address = saved.draft.address;
           draftRef = { id: saved.draftId, updatedAt: saved.draft.updatedAt };
-          opts.onRecipeDraftChange?.(saved.draftId);
+          if (saved.stored) tellRecipeDraft(saved.draftId);
         }
       }
 
@@ -6279,7 +6279,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         recipePublished = { naddr, title: recipeForm.title.trim() || 'Untitled recipe' };
         recipeQueued = null;
         recipeForm.draftId = null;
-        opts.onRecipeDraftChange?.(null);
+        tellRecipeDraft(null);
         tabDirty = false;
         closedByPost = true;
         showToast('success', 'Recipe published!');
@@ -6295,8 +6295,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           naddr,
           title: recipeForm.title.trim() || 'Untitled recipe'
         };
-        // The queue has the changes now.
-        forkEdited = false;
         savedEl.replaceChildren();
         if (!destroyed) {
           errEl.textContent = draftRef
@@ -8089,7 +8087,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     head.className = 'mono-zap-poll-head';
     const left = document.createElement('span');
     left.className = 'mono-zap-poll-label';
-    left.append(ph(LightningIcon, 16, 'fill'), document.createTextNode('Zap Poll'));
+    left.append(ph(ZapIcon, 16, 'fill'), document.createTextNode('Zap Poll'));
     const toggle = document.createElement('input');
     toggle.type = 'checkbox';
     toggle.checked = isZap;
@@ -9232,11 +9230,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     pane.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
+        recipeForm.isFork = false;
         const ok = saveNow(true);
-        if (recipeIsUnsavable()) {
-          showToast('info', "Changes to a published recipe aren't saved as a draft. Publish to keep them.");
-          return;
-        }
         if (ok) showToast('success', 'Draft saved');
       }
     });
@@ -9997,7 +9992,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         uploadsInFlight > 0 ||
         !!recipePublished ||
         // On its way already, and unchanged since.
-        (!!recipeForm.isFork && !!recipeQueued && !forkEdited) ||
+        (!!recipeForm.isFork && !!recipeQueued) ||
         recipeMissingFields().length > 0;
       return;
     }
@@ -10064,7 +10059,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
 
     if (currentTab === 'recipes') {
-      if (!mayLeaveRecipe()) return;
       const hadContent = recipeHasContent();
       if (hadContent && !recipeForm.isFork) {
         const ok = saveNow(true);
@@ -10165,7 +10159,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   unsentLink.addEventListener('click', (e) => {
     if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // a new tab: nothing closes
     e.preventDefault();
-    if (stillPosting() || !mayLeaveRecipe()) return;
+    if (stillPosting()) return;
     opts.onClose?.();
     void goto(SCHEDULED_PATH);
   });
@@ -10455,13 +10449,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (!(currentTab === 'reads' ? saveArticleNow(false) : saveRecipeNow(false))) return;
     // Saved, for the account that wrote it: closing has nothing left to save.
     tabDirty = false;
-    if (hasContent && !recipeIsUnsavable()) parkedDirtyHasContent = true;
+    if (hasContent && !recipeUntouched()) parkedDirtyHasContent = true;
   });
   const stopRecipeGaveUp = publishQueue.onRecipeGaveUp((gaveUpAddress) => {
     if (!recipeQueued || gaveUpAddress !== recipeQueued.address) return;
     const hadDraft = recipeQueued.draftId !== null;
     recipeQueued = null;
-    if (!hadDraft) forkEdited = true;
     errEl.textContent = hadDraft
       ? "We couldn't confirm that your recipe was sent. It's saved in your drafts."
       : "We couldn't confirm that your recipe was sent. Your changes are still here: publish again to retry.";
@@ -10539,7 +10532,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       recipePublished = { naddr: done.naddr, title: done.title };
       recipeForm.draftId = null;
       if (currentTab === 'recipes') closedByPost = true;
-      opts.onRecipeDraftChange?.(null);
+      tellRecipeDraft(null);
       if (currentTab === 'recipes') {
         if (showPreview) showPreview = false;
         paintPane('recipes', false);
@@ -10728,7 +10721,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     },
     /** Load a specific recipe draft by id (or blank when null/'__new__'). */
     openRecipeDraft(draftId: string | null) {
-      if (stillPosting() || !mayLeaveRecipe()) return;
+      if (stillPosting()) return;
       closeDraftsPane();
       if (currentTab === 'recipes' && recipeHasContent() && !recipePublished && !recipeForm.isFork) {
         saveRecipeNow(false);
@@ -10763,8 +10756,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     saveRecipeDraftNow(): boolean {
       if (recipePublished) return true;
       return !recipeForm.isFork && saveRecipeNow(true);
-    },
-    /** Changes to a published recipe that leaving would lose. */
-    hasUnsavedFork
+    }
   };
 }

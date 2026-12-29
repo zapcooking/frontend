@@ -9,8 +9,8 @@
   import { firstValidRelayHint, observedEventRelays } from '$lib/relayHints';
   import { isPantryOnly, PANTRY_POST_STAYS } from '$lib/pantryPosts';
   import { showToast } from '$lib/toast';
-  import RepeatIcon from 'phosphor-svelte/lib/Repeat';
-  import ChatIcon from 'phosphor-svelte/lib/Chat';
+  import RepostIcon from './icons/RepostIcon.svelte';
+  import CommentIcon from './icons/CommentIcon.svelte';
   import { clickOutside } from '$lib/clickOutside';
   import {
     getEngagementStore,
@@ -174,7 +174,7 @@
         ? 'You reposted this'
         : 'Repost'}
   >
-    <RepeatIcon
+    <RepostIcon
       size={20}
       weight={$store.reposts.userReposted ? 'fill' : 'regular'}
       class={$store.reposts.userReposted ? 'text-green-500' : 'text-caption'}
@@ -196,7 +196,7 @@
           on:click={repost}
           class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2"
         >
-          <RepeatIcon size={16} class="text-caption" />
+          <RepostIcon size={16} class="text-caption" />
           Repost
         </button>
       {/if}
@@ -204,9 +204,9 @@
         on:click={quote}
         class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2"
       >
-        <!-- Same bubble glyph as the action row's comment button (Chat),
+        <!-- Same bubble glyph as the action row's comment button,
              not a raw emoji — the menu matches the bar's icon language. -->
-        <ChatIcon size={16} class="text-caption" />
+        <CommentIcon size={16} class="text-caption" />
         Quote
       </button>
     </div>

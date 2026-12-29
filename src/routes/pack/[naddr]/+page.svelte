@@ -50,12 +50,11 @@
   } from '$lib/stores/membershipStatus';
 
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
-  import BookmarkIcon from 'phosphor-svelte/lib/BookmarkSimple';
-  import BookmarkSimpleIcon from 'phosphor-svelte/lib/BookmarkSimple';
+  import BookmarkIcon from '../../../components/icons/BookmarkIcon.svelte';
   import BookOpenIcon from 'phosphor-svelte/lib/BookOpen';
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
   import CircleNotchIcon from 'phosphor-svelte/lib/CircleNotch';
-  import ChatTeardropTextIcon from 'phosphor-svelte/lib/ChatTeardropText';
+  import CommentIcon from '../../../components/icons/CommentIcon.svelte';
   import LinkIcon from 'phosphor-svelte/lib/LinkSimple';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
 
@@ -524,7 +523,7 @@
         {/if}
         <div class="absolute inset-0 bg-gradient-to-t from-black/55 via-black/15 to-transparent"></div>
         <div class="absolute top-3 left-3 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/55 text-white text-xs font-medium backdrop-blur-sm">
-          <BookmarkSimpleIcon size={12} weight="fill" />
+          <BookmarkIcon size={12} weight="fill" />
           <span>Recipe Pack</span>
         </div>
         {#if isOwnPack}
@@ -598,7 +597,7 @@
               title="Open comments"
               aria-label="Open comments"
             >
-              <ChatTeardropTextIcon size={20} />
+              <CommentIcon size={20} />
             </a>
             <!-- Share (short link, social, QR) -->
             <button
@@ -657,7 +656,7 @@
             <CircleNotchIcon size={16} class="animate-spin" />
             <span>Saving {importProgress.current}/{importProgress.total}…</span>
           {:else}
-            <BookmarkIcon size={16} weight="fill" />
+            <BookmarkIcon size={16} />
             <span>Save Pack to My Kitchen</span>
           {/if}
         </button>

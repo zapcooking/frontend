@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { createEventDispatcher } from 'svelte';
 	import type { NDKEvent } from '@nostr-dev-kit/ndk';
-	import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
+	import CommentIcon from '../icons/CommentIcon.svelte';
 	import PackageIcon from 'phosphor-svelte/lib/Package';
 	import CloudArrowDownIcon from 'phosphor-svelte/lib/CloudArrowDown';
 	import TrashIcon from 'phosphor-svelte/lib/Trash';
@@ -10,7 +10,7 @@
 	import type { Product } from '$lib/marketplace/types';
 	import { resolveCommerceState, getCommerceConfig, getShippingText, isInstantCheckout } from '$lib/marketplace/commerceState';
 	import { getImageOrPlaceholder } from '$lib/placeholderImages';
-	import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
+	import RefreshIcon from '../icons/RefreshIcon.svelte';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
 	import CustomAvatar from '../CustomAvatar.svelte';
 	import CustomName from '../CustomName.svelte';
@@ -121,7 +121,7 @@
 						class="p-2 rounded-full relist-button transition-all"
 						title="Relist product"
 					>
-						<ArrowClockwiseIcon size={16} weight="bold" />
+						<RefreshIcon size={16} weight="bold" />
 					</button>
 				{/if}
 				{#if showDelete}
@@ -192,7 +192,7 @@
 				class="message-button flex-shrink-0 py-2 px-3 rounded-lg transition-all flex items-center justify-center"
 				title="Message Seller"
 			>
-				<ChatCircleIcon size={16} weight="fill" />
+				<CommentIcon size={16} weight="fill" />
 			</button>
 		</div>
 	</div>

@@ -4,7 +4,7 @@
 	import Modal from '../Modal.svelte';
 	import Button from '../Button.svelte';
 	import LockIcon from 'phosphor-svelte/lib/Lock';
-	import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
+	import RefreshIcon from '../icons/RefreshIcon.svelte';
 	import { parseMarkdownForEditing } from '$lib/recipeValidator';
 	import {
 		setNourishScores,
@@ -518,7 +518,7 @@
 				<p class="stale-text">This recipe has been updated since this profile was created.</p>
 				{#if hasMembership}
 					<button class="stale-refresh" on:click={reanalyze}>
-						<ArrowClockwiseIcon size={14} />
+						<RefreshIcon size={14} />
 						Refresh
 					</button>
 				{/if}

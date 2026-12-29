@@ -5,6 +5,7 @@
  *  - deduplication by event id
  *  - chronological sorting (ascending by `created_at`)
  *  - optional mute-filter that reacts live to mute-list changes
+ *  - on a recipe or article, without comments their own authors deleted
  *  - idempotent cleanup
  *
  * Design principle: the factory owns its own "subscribed" state. Callers
@@ -32,8 +33,9 @@ import type NDK from '@nostr-dev-kit/ndk';
 import type { NDKEvent, NDKSubscription } from '@nostr-dev-kit/ndk';
 import { writable, derived, type Readable, type Writable } from 'svelte/store';
 import { mutedPubkeys } from '$lib/muteListStore';
-import { hiddenPosts } from '$lib/deletedPosts';
-import { createCommentFilter } from '$lib/commentFilters';
+import { hiddenPosts, markCommentDeleted } from '$lib/deletedPosts';
+import { createCommentFilter, isAddressableRoot } from '$lib/commentFilters';
+import { watchDeletedComments } from './deletedComments';
 import { judgeReplies, nspamHiddenAuthors } from '$lib/nspam/spamFilter';
 
 export interface CommentSubscriptionOptions {
@@ -58,6 +60,12 @@ export interface CommentSubscription {
    * `applyMuteFilter` was enabled at creation time.
    */
   readonly events: Readable<NDKEvent[]>;
+
+  /**
+   * `events` and the ones left out of it, such as deleted ones. Not for showing:
+   * a reply under a comment that was left out can still be traced through it.
+   */
+  readonly all: Readable<NDKEvent[]>;
 
   /**
    * Whether the initial EOSE (end-of-stored-events) signal has arrived.
@@ -97,6 +105,8 @@ export function createCommentSubscription(
 
   const filter = createCommentFilter(root);
   const subscription: NDKSubscription = ndk.subscribe(filter, { closeOnEose });
+  // Kept in the browser, so they stay away on the next visit too.
+  const deletions = isAddressableRoot(root) ? watchDeletedComments(ndk, markCommentDeleted) : null;
 
   // Buffer arrivals so a busy thread's initial EOSE burst (or a burst of
   // realtime replies) applies as ONE store update + sort instead of a
@@ -113,6 +123,7 @@ export function createCommentSubscription(
     // reactively in `events` above, not by holding this flush open.
     judgeReplies(batch);
     rawEvents.update((list) => sortChronological([...list, ...batch]));
+    deletions?.add(batch);
   }
 
   subscription.on('event', (ev: NDKEvent) => {
@@ -154,11 +165,13 @@ export function createCommentSubscription(
     processedIds.add(ev.id);
     // Optimistic UI: applied immediately rather than buffered.
     rawEvents.update((list) => sortChronological([...list, ev]));
+    deletions?.add([ev]);
   }
 
   function stop(): void {
     if (stopped) return;
     stopped = true;
+    deletions?.stop();
     try {
       subscription.stop();
     } catch {
@@ -173,6 +186,7 @@ export function createCommentSubscription(
 
   return {
     events,
+    all: { subscribe: rawEvents.subscribe },
     eosed: { subscribe: eosedStore.subscribe },
     addLocal,
     stop

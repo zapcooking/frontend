@@ -15,7 +15,7 @@
   import Modal from '../Modal.svelte';
   import Button from '../Button.svelte';
   import OfferQuestion from './OfferQuestion.svelte';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../icons/ZapIcon.svelte';
   import LightningSlashIcon from 'phosphor-svelte/lib/LightningSlash';
   import CopyIcon from 'phosphor-svelte/lib/Copy';
   import CheckIcon from 'phosphor-svelte/lib/Check';
@@ -215,7 +215,7 @@
 
 <Modal bind:open>
   <h1 slot="title" class="flex items-center gap-2">
-    <LightningIcon weight="fill" class="text-amber-500" />
+    <ZapIcon weight="fill" class="text-amber-500" />
     Pay offer
   </h1>
 

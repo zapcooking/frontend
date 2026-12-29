@@ -28,7 +28,8 @@ async function pageLoad() {
     reported: () => [...get(m.reportedPosts)],
     hidden: () => [...get(m.hiddenPosts)],
     markPostDeleted: m.markPostDeleted,
-    markPostReported: m.markPostReported
+    markPostReported: m.markPostReported,
+    markCommentDeleted: m.markCommentDeleted
   };
 }
 
@@ -39,6 +40,16 @@ beforeEach(() => {
 });
 
 describe('deletedPosts', () => {
+  it('keeps what was deleted here when others delete many comments', async () => {
+    const page = await pageLoad();
+    page.markPostDeleted('mine');
+    for (let i = 0; i <= 2000; i++) page.markCommentDeleted(`c${i}`);
+    const hidden = (await pageLoad()).hidden();
+    expect(hidden).toContain('mine');
+    expect(hidden).toContain('c2000');
+    expect(hidden).not.toContain('c0');
+  });
+
   it('still leaves a post out after a reload', async () => {
     (await pageLoad()).markPostDeleted('a');
     expect((await pageLoad()).ids()).toEqual(['a']);

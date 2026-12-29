@@ -5,7 +5,7 @@
   import { watchZaps, type ZapList } from '$lib/wallet/zapList';
   import Spinner from '../Spinner.svelte';
   import WalletActivityItem from './WalletActivityItem.svelte';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../icons/ZapIcon.svelte';
 
   export let pubkey: string;
   /** The wallet that has the full list. */
@@ -53,7 +53,7 @@
   <p class="empty flex items-center justify-center gap-2" role="status"><Spinner /> Loading your zaps</p>
 {:else if !list.failed}
   <p class="empty">
-    <LightningIcon size={32} class="mx-auto mb-3" />
+    <ZapIcon size={32} class="mx-auto mb-3" />
     No zaps yet
   </p>
 {/if}

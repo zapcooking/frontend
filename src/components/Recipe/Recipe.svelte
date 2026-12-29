@@ -4,9 +4,9 @@
   import { browser } from '$app/environment';
   import TagLinks from './TagLinks.svelte';
   import { ndk, userPublickey } from '$lib/nostr';
-  import BookmarkIcon from 'phosphor-svelte/lib/BookmarkSimple';
+  import BookmarkIcon from '../icons/BookmarkIcon.svelte';
   import PrinterIcon from 'phosphor-svelte/lib/Printer';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../icons/ZapIcon.svelte';
   import ShareIcon from 'phosphor-svelte/lib/Share';
   import DotsThreeIcon from 'phosphor-svelte/lib/DotsThree';
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
@@ -1002,7 +1002,9 @@
               <TotalLikes {event} />
             </div>
             <div class="post-action-btn">
-              <TotalComments {event} />
+              {#key commentSub}
+                <TotalComments {event} comments={shownComments} />
+              {/key}
             </div>
             <div class="post-action-btn">
               <NoteRepost {event} />
@@ -1023,11 +1025,11 @@
             >
               {#if isZapping}
                 <div class="flex gap-1.5 items-center text-primary">
-                  <LightningIcon size={24} weight="fill" class="animate-spin" />
+                  <ZapIcon size={24} weight="fill" class="animate-spin" />
                 </div>
               {:else if zapSuccess}
                 <div class="flex gap-1.5 items-center text-yellow-500 font-medium">
-                  <LightningIcon size={24} weight="fill" class="animate-pulse" />
+                  <ZapIcon size={24} weight="fill" class="animate-pulse" />
                   +{zapSuccessAmount}
                 </div>
               {:else}
@@ -1120,7 +1122,7 @@
                       goto(`/boost?recipe=${computedNaddr}`);
                     }}
                   >
-                    <LightningIcon size={18} />
+                    <ZapIcon size={18} />
                     Boost this recipe
                   </button>
                 {/if}

@@ -5,7 +5,7 @@
   import { formatAmount } from '$lib/utils';
   import { fetchZapTally } from '$lib/recipeZaps';
   import CustomAvatar from '../CustomAvatar.svelte';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../icons/ZapIcon.svelte';
 
   export let event: NDKEvent;
   export let refreshKey: number = 0;
@@ -71,7 +71,7 @@
 
 {#if !loading && topZappers.length > 0}
   <div class="flex flex-wrap items-center gap-1.5 mb-2">
-    <LightningIcon size={16} class="text-yellow-500" weight="fill" />
+    <ZapIcon size={16} class="text-yellow-500" weight="fill" />
     {#each visibleZappers as zapper}
       <a
         href="/user/{zapper.pubkey}"

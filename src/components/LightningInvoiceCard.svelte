@@ -1,7 +1,7 @@
 <script lang="ts">
   import { decode } from '@gandlaf21/bolt11-decode';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from './icons/ZapIcon.svelte';
   import CopyIcon from 'phosphor-svelte/lib/Copy';
   import QrCodeIcon from 'phosphor-svelte/lib/QrCode';
   import { qr } from '@svelte-put/qr/svg';
@@ -241,7 +241,7 @@
     <!-- Header -->
     <div class="ln-header">
       <div class="ln-title">
-        <LightningIcon size={16} weight="fill" class="ln-bolt" />
+        <ZapIcon size={16} weight="fill" class="ln-bolt" />
         <span>Lightning Invoice</span>
       </div>
       {#if zapped}
@@ -289,9 +289,9 @@
         {:else if zapped}
           ✓ Zapped
         {:else if isExpired}
-          <LightningIcon size={15} weight="fill" /> Expired
+          <ZapIcon size={15} weight="fill" /> Expired
         {:else}
-          <LightningIcon size={15} weight="fill" /> Pay
+          <ZapIcon size={15} weight="fill" /> Pay
         {/if}
       </button>
 

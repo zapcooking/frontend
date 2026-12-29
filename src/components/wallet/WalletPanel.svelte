@@ -104,7 +104,7 @@
   import { nip19 } from 'nostr-tools';
   import { signedWords, type SignedWords } from '$lib/wallet/messageParts';
   import { extensionPayment, trackExtensionPayment } from '$lib/wallet/extensionPayment';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../icons/ZapIcon.svelte';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
   import TrashIcon from 'phosphor-svelte/lib/Trash';
   import CloudArrowUpIcon from 'phosphor-svelte/lib/CloudArrowUp';
@@ -115,7 +115,7 @@
   import WarningIcon from 'phosphor-svelte/lib/Warning';
   import EyeIcon from 'phosphor-svelte/lib/Eye';
   import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
-  import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
+  import RefreshIcon from '../icons/RefreshIcon.svelte';
   import KeyIcon from 'phosphor-svelte/lib/Key';
   import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimple';
   import CopyIcon from 'phosphor-svelte/lib/Copy';
@@ -3103,7 +3103,7 @@
                 disabled={isLoadingDeposits}
                 title="Refresh deposits"
               >
-                <ArrowClockwiseIcon
+                <RefreshIcon
                   size={16}
                   weight="bold"
                   class="text-amber-500 {isLoadingDeposits ? 'animate-spin' : ''}"
@@ -3156,7 +3156,7 @@
                       disabled={isClaimingDeposit}
                     >
                       {#if isClaimingDeposit && claimingTxid === deposit.txid}
-                        <ArrowClockwiseIcon size={16} weight="bold" class="animate-spin" />
+                        <RefreshIcon size={16} weight="bold" class="animate-spin" />
                         Claiming...
                       {:else}
                         <ArrowDownIcon size={16} />
@@ -3633,7 +3633,7 @@
                     isRegisteringAddress ||
                     newLightningUsername.length < 3}
                 >
-                  <LightningIcon size={16} />
+                  <ZapIcon size={16} />
                   {isRegisteringAddress ? 'Registering...' : 'Register Address'}
                 </button>
               {:else}
@@ -4510,7 +4510,7 @@
               </div>
             {:else if isNoffer}
               <div class="mt-1 text-xs text-amber-500 flex items-center gap-1">
-                <LightningIcon size={12} weight="fill" />
+                <ZapIcon size={12} weight="fill" />
                 {#if nofferData}
                   CLINK offer detected{nofferData.pricingType === 'fixed' &&
                   nofferData.price != null
@@ -4637,7 +4637,7 @@
                 sendAmount <= 0}
             >
               {#if isPreparingOnchain}
-                <span class="animate-spin"><ArrowClockwiseIcon size={20} weight="bold" /></span>
+                <span class="animate-spin"><RefreshIcon size={20} weight="bold" /></span>
                 Getting fees...
               {:else}
                 Get Fee Quote
@@ -4763,7 +4763,7 @@
                   disabled={isSendingOnchain}
                 >
                   {#if isSendingOnchain}
-                    <span class="animate-spin"><ArrowClockwiseIcon size={20} weight="bold" /></span>
+                    <span class="animate-spin"><RefreshIcon size={20} weight="bold" /></span>
                     Sending...
                   {:else}
                     Confirm Send
@@ -4814,7 +4814,7 @@
               (isNoffer && nofferNeedsAmount && sendAmount <= 0)}
           >
             {#if isSending}
-              <span class="animate-spin"><ArrowClockwiseIcon size={20} weight="bold" /></span>
+              <span class="animate-spin"><RefreshIcon size={20} weight="bold" /></span>
               {isNoffer ? 'Paying offer...' : 'Sending...'}
             {:else}
               <ArrowUpIcon size={20} weight="bold" />
@@ -4974,7 +4974,7 @@
               class="w-full"
             >
               {#if isGeneratingOnchainAddress}
-                <span class="animate-spin mr-2"><ArrowClockwiseIcon size={16} weight="bold" /></span
+                <span class="animate-spin mr-2"><RefreshIcon size={16} weight="bold" /></span
                 >
                 Generating...
               {:else}
@@ -5147,7 +5147,7 @@
                 parseInt(customReceiveAmount) <= 0}
             >
               {#if isGeneratingInvoice}
-                <span class="animate-spin"><ArrowClockwiseIcon size={20} weight="bold" /></span>
+                <span class="animate-spin"><RefreshIcon size={20} weight="bold" /></span>
               {:else}
                 Generate
               {/if}
@@ -5166,7 +5166,7 @@
 
                 <div class="p-4 rounded-lg bg-input flex items-center justify-between gap-3">
                   <div class="flex items-center gap-2 min-w-0">
-                    <LightningIcon size={20} class="text-amber-500 flex-shrink-0" />
+                    <ZapIcon size={20} class="text-amber-500 flex-shrink-0" />
                     <span class="text-primary-color font-mono text-sm truncate">{nwcLud16}</span>
                   </div>
                   <div class="flex items-center gap-1">
@@ -5261,7 +5261,7 @@
 
                 <div class="p-4 rounded-lg bg-input flex items-center justify-between gap-3">
                   <div class="flex items-center gap-2 min-w-0">
-                    <LightningIcon size={20} class="text-amber-500 flex-shrink-0" />
+                    <ZapIcon size={20} class="text-amber-500 flex-shrink-0" />
                     <span class="text-primary-color font-mono text-sm truncate"
                       >{$sparkLightningAddressStore}</span
                     >

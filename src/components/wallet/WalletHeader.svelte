@@ -12,7 +12,7 @@
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
   import EyeIcon from 'phosphor-svelte/lib/Eye';
   import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
-  import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
+  import RefreshIcon from '../icons/RefreshIcon.svelte';
   import GearIcon from 'phosphor-svelte/lib/Gear';
   import XIcon from 'phosphor-svelte/lib/X';
   import ArrowDownLeftIcon from 'phosphor-svelte/lib/ArrowDownLeft';
@@ -152,7 +152,7 @@
             title="Refresh wallet"
             aria-label="Refresh wallet"
           >
-            <span class="flex" class:animate-spin={loading}><ArrowClockwiseIcon size={19} /></span>
+            <span class="flex" class:animate-spin={loading}><RefreshIcon size={19} /></span>
           </button>
         </div>
       {:else if !askable}
@@ -165,7 +165,7 @@
             title="Refresh wallet"
             aria-label="Refresh wallet"
           >
-            <span class="flex" class:animate-spin={loading}><ArrowClockwiseIcon size={19} /></span>
+            <span class="flex" class:animate-spin={loading}><RefreshIcon size={19} /></span>
           </button>
         </div>
       {/if}

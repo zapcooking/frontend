@@ -66,7 +66,7 @@
 	import ClockIcon from 'phosphor-svelte/lib/Clock';
 	import FileTextIcon from 'phosphor-svelte/lib/FileText';
 	import CloudArrowUpIcon from 'phosphor-svelte/lib/CloudArrowUp';
-	import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+	import RefreshIcon from '../../components/icons/RefreshIcon.svelte';
 	import { format } from 'date-fns';
 
 	type FilterTab = 'all' | 'recipes' | 'reads' | 'notes' | 'replies';
@@ -443,7 +443,7 @@
 				disabled={isSyncing || !isSignedIn}
 				title="Sync encrypted NIP-37 drafts with your relays"
 			>
-				<ArrowsClockwiseIcon size={16} class={isSyncing ? 'animate-spin' : ''} />
+				<RefreshIcon size={16} class={isSyncing ? 'animate-spin' : ''} />
 				<span>{isSyncing ? 'Syncing...' : 'Sync now'}</span>
 			</button>
 			<button class="new-draft-btn secondary" on:click={() => openMonoComposer('notes')}>

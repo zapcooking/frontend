@@ -8,7 +8,7 @@
   import CustomName from './CustomName.svelte';
   import ZapModal from './ZapModal.svelte';
   import { isSelfZap } from '$lib/zapOffer';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from './icons/ZapIcon.svelte';
   import { formatDistanceToNow } from 'date-fns';
   import {
     parseZapPollFromEvent,
@@ -156,7 +156,7 @@
         >
           <span class="zp-row-label">
             {option.label}
-            <LightningIcon size={14} weight="fill" class="zp-zap-icon" />
+            <ZapIcon size={14} weight="fill" class="zp-zap-icon" />
           </span>
         </button>
       {/if}

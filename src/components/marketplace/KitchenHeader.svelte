@@ -4,7 +4,7 @@
 	import CustomAvatar from '../CustomAvatar.svelte';
 	import MapPinIcon from 'phosphor-svelte/lib/MapPin';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
-	import LightningIcon from 'phosphor-svelte/lib/Lightning';
+	import ZapIcon from '../icons/ZapIcon.svelte';
 	import UserIcon from 'phosphor-svelte/lib/User';
 	import TrustBadge from './TrustBadge.svelte';
 
@@ -84,7 +84,7 @@
 				{/if}
 				{#if kitchen.lightningAddress}
 					<span class="flex items-center gap-1.5">
-						<LightningIcon size={16} weight="fill" class="text-orange-500" />
+						<ZapIcon size={16} weight="fill" class="text-orange-500" />
 						{kitchen.lightningAddress}
 					</span>
 				{/if}

@@ -298,6 +298,7 @@ function normalizeRemoteDraft(remote: RemoteDraft): DraftWithSyncState {
     sourceUrl: draft.sourceUrl,
     address: draft.address,
     basis: draft.basis,
+    publishedAt: draft.publishedAt,
     createdAt: draft.createdAt ?? remote.createdAt ?? now,
     updatedAt: draft.updatedAt ?? remote.createdAt ?? now,
     syncStatus: 'synced',
@@ -722,13 +723,20 @@ function generateDraftId(): string {
 }
 
 export type SaveDraftResult =
-  | { draftId: string; draft: DraftWithSyncState; syncPromise?: Promise<boolean>; deletedId?: undefined }
+  | {
+      draftId: string;
+      draft: DraftWithSyncState;
+      /** False when the browser's storage is full or blocked: it's only on this page, and maybe on relays. */
+      stored: boolean;
+      syncPromise?: Promise<boolean>;
+      deletedId?: undefined;
+    }
   /**
    * Nothing is stored: the draft is content-less. `deletedId` is set when
    * an existing draft was emptied and has therefore been deleted (locally
    * and, when sync is on, tombstoned on relays).
    */
-  | { draftId: null; draft: null; syncPromise?: undefined; deletedId?: string };
+  | { draftId: null; draft: null; stored?: undefined; syncPromise?: undefined; deletedId?: string };
 
 /**
  * Save a new draft or update an existing one.
@@ -861,7 +869,7 @@ export function saveDraft(
     }
   }
 
-  return { draftId, draft: savedDraft, syncPromise };
+  return { draftId, draft: savedDraft, stored: saveSuccess, syncPromise };
 }
 
 /**
