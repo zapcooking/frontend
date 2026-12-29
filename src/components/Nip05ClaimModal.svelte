@@ -268,7 +268,7 @@
                 {:else if error}
                   <p class="mt-2 text-sm text-red-600 dark:text-red-400">{error}</p>
                 {:else if username.trim() && isAvailable}
-                  <p class="mt-2 text-sm text-green-600 dark:text-green-400 flex items-center gap-1">
+                  <p class="mt-2 text-sm text-[var(--color-success)] flex items-center gap-1">
                     <CheckCircleIcon size={16} weight="fill" />
                     Available!
                   </p>

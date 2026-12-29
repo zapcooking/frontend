@@ -295,7 +295,7 @@
     line-height: 1;
     padding: 0.1875rem 0.3125rem;
     border-radius: 0.25rem;
-    color: var(--color-primary);
+    color: var(--color-text-primary);
     background-color: color-mix(in srgb, var(--color-primary) 15%, transparent);
   }
 

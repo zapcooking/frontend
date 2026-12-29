@@ -254,7 +254,6 @@
   .hero-note {
     font-size: 0.75rem;
     color: var(--color-text-secondary);
-    opacity: 0.5;
     margin: 0;
   }
   .explore-link {
@@ -379,7 +378,6 @@
   .page-footer p {
     font-size: 0.6875rem;
     color: var(--color-text-secondary);
-    opacity: 0.4;
     margin: 0;
   }
 </style>
