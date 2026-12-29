@@ -22,6 +22,7 @@ import { writable, get } from 'svelte/store';
 import { onConnect, onDisconnect, isCurrentlyOnline } from '$lib/connectionMonitor';
 import type { NDKEvent, NostrEvent } from '@nostr-dev-kit/ndk';
 import { showToast } from '$lib/toast';
+import { signerAnswer } from '$lib/signerWait';
 import { formatCoordinate } from '$lib/coordinate';
 import { eventIdPath } from '$lib/utils/eventUrl';
 import {
@@ -536,7 +537,8 @@ class PublishQueueManager {
       }
       const stayedOnline = this.watchConnection();
       try {
-        await this.attemptPublish(event, relayMode, author);
+        // Not saved, so nothing tries again and the composer waits for this: not forever.
+        await this.attemptPublish(event, relayMode, author, saved ? undefined : signerAnswer);
       } catch (error: any) {
         console.warn('[PublishQueue] Initial publish failed:', error.message);
         // Signing out or switching account has already emptied the queue.
@@ -706,7 +708,8 @@ class PublishQueueManager {
   private async attemptPublish(
     event: NDKEvent,
     relayMode: PendingPublish['relayMode'],
-    author: string
+    author: string,
+    askSigner: <T>(asked: Promise<T>) => Promise<T> = (asked) => asked
   ): Promise<void> {
     const { ndk, ensureNdkConnected } = await import('$lib/nostr');
     const { NDKRelaySet } = await import('@nostr-dev-kit/ndk');
@@ -734,7 +737,7 @@ class PublishQueueManager {
       // Everything above can take a while, and the account may have changed since.
       if (pubkey !== author || get(userPublickey) !== author) throw new Error(ACCOUNT_CHANGED);
       // Passed in, so another account signing in now can't sign this.
-      await event.sign(signer);
+      await askSigner(event.sign(signer));
     }
 
     console.log(`[PublishQueue] Publishing event (kind ${event.kind}) with mode: ${relayMode}`);

@@ -8580,7 +8580,11 @@ window.SidecarCore = (function () {
     return h('div', { className: 'article-face' + (compact ? ' is-compact' : '') }, kids);
   }
 
-  function renderEmbedCard(el, ev) {
+  // A post its author marked sensitive is drawn as a label until the reader has opened it.
+  const forCard = (ev) => (ev && deps.eventForCard ? deps.eventForCard(ev) : ev);
+
+  function renderEmbedCard(el, found) {
+    const ev = forCard(found);
     el.classList.remove('loading');
     el.textContent = '';
     const av = h('span', { className: 'embed-av' });
@@ -8702,6 +8706,7 @@ window.SidecarCore = (function () {
         return;
       }
       kindEl.textContent = t('kind {{kind}}', { kind: ev.kind });
+      ev = forCard(ev);
       const face = articleFace(ev);
       if (face) {
         // An article's face is already short: no clip, no Show more.
@@ -9303,7 +9308,7 @@ window.SidecarCore = (function () {
       let d = null;
       try { d = deps.NT.nip19.decode(bech); } catch (_) {}
       const ref = d ? embedRef(d) : null;
-      const ev = ref ? await findEvent(ref) : null;
+      const ev = forCard(ref ? await findEvent(ref) : null);
       el.classList.remove('loading');
       if (!ev) {
         el.textContent = t('quoted note'); // not found — today's plain link-out
