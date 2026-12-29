@@ -52,7 +52,11 @@ export const ACCOUNT_DATA_KEYS = [
 ] as const;
 
 /** Key prefixes removed on logout (per-wallet / per-pubkey suffixes). */
-export const ACCOUNT_DATA_PREFIXES = ['zapcooking_cached_balance', 'spark_wallet_'] as const;
+export const ACCOUNT_DATA_PREFIXES = [
+  'zapcooking_cached_balance',
+  'spark_wallet_',
+  'zapcooking_lightning_term:'
+] as const;
 
 /**
  * Storage key of the last account that authenticated on this device.

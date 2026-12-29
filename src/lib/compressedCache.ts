@@ -2,7 +2,7 @@
  * Enhanced caching with compression and smart invalidation
  */
 
-import { CacheManager } from './cache';
+import { CACHE_PREFIX, CacheManager } from './cache';
 
 export interface CacheConfig {
   key: string;
@@ -270,11 +270,11 @@ export class CompressedCacheManager {
     
     try {
       const keys = Object.keys(localStorage).filter(key => 
-        key.includes(pattern) && key.startsWith('cache_')
+        key.includes(pattern) && key.startsWith(CACHE_PREFIX)
       );
       
       for (const key of keys) {
-        await this.delete(key.replace('cache_', ''));
+        await this.delete(key.replace(CACHE_PREFIX, ''));
       }
       
       console.log(`🗑️ Invalidated ${keys.length} cache entries matching pattern: ${pattern}`);
@@ -296,7 +296,7 @@ export class CompressedCacheManager {
     
     try {
       const now = Date.now();
-      const keys = Object.keys(localStorage).filter(key => key.startsWith('cache_'));
+      const keys = Object.keys(localStorage).filter(key => key.startsWith(CACHE_PREFIX));
       let invalidatedCount = 0;
       
       for (const key of keys) {
@@ -305,7 +305,7 @@ export class CompressedCacheManager {
           if (item) {
             const parsed = JSON.parse(item);
             if (parsed.expiresAt && now > parsed.expiresAt) {
-              await this.delete(key.replace('cache_', ''));
+              await this.delete(key.replace(CACHE_PREFIX, ''));
               invalidatedCount++;
             }
           }

@@ -24,6 +24,7 @@ again.
 | `0014_create_rate_counts.sql` | 2026-12-19 (28 objects) | 2026-12-20 00:09 UTC (#1146), before merge; 28 objects |
 | `0015_create_note_review_credits.sql` | 2026-12-19 (#1153; 30 objects) | 2026-12-20 00:09 UTC (#1153), before merge; 30 objects |
 | `0016_create_kitchen_blogs.sql` | 2026-12-27 (35 objects) | 2026-12-27 21:27 UTC, before kitchen pages are switched on; 35 objects |
+| `0017_create_membership_reminders.sql` | not yet | not yet; **turns Cook+ reminders on**: without the table the daily check refuses to send |
 
 ## Applying a new migration
 
