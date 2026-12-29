@@ -14,11 +14,12 @@ const A = getPublicKey(alice);
 const B = getPublicKey(generateSecretKey());
 const key = nip44.v2.utils.getConversationKey(alice, A);
 
+const signer = vi.hoisted(() => ({ sign: vi.fn() }));
 vi.mock('$app/environment', () => ({ browser: true }));
 vi.mock('$lib/nostr', async () => {
   const { writable } = await import('svelte/store');
   return {
-    ndk: writable({ signer: {} }),
+    ndk: writable({ signer }),
     userPublickey: writable(''),
     ndkReady: Promise.resolve()
   };
@@ -180,15 +181,7 @@ beforeEach(() => {
   vi.mocked(decrypt).mockImplementation(async (_pk: string, locked: string) =>
     nip44.v2.decrypt(locked, key)
   );
-  vi.spyOn(NDKEvent.prototype, 'sign').mockImplementation(async function (this: NDKEvent) {
-    const { kind, content, tags, created_at } = this;
-    const { pubkey, id, sig, ...rest } = finalizeEvent(
-      { kind: kind!, content, tags, created_at: created_at ?? clock },
-      alice
-    );
-    Object.assign(this, { pubkey, id, sig, created_at: rest.created_at });
-    return sig;
-  });
+  signer.sign.mockImplementation(async (event: Event) => finalizeEvent({ ...event }, alice).sig);
   vi.spyOn(NDKEvent.prototype, 'publish').mockImplementation(async function (this: NDKEvent) {
     const event = this.rawEvent() as Event;
     sent.push(event);
@@ -344,7 +337,7 @@ it('a login that was locked syncs by itself once it is unlocked', async () => {
   await openOn('one');
   expect(get(cookingSync).result?.problem).toBe('account');
   await vi.waitFor(() => expect(signIn.tell.size).toBe(1));
-  setNdk({ signer: {} });
+  setNdk({ signer });
   for (const tell of signIn.tell) tell({ isAuthenticated: true, publicKey: A });
   await idle();
   expect(get(cookingSync).result).toMatchObject({ synced: true });

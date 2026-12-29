@@ -39,9 +39,16 @@ export async function whenExtensionRestored(): Promise<void> {
 /**
  * Waits for the saved sign-in to finish, whichever kind it is. A remote signer reconnects
  * after every reload too. A login that's locked with a passkey has no signer afterwards.
+ * An extension may never answer: signing in another way ends the wait as well.
  */
 export async function whenSignInRestored(): Promise<void> {
   if (!browser || !localStorage.getItem('nostrcooking_loggedInPublicKey')) return;
   const { whenAuthManagerCreated } = await import('$lib/authManager');
-  await (await whenAuthManagerCreated()).whenRestored();
+  const manager = await whenAuthManagerCreated();
+  if (manager.getState().isAuthenticated) return;
+  let stop = () => {};
+  const signedIn = new Promise<void>((done) => {
+    stop = manager.subscribe(({ isAuthenticated }) => isAuthenticated && done());
+  });
+  await Promise.race([manager.whenRestored(), signedIn]).finally(stop);
 }

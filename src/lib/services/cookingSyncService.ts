@@ -58,6 +58,7 @@ import { ndk, ndkReady, userPublickey } from '$lib/nostr';
 import { getOutboxRelays } from '$lib/relayListCache';
 import { inTurn, readBeforeSave, tellTabs } from '$lib/services/saveTurn';
 import { createSilentRelays } from '$lib/services/silentRelays';
+import { signAs, type EventTemplate } from '$lib/signAs';
 
 /** Where this device's own preferences and favorites are. Only for the signed-in account. */
 export interface CookingItems {
@@ -113,6 +114,17 @@ class Stop extends Error {
   constructor(readonly why: SyncProblem) {
     super(why);
   }
+}
+
+/** For the cook to find their phone and approve. Signing gets the same, in signAs(). */
+const ANSWER_MS = 60_000;
+/** An extension's question can stay open for good, and other syncs wait for this one. */
+function answered<T>(asking: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const tooLong = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('no answer')), ANSWER_MS);
+  });
+  return Promise.race([asking, tooLong]).finally(() => clearTimeout(timer));
 }
 
 const signedIn = (pubkey: string): boolean => get(userPublickey) === pubkey;
@@ -227,7 +239,10 @@ async function open(
     try {
       await whenExtensionRestored();
       checkAccount(pubkey);
-      text = await decrypt(pubkey, event.content, detectEncryptionMethod(event.content), { again });
+      const method = detectEncryptionMethod(event.content);
+      // Never ours, and a remote signer that's away would keep us waiting for good.
+      text =
+        method === 'nip44' ? await answered(decrypt(pubkey, event.content, method, { again })) : '';
     } catch (error) {
       if (error instanceof Stop) throw error;
       checkAccount(pubkey);
@@ -257,25 +272,33 @@ async function open(
 
 // ── Saving ──────────────────────────────────────────────────────
 
+/** This account or not at all, and never without an end: other syncs wait for this one. */
+async function signEvent(template: EventTemplate, pubkey: string): Promise<NDKEvent> {
+  checkAccount(pubkey);
+  const event = await signAs(pubkey, get(ndk).signer, template).catch((error) => {
+    throw /another account/.test(String(error)) ? new Stop('account') : error;
+  });
+  checkAccount(pubkey);
+  return new NDKEvent(get(ndk), event);
+}
+
 async function sign(save: Save, pubkey: string): Promise<{ event: NDKEvent; text: string }> {
   checkAccount(pubkey);
   const text = serializeRecord(save.record);
-  const { ciphertext, method } = await encrypt(pubkey, text, 'nip44');
-  checkAccount(pubkey);
+  const only = { onlyNip44: true, remoteMs: ANSWER_MS };
+  const { ciphertext, method } = await answered(encrypt(pubkey, text, 'nip44', only));
   if (method !== 'nip44') throw new Stop('locked');
-  const event = new NDKEvent(get(ndk));
-  event.kind = COOKING_SYNC_KIND;
-  event.content = ciphertext;
-  // Nothing else: no recipe address may be readable on a relay.
-  event.tags = [
-    ['d', COOKING_SYNC_D_TAG],
-    ['client', CLIENT_TAG_IDENTIFIER]
-  ];
-  event.created_at = save.createdAt;
-  await event.sign();
-  if (event.pubkey !== pubkey) throw new Stop('account');
-  checkAccount(pubkey);
-  return { event, text };
+  const template = {
+    kind: COOKING_SYNC_KIND,
+    content: ciphertext,
+    // Nothing else: no recipe address may be readable on a relay.
+    tags: [
+      ['d', COOKING_SYNC_D_TAG],
+      ['client', CLIENT_TAG_IDENTIFIER]
+    ],
+    created_at: save.createdAt
+  };
+  return { event: await signEvent(template, pubkey), text };
 }
 
 /** Throws when no relay takes it. One is enough: some only take paying members' records. */
@@ -292,16 +315,12 @@ async function publish(event: NDKEvent, pubkey: string): Promise<void> {
  */
 async function deleteOld(id: string, pubkey: string): Promise<void> {
   try {
-    checkAccount(pubkey);
-    const event = new NDKEvent(get(ndk));
-    event.kind = 5;
-    event.content = '';
-    event.tags = [
+    const tags = [
       ['e', id],
       ['k', String(COOKING_SYNC_KIND)]
     ];
-    await event.sign();
-    if (event.pubkey === pubkey) await publish(event, pubkey);
+    const created_at = Math.floor(Date.now() / 1000);
+    await publish(await signEvent({ kind: 5, content: '', tags, created_at }, pubkey), pubkey);
   } catch {
     // The record that replaced it holds nothing of it.
   }

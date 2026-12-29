@@ -137,6 +137,25 @@ describe('whenSignInRestored', () => {
     expect(done).toBe(true);
   });
 
+  it('an extension whose question is ignored: signing in with a key ends the wait', async () => {
+    (globalThis as any).nostr = { getPublicKey: () => new Promise(() => {}) };
+    const { createAuthManager } = await import('$lib/authManager');
+    const { whenSignInRestored } = await import('./extensionRestore');
+    const manager = createAuthManager(new NDK());
+    let done = 0;
+    void whenSignInRestored().then(() => done++);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(done).toBe(0);
+    // What every way of signing in ends with.
+    (manager as any).updateState({ isAuthenticated: true, publicKey: ME });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(1);
+    // The old question is still open.
+    void whenSignInRestored().then(() => done++);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(2);
+  });
+
   it('nobody signed in: no wait', async () => {
     saved = {};
     const { whenSignInRestored } = await import('./extensionRestore');

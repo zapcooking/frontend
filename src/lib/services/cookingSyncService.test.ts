@@ -7,11 +7,12 @@ const A = getPublicKey(alice);
 const B = getPublicKey(generateSecretKey());
 const key = nip44.v2.utils.getConversationKey(alice, A);
 
+const signer = vi.hoisted(() => ({ sign: vi.fn() }));
 vi.mock('$app/environment', () => ({ browser: true }));
 vi.mock('$lib/nostr', async () => {
   const { writable } = await import('svelte/store');
   return {
-    ndk: writable({ signer: {} }),
+    ndk: writable({ signer }),
     userPublickey: writable(''),
     ndkReady: Promise.resolve()
   };
@@ -25,7 +26,7 @@ vi.mock('./ownRecords', () => ({ readOwnRecords: vi.fn() }));
 vi.mock('$lib/encryptionService', () => ({
   encrypt: vi.fn(),
   decrypt: vi.fn(),
-  detectEncryptionMethod: () => 'nip44'
+  detectEncryptionMethod: vi.fn(() => 'nip44')
 }));
 
 import { NDKEvent } from '@nostr-dev-kit/ndk';
@@ -38,7 +39,7 @@ import {
   serializeRecord
 } from '$lib/cookingSync/record';
 import { cookingSyncStorageKey, readSync } from '$lib/cookingSync/storage';
-import { decrypt, encrypt } from '$lib/encryptionService';
+import { decrypt, detectEncryptionMethod, encrypt } from '$lib/encryptionService';
 import { keepersStorageKey, writeKeepers } from '$lib/keepers/keepers';
 import { whenSignInRestored } from '$lib/extensionRestore';
 import { kitchenProfileStorageKey, writeKitchenProfile } from '$lib/kitchenProfile/profile';
@@ -179,7 +180,7 @@ beforeEach(() => {
     { name: 'b', events: [] }
   ];
   [sent, reachable, serverAhead, whileSigning] = [[], true, 0, null];
-  setNdk({ signer: {} });
+  setNdk({ signer });
   vi.stubGlobal('navigator', {});
   vi.stubGlobal('BroadcastChannel', undefined);
   vi.stubGlobal('fetch', async () => {
@@ -205,21 +206,11 @@ beforeEach(() => {
   vi.mocked(decrypt)
     .mockReset()
     .mockImplementation(async (_pk: string, text: string) => nip44.v2.decrypt(text, key));
-  vi.spyOn(NDKEvent.prototype, 'sign').mockImplementation(async function (this: NDKEvent) {
-    const { kind, content, tags, created_at } = this;
-    const event = finalizeEvent(
-      { kind: kind!, content, tags, created_at: created_at ?? clock },
-      alice
-    );
-    Object.assign(this, {
-      pubkey: event.pubkey,
-      id: event.id,
-      sig: event.sig,
-      created_at: event.created_at
-    });
+  signer.sign.mockReset().mockImplementation(async (event: Event) => {
+    const { sig } = finalizeEvent({ ...event }, alice);
     whileSigning?.();
     whileSigning = null;
-    return event.sig;
+    return sig;
   });
   vi.spyOn(NDKEvent.prototype, 'publish').mockImplementation(async function (this: NDKEvent) {
     const event = this.rawEvent() as Event;
@@ -621,7 +612,7 @@ describe('the signer and the account', () => {
     vi.mocked(whenSignInRestored).mockReturnValueOnce(new Promise<void>((done) => (arrive = done)));
     const syncing = one.sync();
     await new Promise((r) => setTimeout(r, 0));
-    setNdk({ signer: {} });
+    setNdk({ signer });
     arrive();
     expect(await syncing).toMatchObject({ synced: true });
     expect(one.has().servings).toBe(6);
@@ -630,7 +621,7 @@ describe('the signer and the account', () => {
   it('turning it on waits for the signer too', async () => {
     one.set(4, []);
     setNdk({});
-    vi.mocked(whenSignInRestored).mockImplementationOnce(async () => setNdk({ signer: {} }));
+    vi.mocked(whenSignInRestored).mockImplementationOnce(async () => setNdk({ signer }));
     expect((await startTurnOn(one.items, A)).status).toBe('ready');
   });
 
@@ -639,6 +630,145 @@ describe('the signer and the account', () => {
     vi.mocked(encrypt).mockResolvedValue({ ciphertext: 'x', method: 'nip04' });
     expect(await one.turnOn()).toMatchObject({ result: { synced: false, problem: 'locked' } });
     expect(sent).toEqual([]);
+  });
+});
+
+describe('a signer that never answers', () => {
+  let asked: number;
+  const away = () => {
+    asked++;
+    return new Promise<never>(() => {});
+  };
+  let limits: (() => void)[];
+  /** The signer has been asked, and its minute runs out. */
+  const giveUp = async () => {
+    while (!asked) await new Promise((r) => setImmediate(r));
+    later(60);
+    for (const end of limits.splice(0)) end();
+  };
+  const kinds = () => sent.map((e) => e.kind);
+
+  beforeEach(async () => {
+    [asked, limits] = [0, []];
+    one.set(4, [SOUP]);
+    await one.turnOn();
+    later();
+    const real = setTimeout;
+    const held = (end: () => void, ms?: number) =>
+      ms === 60_000 ? limits.push(end) : real(end, ms);
+    vi.stubGlobal('setTimeout', held);
+  });
+
+  it('asks for NIP-44 only, with a minute for a remote signer', async () => {
+    one.set(5, [SOUP]);
+    await one.sync();
+    expect(vi.mocked(encrypt).mock.lastCall?.slice(2)).toEqual([
+      'nip44',
+      { onlyNip44: true, remoteMs: 60_000 }
+    ]);
+  });
+
+  it('says so after a minute, keeps the change, and Try again saves it', async () => {
+    one.set(5, [SOUP]);
+    signer.sign.mockImplementationOnce(away);
+    const syncing = one.sync();
+    await giveUp();
+    expect(await syncing).toMatchObject({ synced: false, problem: 'locked', mode: 'on' });
+    expect(one.has().servings).toBe(5);
+    expect(records()).toHaveLength(1);
+    expect(await one.sync(askAgain())).toMatchObject({ synced: true });
+    expect(opened().fields.householdServings.value).toBe(5);
+  });
+
+  it('does not hold up what comes next: a sync, or turning it on', async () => {
+    one.set(5, [SOUP]);
+    signer.sign.mockImplementationOnce(away);
+    const all = [one.sync(), syncCooking(one.items, A), startTurnOn(one.items, A)] as const;
+    await giveUp();
+    const [first, next, start] = await Promise.all(all);
+    expect([first.problem, next.synced, start.status]).toEqual(['locked', true, 'ready']);
+  });
+
+  for (const [what, question] of [
+    ['encrypt', encrypt],
+    ['read', decrypt]
+  ] as const) {
+    it(`an ignored question to ${what} ends too, and the next sync runs`, async () => {
+      if (what === 'read') await two.turnOn();
+      const device = what === 'read' ? two : one;
+      one.set(5, [SOUP]);
+      if (what === 'read') await one.sync();
+      vi.mocked(question).mockImplementationOnce(away);
+      const syncing = device.sync();
+      await giveUp();
+      expect(await syncing).toMatchObject({ synced: false, problem: 'locked' });
+      expect(await device.sync()).toMatchObject({ synced: true });
+      expect(device.has().servings).toBe(5);
+    });
+  }
+
+  it('a signature that comes too late is not sent, also after Try again', async () => {
+    one.set(5, [SOUP]);
+    let approve = () => {};
+    signer.sign.mockImplementationOnce(
+      (event: Event) =>
+        new Promise((done) => {
+          asked++;
+          approve = () => done(finalizeEvent({ ...event }, alice).sig);
+        })
+    );
+    const syncing = one.sync();
+    await giveUp();
+    await syncing;
+    one.set(6, [SOUP]);
+    const again = one.sync(askAgain());
+    approve();
+    expect(await again).toMatchObject({ synced: true });
+    await new Promise((r) => setImmediate(r));
+    expect(records()).toHaveLength(2);
+    expect(opened().fields.householdServings.value).toBe(6);
+  });
+
+  it('a forget clears the device at once and goes out later', async () => {
+    signer.sign.mockImplementationOnce(away);
+    expect(forgetCooking(one.items, A)).toBe(true);
+    const syncing = syncCooking(one.items, A);
+    expect(one.has()).toMatchObject({ servings: undefined, favorites: [] });
+    await giveUp();
+    expect(await syncing).toMatchObject({ problem: 'locked' });
+    expect(records()).toHaveLength(1);
+    expect(await one.sync(askAgain())).toMatchObject({ synced: true });
+    expect(opened().favorites).toEqual({});
+    expect(opened().forgets).toHaveLength(1);
+  });
+
+  it('not asking to delete the old version is no problem', async () => {
+    signer.sign.mockImplementation((event: Event) =>
+      event.kind === 5 ? away() : Promise.resolve(finalizeEvent({ ...event }, alice).sig)
+    );
+    forgetCooking(one.items, A);
+    const syncing = syncCooking(one.items, A);
+    await giveUp();
+    expect(await syncing).toMatchObject({ synced: true });
+    expect((await syncing).problem).toBeUndefined();
+    expect(kinds()).not.toContain(5);
+  });
+
+  it('a record in the older format is not opened', async () => {
+    vi.mocked(detectEncryptionMethod).mockReturnValue('nip04');
+    vi.mocked(decrypt).mockClear();
+    expect((await startTurnOn(two.use().items, A)).status).toBe('replace');
+    expect(decrypt).not.toHaveBeenCalled();
+    vi.mocked(detectEncryptionMethod).mockReturnValue('nip44');
+  });
+
+  it('signed by another account: not sent', async () => {
+    one.set(5, [SOUP]);
+    signer.sign.mockImplementationOnce(
+      async (event: Event) => finalizeEvent({ ...event }, generateSecretKey()).sig
+    );
+    expect(await one.sync()).toMatchObject({ synced: false, problem: 'account' });
+    expect(records()).toHaveLength(1);
   });
 });
 
