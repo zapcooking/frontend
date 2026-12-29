@@ -430,7 +430,9 @@ describe('Forget everything', () => {
     const before = sent.length;
     expect(get(keepers)).toEqual([]);
     await tap('Forget everything');
-    expect(part('forget-confirm-synced')!.textContent).toContain('your other devices that sync');
+    expect(part('forget-confirm-synced')!.textContent).toContain(
+      'every other device that has synced'
+    );
     expect(button('On this device')).toBeUndefined();
     await tap('Cancel');
     await idle();
@@ -469,6 +471,38 @@ describe('Forget everything', () => {
   it('"on this device" is refused when sync is on again by then', () => {
     expect(forgetEverywhere('device')).toBe(false);
     expect(has().servings).toBe(4);
+  });
+
+  it('clears a device that was stopped from another one, and the question says so', async () => {
+    await tap('Turn off sync');
+    await tap('On all my devices');
+    await idle();
+    later();
+    await openOn('one');
+    expect([get(cookingSync).mode, has().servings]).toEqual(['stopped', 4]);
+    later();
+    await openOn('two');
+    await turnOn();
+    await tap('Forget everything');
+    expect(part('forget-confirm-synced')!.textContent!.replace(/\s+/g, ' ')).toMatch(
+      /every other device that has synced.*Only a device where you turned sync off with “On this device”/
+    );
+    await tap('Yes, forget everything');
+    await idle();
+    expect(text()).toContain('unless you turned sync off there with “On this device”');
+    later();
+    await openOn('one');
+    expect(get(savedKitchenProfile)).toEqual({});
+  });
+
+  it('what it says afterwards is gone when another account signs in', async () => {
+    await tap('Forget everything');
+    await tap('Yes, forget everything');
+    await idle();
+    expect(text()).toContain('Cheffy forgot everything on this device');
+    account.set(B);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(text()).not.toContain('Cheffy forgot everything on this device');
   });
 
   it('with the switch off, it works as it did before sync', async () => {

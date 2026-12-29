@@ -931,6 +931,24 @@ describe('turning sync on when the record makes no sense (design, section 9D)', 
     expect([sent.length, one.mode()]).toEqual([1, 'never']);
   });
 
+  it('a forget while a syncing device sends the new record is kept, and goes out next', async () => {
+    other('junk');
+    await two.sync();
+    const send = NDKEvent.prototype.publish;
+    vi.spyOn(NDKEvent.prototype, 'publish').mockImplementationOnce(async function (this: NDKEvent) {
+      const took = await send.call(this);
+      forgetCooking(two.items, A);
+      return took;
+    });
+    await replaceCookingRecord(two.items, A);
+    expect(two.has().favorites).toEqual([]);
+    expect(two.storage.getItem(cookingSyncStorageKey(A)!)).not.toMatch(/stew|household/);
+    later();
+    expect(await two.sync()).toMatchObject({ mode: 'on', synced: true });
+    expect(opened()).toMatchObject({ fields: {}, favorites: {} });
+    expect(opened().forgets).toHaveLength(1);
+  });
+
   it('a syncing device that is turned off while it replaces the record stays off', async () => {
     other('junk');
     await two.sync();

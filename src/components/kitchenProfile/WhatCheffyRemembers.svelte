@@ -73,6 +73,8 @@
   $: closeConfirm($userPublickey);
   function closeConfirm(_account: string) {
     confirming = false;
+    status = null;
+    forgotEverywhere = false;
   }
 
   async function askOrForget() {
@@ -100,7 +102,7 @@
     } else {
       forgotEverywhere = true;
       status =
-        'Cheffy forgot everything on this device. Your other devices that sync will clear when they next open.';
+        'Cheffy forgot everything on this device. Every other device that has synced will clear when it next opens, unless you turned sync off there with “On this device”.';
     }
   }
 
@@ -252,13 +254,13 @@
         <div role="group" aria-labelledby="forget-question" data-testid="forget-confirm-synced">
           <p id="forget-question" class="text-sm" style="color: var(--color-text-primary)">
             {#if syncing}
-              Forget everything? This clears this device now, and your other devices that sync when
-              they next open, Keepers included. This can’t be undone.
+              Forget everything? This clears this device now, and every other device that has synced
+              when it next opens, Keepers included. This can’t be undone.
             {:else}
-              Forget everything where? “On all my devices” also clears your other devices that sync
-              when they next open, Keepers included. This can’t be undone.
+              Forget everything where? “On all my devices” also clears every other device that has
+              synced when it next opens, Keepers included. This can’t be undone.
             {/if}
-            A device where you turned sync off keeps what it has.
+            Only a device where you turned sync off with “On this device” keeps what it has.
           </p>
           <div class="flex flex-wrap gap-4">
             {#if syncing}
