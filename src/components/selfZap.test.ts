@@ -85,7 +85,11 @@ vi.mock('$lib/wallet/walletManager', () => ({
 }));
 vi.mock('$lib/wallet/webln', async () => {
   const { writable } = await import('svelte/store');
-  return { weblnConnected: writable(false) };
+  return { weblnConnected: writable(false), weblnWalletName: writable('') };
+});
+vi.mock('$lib/wallet/payer', async () => {
+  const { writable } = await import('svelte/store');
+  return { payer: writable('spark'), paysInApp: writable(true) };
 });
 vi.mock('$lib/lightningService', () => ({ lightningService: { launchPayment: vi.fn() } }));
 vi.mock('$lib/auth/requireAuth', async () => {
