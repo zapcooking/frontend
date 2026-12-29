@@ -16,7 +16,8 @@ const m = vi.hoisted(() => ({
   complete: true,
   elsewhere: false,
   isOf: true as boolean | null,
-  history: vi.fn()
+  history: vi.fn(),
+  info: vi.fn()
 }));
 
 vi.mock('$app/navigation', () => ({ afterNavigate: () => {}, goto: vi.fn() }));
@@ -66,6 +67,12 @@ vi.mock('$lib/wallet', async () => {
     removeWallet: vi.fn()
   };
 });
+vi.mock('$lib/wallet/nwc', async (original: () => Promise<object>) => ({
+  ...(await original()),
+  isNwcConnectedTo: () => true,
+  parseNwcUrl: () => ({ relay: 'wss://relay.example.com', pubkey: 'c'.repeat(64) }),
+  getNwcInfo: m.info
+}));
 vi.mock('$lib/wallet/nwcBackup', () => ({
   restoreNwcFromAnyApp: vi.fn(),
   backupNwcToNostr: m.save,
@@ -139,6 +146,41 @@ it('settings take the place of the activity, and each arrow goes one step back',
   await press('Back to wallet');
   expect(text()).toContain('No payments yet');
   expect(named('Send')).toHaveLength(1);
+});
+
+it("the wallet's info unfolds in its own row, and folds up again", async () => {
+  m.info.mockResolvedValue({ alias: 'My node', methods: ['pay_invoice'] });
+  await press('Wallet settings');
+  const row = () => named(/^Wallet info/)[0];
+  expect(row().getAttribute('aria-expanded')).toBe('false');
+  await press(/^Wallet info/);
+  expect(row().getAttribute('aria-expanded')).toBe('true');
+  expect(row().parentElement!.textContent).toContain('wss://relay.example.com');
+  expect(text()).toMatch(/NWC wallet settings.*My node.*pay_invoice.*Remove wallet/);
+  await press(/^Wallet info/);
+  expect(text()).not.toContain('My node');
+  await press(/^Wallet info/);
+  await press('Back to wallet');
+  await press('Wallet settings');
+  expect(text()).not.toContain('My node');
+});
+
+it("a wallet's late answer is not shown for the one picked since", async () => {
+  const { activeWallet } = await import('$lib/wallet');
+  const store = activeWallet as unknown as { set: (w: object) => void };
+  let answer: (info: object) => void = () => {};
+  m.info.mockReturnValue(new Promise((done) => (answer = done)));
+  await press('Wallet settings');
+  await press(/^Wallet info/);
+  try {
+    store.set({ id: 8, kind: 3, name: 'Pantry', active: true, data: 'nostr+walletconnect://other' });
+    answer({ alias: 'My node', methods: [] });
+    await wait();
+    expect(text()).not.toContain('My node');
+    expect(named(/^Wallet info/)[0].getAttribute('aria-expanded')).toBe('false');
+  } finally {
+    store.set({ id: 7, kind: 3, name: 'Kitchen', active: true, data: m.connection });
+  }
 });
 
 it('the backup is one press away, and its arrow leads back to the wallet', async () => {

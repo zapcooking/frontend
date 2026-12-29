@@ -92,7 +92,6 @@
     setStableBalanceEnabled,
     isBitcoinAddress,
     type SparkBackupEntry,
-    type SparkWalletInfo,
     type UnclaimedDeposit,
     type ClaimDepositResult,
     type RefundDepositResult
@@ -289,14 +288,10 @@
   }
   let isBackingUp = false;
 
-  // NWC wallet info
-  let nwcWalletInfo: { alias?: string; methods: string[]; relay: string; pubkey: string } | null =
-    null;
-  let isLoadingNwcInfo = false;
-
-  // Spark wallet info state
-  let sparkWalletInfo: SparkWalletInfo | null = null;
-  let isLoadingSparkInfo = false;
+  /** What settings say about the wallet that is on, once asked, and for which wallet. */
+  type InfoLine = { name: string; value: string; code?: boolean };
+  let walletInfo: { of: number; lines: InfoLine[]; methods?: string[] } | null = null;
+  let isLoadingWalletInfo = false;
 
   // Portal target for modals (renders at body level to fix positioning)
   $: portalTarget = browser ? document.body : null;
@@ -559,11 +554,11 @@
   let showSendModal = false;
   let showReceiveModal = false;
   type SettingsView = 'settings' | 'backups' | 'address' | 'switch';
-  /** Any other screen, or null for activity. Kept while a wallet's info or removal is open. */
+  /** Any other screen, or null for activity. Kept while a wallet's removal is open. */
   let settingsView: SettingsView | null = null;
   /** Where the arrow of that screen leads. */
   let backTo: 'settings' | null = null;
-  type DashboardView = 'home' | 'send' | 'receive' | 'wallet-info' | 'remove-wallet' | SettingsView;
+  type DashboardView = 'home' | 'send' | 'receive' | 'remove-wallet' | SettingsView;
   // Order matters: more specific overlays win over the dashboard.
   $: dashboardView = (
     showSendModal
@@ -572,11 +567,10 @@
         ? 'receive'
         : walletToDelete
           ? 'remove-wallet'
-          : nwcWalletInfo || sparkWalletInfo
-            ? 'wallet-info'
-            : (settingsView ?? 'home')
+          : (settingsView ?? 'home')
   ) as DashboardView;
   $: hasOverlayView = dashboardView !== 'home';
+  $: if (walletInfo && (dashboardView !== 'settings' || walletInfo.of !== $activeWallet?.id)) walletInfo = null;
 
   /** Send and Receive are for the wallet they were opened with. */
   let openedWith: typeof $payer = null;
@@ -601,7 +595,7 @@
   }
 
   // Closes whichever overlay view is currently active. Used by the
-  // back-bar in send / receive / wallet-info / remove-wallet views.
+  // back-bar in send / receive / remove-wallet views.
   function closeOverlayView() {
     if (showSendModal) {
       showSendModal = false;
@@ -611,14 +605,6 @@
     if (showReceiveModal) {
       showReceiveModal = false;
       resetReceiveModal();
-      return;
-    }
-    if (nwcWalletInfo) {
-      nwcWalletInfo = null;
-      return;
-    }
-    if (sparkWalletInfo) {
-      sparkWalletInfo = null;
       return;
     }
     if (walletToDelete) {
@@ -644,7 +630,7 @@
 
   function backToActivity() {
     // Each screen is left as its own arrow would leave it.
-    while (showSendModal || showReceiveModal || nwcWalletInfo || sparkWalletInfo || walletToDelete) {
+    while (showSendModal || showReceiveModal || walletToDelete) {
       closeOverlayView();
     }
     settingsView = null;
@@ -659,7 +645,7 @@
 
   // When the wallet modal is closed entirely, reset whatever overlay
   // is active so re-opening lands on the dashboard rather than stale
-  // wallet-info / remove-wallet / send / receive content.
+  // remove-wallet / send / receive content.
   $: if (!$walletModalOpen && hasOverlayView) backToActivity();
   let sendInput = ''; // Invoice or Lightning address
   let brantaVerifyTriggered = false;
@@ -2671,54 +2657,52 @@
     }
   }
 
-  // NWC wallet functions
-  async function handleViewNwcInfo(wallet: { data: string }) {
-    isLoadingNwcInfo = true;
+  /** Shows what is known about the wallet, in its row in settings, or hides it again. */
+  async function toggleWalletInfo(wallet: { id: number; kind: number; data: string }) {
+    if (walletInfo) {
+      walletInfo = null;
+      return;
+    }
+    isLoadingWalletInfo = true;
     errorMessage = '';
-
     try {
-      const parsed = parseNwcUrl(wallet.data);
-      if (!parsed) {
-        throw new Error('Invalid NWC connection string');
+      const info = wallet.kind === 3 ? await nwcInfoLines(wallet.data) : await sparkInfoLines();
+      // Loading takes a while: they may be on another screen or wallet by now.
+      if (dashboardView === 'settings' && $activeWallet?.id === wallet.id) {
+        walletInfo = { of: wallet.id, ...info };
       }
-
-      // Ensure NWC is connected before fetching info
-      if (!isNwcConnectedTo(wallet.data)) {
-        await connectNwc(wallet.data);
-      }
-
-      const info = await getNwcInfo();
-      nwcWalletInfo = {
-        alias: info.alias,
-        methods: info.methods,
-        relay: parsed.relay,
-        pubkey: parsed.pubkey
-      };
     } catch (e) {
-      errorMessage = e instanceof Error ? e.message : 'Failed to get wallet info';
+      if ($activeWallet?.id === wallet.id) {
+        errorMessage = e instanceof Error ? e.message : 'Failed to get wallet info';
+      }
     } finally {
-      isLoadingNwcInfo = false;
+      isLoadingWalletInfo = false;
     }
   }
 
-  async function handleViewSparkInfo() {
-    if (!$userPublickey) return;
+  async function nwcInfoLines(connection: string) {
+    const parsed = parseNwcUrl(connection);
+    if (!parsed) throw new Error('Invalid NWC connection string');
+    if (!isNwcConnectedTo(connection)) await connectNwc(connection);
+    const { alias, methods } = await getNwcInfo();
+    const lines: InfoLine[] = [
+      ...(alias ? [{ name: 'Wallet name', value: alias }] : []),
+      { name: 'Relay', value: parsed.relay, code: true },
+      { name: 'Wallet pubkey', value: parsed.pubkey, code: true }
+    ];
+    return { lines, methods };
+  }
 
-    isLoadingSparkInfo = true;
-    errorMessage = '';
-
-    try {
-      const info = await getSparkWalletInfo($userPublickey);
-      if (info) {
-        sparkWalletInfo = info;
-      } else {
-        throw new Error('Could not load wallet info');
-      }
-    } catch (e) {
-      errorMessage = e instanceof Error ? e.message : 'Failed to get wallet info';
-    } finally {
-      isLoadingSparkInfo = false;
-    }
+  async function sparkInfoLines() {
+    const info = $userPublickey ? await getSparkWalletInfo($userPublickey) : null;
+    if (!info) throw new Error('Could not load wallet info');
+    const lines: InfoLine[] = [
+      { name: 'Wallet ID', value: info.walletId, code: true },
+      ...(info.sparkAddress ? [{ name: 'Spark address', value: info.sparkAddress, code: true }] : []),
+      { name: 'Network', value: info.network.charAt(0).toUpperCase() + info.network.slice(1) },
+      ...(info.createdBy ? [{ name: 'Created by', value: info.createdBy }] : [])
+    ];
+    return { lines };
   }
 
   function handleDownloadNwcBackup(wallet: { data: string; name: string }) {
@@ -2989,10 +2973,9 @@
           backups: `Back up ${titled}`,
           address: 'Lightning address',
           switch: 'Pay with',
-          'wallet-info': 'Wallet info',
           'remove-wallet': 'Remove wallet'
         }[dashboardView]}
-        back={(dashboardView === 'wallet-info' || dashboardView === 'remove-wallet' ? settingsView : backTo)
+        back={(dashboardView === 'remove-wallet' ? settingsView : backTo)
           ? 'settings'
           : 'wallet'}
         locked={isDeletingWallet}
@@ -3350,17 +3333,34 @@
           </div>
           {#if $activeWallet && !outside}
             {@const wallet = $activeWallet}
-            <button
-              type="button"
-              class="wallet-row"
-              on:click={() => (wallet.kind === 3 ? handleViewNwcInfo(wallet) : handleViewSparkInfo())}
-              disabled={isLoadingNwcInfo || isLoadingSparkInfo}
-            >
-              <span class="wallet-row-name flex-1 min-w-0">Wallet info</span>
-              <span class="wallet-row-action">
-                {isLoadingNwcInfo || isLoadingSparkInfo ? 'Loading...' : 'Show'}
-              </span>
-            </button>
+            <div class="wallet-row unfolds">
+              <button
+                type="button"
+                class="unfold"
+                aria-expanded={!!walletInfo}
+                on:click={() => toggleWalletInfo(wallet)}
+                disabled={isLoadingWalletInfo}
+              >
+                <span class="wallet-row-name flex-1 min-w-0">Wallet info</span>
+                <span class="wallet-row-action">
+                  {isLoadingWalletInfo ? 'Loading...' : walletInfo ? 'Hide' : 'Show'}
+                </span>
+              </button>
+              {#if walletInfo}
+                <dl class="wallet-info">
+                  {#each walletInfo.lines as line (line.name)}
+                    <dt>{line.name}</dt>
+                    <dd class:code={line.code}>{line.value}</dd>
+                  {/each}
+                  {#if walletInfo.methods?.length}
+                    <dt>Supported methods</dt>
+                    <dd class="methods">
+                      {#each walletInfo.methods as method}<span>{method}</span>{/each}
+                    </dd>
+                  {/if}
+                </dl>
+              {/if}
+            </div>
             <button
               type="button"
               class="wallet-row danger"
@@ -3966,89 +3966,6 @@
             </Button>
           </div>
         </div>
-      </div>
-    </div>
-  {/if}
-
-  <!-- NWC Wallet Info — inline view -->
-  {#if dashboardView === 'wallet-info' && nwcWalletInfo}
-    <div class="wallet-scroll wallet-info-view">
-      <div class="space-y-4">
-        {#if nwcWalletInfo.alias}
-          <div>
-            <div class="text-xs text-caption uppercase tracking-wide mb-1">Wallet Name</div>
-            <div class="font-medium" style="color: var(--color-text-primary)">
-              {nwcWalletInfo.alias}
-            </div>
-          </div>
-        {/if}
-
-        <div>
-          <div class="text-xs text-caption uppercase tracking-wide mb-1">Relay</div>
-          <div class="text-sm font-mono break-all" style="color: var(--color-text-primary)">
-            {nwcWalletInfo.relay}
-          </div>
-        </div>
-
-        <div>
-          <div class="text-xs text-caption uppercase tracking-wide mb-1">Wallet Pubkey</div>
-          <div class="text-sm font-mono break-all" style="color: var(--color-text-primary)">
-            {nwcWalletInfo.pubkey}
-          </div>
-        </div>
-
-        <div>
-          <div class="text-xs text-caption uppercase tracking-wide mb-1">Supported Methods</div>
-          <div class="flex flex-wrap gap-1 mt-1">
-            {#each nwcWalletInfo.methods as method}
-              <span
-                class="text-xs px-2 py-1 rounded-full"
-                style="background-color: var(--color-input-bg); color: var(--color-text-primary);"
-              >
-                {method}
-              </span>
-            {/each}
-          </div>
-        </div>
-      </div>
-    </div>
-  {/if}
-
-  <!-- Spark Wallet Info — inline view -->
-  {#if dashboardView === 'wallet-info' && sparkWalletInfo}
-    <div class="wallet-scroll wallet-info-view">
-      <div class="space-y-4">
-        <div>
-          <div class="text-xs text-caption uppercase tracking-wide mb-1">Wallet ID</div>
-          <div class="text-sm font-mono break-all" style="color: var(--color-text-primary)">
-            {sparkWalletInfo.walletId}
-          </div>
-        </div>
-
-        {#if sparkWalletInfo.sparkAddress}
-          <div>
-            <div class="text-xs text-caption uppercase tracking-wide mb-1">Spark Address</div>
-            <div class="text-sm font-mono break-all" style="color: var(--color-text-primary)">
-              {sparkWalletInfo.sparkAddress}
-            </div>
-          </div>
-        {/if}
-
-        <div>
-          <div class="text-xs text-caption uppercase tracking-wide mb-1">Network</div>
-          <div class="font-medium capitalize" style="color: var(--color-text-primary)">
-            {sparkWalletInfo.network}
-          </div>
-        </div>
-
-        {#if sparkWalletInfo.createdBy}
-          <div>
-            <div class="text-xs text-caption uppercase tracking-wide mb-1">Created By</div>
-            <div class="font-medium" style="color: var(--color-text-primary)">
-              {sparkWalletInfo.createdBy}
-            </div>
-          </div>
-        {/if}
       </div>
     </div>
   {/if}
@@ -5779,16 +5696,65 @@
   .wallet-row.block {
     display: block;
   }
+  /* What it unfolds is text to select and copy, so only its top is a button. */
+  .wallet-row.unfolds {
+    display: block;
+    padding: 0;
+  }
+  .unfold {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    width: 100%;
+    min-height: calc(3.75rem - 2px);
+    padding: 0.625rem 0.875rem;
+    border-radius: calc(0.875rem - 1px);
+    text-align: left;
+    cursor: pointer;
+  }
+  .wallet-info {
+    padding: 0.125rem 0.875rem 0.875rem;
+    font-size: 0.875rem;
+    line-height: 1.45;
+    color: var(--color-text-primary);
+    overflow-wrap: anywhere;
+  }
+  .wallet-info dt {
+    font-size: 0.8125rem;
+    color: var(--color-caption);
+  }
+  .wallet-info dd + dt {
+    margin-top: 0.625rem;
+  }
+  .wallet-info .code {
+    font-family: ui-monospace, monospace;
+    font-size: 0.8125rem;
+  }
+  .wallet-info .methods {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    margin-top: 0.25rem;
+  }
+  .wallet-info .methods span {
+    padding: 0.125rem 0.5rem;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    background-color: var(--color-input-bg);
+  }
   button.wallet-row {
     cursor: pointer;
   }
+  .unfold:disabled,
   button.wallet-row:disabled {
     opacity: 0.6;
     cursor: not-allowed;
   }
+  .unfold:hover:not(:disabled),
   button.wallet-row:hover:not(:disabled) {
     background-color: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
   }
+  .unfold:focus-visible,
   button.wallet-row:focus-visible {
     outline: 2px solid var(--color-primary);
     outline-offset: 1px;
