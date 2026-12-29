@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
  * The recommendation surfaces, each with a configured entry and without:
- * the Fresh feed's recipe box, Cheffy's meal-plan catalog, and the
- * "More from this chef" rail.
+ * the Fresh feed and its recipe box, Cheffy's meal-plan catalog, the recipe
+ * mesh, Nourish's ranked recipes, the "More from this chef" rail, and the
+ * cooks suggested at sign-up.
+ * The /recipes and tag pages are in src/routes/heldOutRecipes.test.ts.
  */
 
 const HELD_OUT = 'e'.repeat(64);
@@ -76,6 +78,121 @@ describe('the Fresh feed recipe box', () => {
   it('recommends them again once the entry is removed', async () => {
     const { buildPool } = await import('$lib/freshFeed/recipeBox');
     expect(buildPool(events, NOW).map((e) => e.pubkey)).toEqual([HELD_OUT, COOK]);
+  });
+});
+
+describe('the Fresh feed', () => {
+  const NOW = 2_000_000_000;
+  const ctx = { muteList: null, isHellthread: () => false, now: NOW };
+  const archived = recipeEvent('archived', HELD_OUT, NOW - 60);
+
+  it('leaves out recipes by a held-out author, in the feed and in topics', async () => {
+    configure(ENTRY);
+    const { passesFreshFilters, passesReaderFilters } = await import('$lib/freshFeed/posts');
+    for (const passes of [passesFreshFilters, passesReaderFilters]) {
+      expect(passes(archived, ctx)).toBe(false);
+      expect(passes({ ...archived, kind: 35000 }, ctx)).toBe(false);
+      expect(passes(recipeEvent('pie', COOK, NOW - 60), ctx)).toBe(true);
+      // Recipe discovery only: an ordinary post of theirs isn't a recipe.
+      expect(passes({ ...archived, kind: 1, tags: [] }, ctx)).toBe(true);
+    }
+  });
+
+  it('shows them again once the entry is removed', async () => {
+    const { passesFreshFilters } = await import('$lib/freshFeed/posts');
+    expect(passesFreshFilters(archived, ctx)).toBe(true);
+  });
+});
+
+/** A connected relay whose newest 200 recipes are the held-out author's, then one by a cook. */
+async function connectMostlyHeldOut() {
+  const { writable } = await import('svelte/store');
+  const events = [
+    ...Array.from({ length: 200 }, (_, i) => recipeEvent(`archived-${i}`, HELD_OUT, 1000 - i)),
+    recipeEvent('pie', COOK, 1)
+  ].map((e) => ({ ...e, author: { pubkey: e.pubkey } }));
+  vi.doMock('$lib/nostr', () => ({
+    ndkConnected: writable(true),
+    ndk: writable({
+      subscribe: () => {
+        const handlers: Record<string, (e?: unknown) => void> = {};
+        queueMicrotask(() => {
+          events.forEach((e) => handlers.event?.(e));
+          handlers.eose?.();
+        });
+        return {
+          on: (name: string, fn: (e?: unknown) => void) => (handlers[name] = fn),
+          stop: () => {}
+        };
+      }
+    })
+  }));
+}
+
+describe('cooks to follow at sign-up', () => {
+  const suggested = async () => {
+    await connectMostlyHeldOut();
+    vi.doMock('$lib/profileCache', () => ({
+      profileCacheManager: {
+        getProfile: async () => ({ profile: { image: 'https://image.nostr.build/cook.jpg' } })
+      }
+    }));
+    const { fetchPopularCooks } = await import('$lib/exploreUtils');
+    return (await fetchPopularCooks(30)).map((c) => c.pubkey);
+  };
+
+  it('never suggests a held-out author', async () => {
+    configure(ENTRY);
+    expect(await suggested()).toEqual([COOK]);
+  });
+
+  it('suggests them again once the entry is removed', async () => {
+    expect(await suggested()).toEqual([HELD_OUT, COOK]);
+  });
+});
+
+describe('the recipe mesh', () => {
+  const fetchMesh = async () => {
+    await connectMostlyHeldOut();
+    const { fetchMeshRecipes } = await import('$lib/mesh/meshData');
+    return (await fetchMeshRecipes()).map((e) => e.pubkey);
+  };
+
+  it('reaches other cooks past more of a held-out author than it has room for', async () => {
+    configure(ENTRY);
+    expect(await fetchMesh()).toEqual([COOK]);
+  });
+
+  it('shows the author again once the entry is removed', async () => {
+    expect(await fetchMesh()).toContain(HELD_OUT);
+  });
+});
+
+describe("Nourish's ranked recipes", () => {
+  const ranked = async () => {
+    const { parseAnalyses } = await import('$lib/nourish/nourishDiscovery');
+    const { NOURISH_SERVICE_PUBKEY } = await import('$lib/nourish/types');
+    const score = { score: 8, label: 'High', reason: 'test' };
+    return parseAnalyses(
+      [HELD_OUT, COOK].map((pk) => ({
+        ...recipeEvent(`nourish:30023:${pk}:dish`, NOURISH_SERVICE_PUBKEY, 5),
+        kind: 30078,
+        content: JSON.stringify({ gut: score, protein: score, realFood: score }),
+        tags: [
+          ['d', `nourish:30023:${pk}:dish`],
+          ['a', `30023:${pk}:dish`]
+        ]
+      })) as never
+    ).map((a) => a.recipePubkey);
+  };
+
+  it('leaves a held-out author out before the ranking is cut short', async () => {
+    configure(ENTRY);
+    expect(await ranked()).toEqual([COOK]);
+  });
+
+  it('ranks them again once the entry is removed', async () => {
+    expect(await ranked()).toEqual([HELD_OUT, COOK]);
   });
 });
 

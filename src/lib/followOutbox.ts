@@ -136,7 +136,7 @@ let followListTimestamp = 0;
 // LOCALSTORAGE CACHING FOR RELAY CONFIGS
 // ═══════════════════════════════════════════════════════════════
 
-const RELAY_CACHE_KEY = 'outbox_relay_configs';
+const RELAY_CACHE_KEY = 'outbox_relay_configs_v2';
 const RELAY_CACHE_VERSION = 1;
 
 function loadRelayConfigsFromStorage(): Map<string, UserRelayConfig> | null {

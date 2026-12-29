@@ -5,7 +5,8 @@ import type { BlogDb } from '../lib/kitchenPage/blogs.server';
 const MIGRATIONS = [
   '0014_create_rate_counts.sql',
   '0015_create_note_review_credits.sql',
-  '0016_create_kitchen_blogs.sql'
+  '0016_create_kitchen_blogs.sql',
+  '0017_create_membership_reminders.sql'
 ];
 
 /**
@@ -20,6 +21,7 @@ export function createRateDatabase(): BlogDb & {
       | 'note_review_credits'
       | 'kitchen_blogs'
       | 'kitchen_blog_reviews'
+      | 'membership_reminders'
   ): Record<string, unknown>[];
 } {
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');

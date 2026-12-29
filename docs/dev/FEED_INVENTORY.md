@@ -261,14 +261,14 @@ events.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
 
 **File:** `src/lib/nostr.ts` line 13  
 **Storage:** IndexedDB via `@nostr-dev-kit/ndk-cache-dexie`  
-**Database:** `zapcooking-ndk-cache-db`  
+**Database:** `zapcooking-ndk-cache-db-v2`  
 **Purpose:** NDK's built-in event caching
 
 ### 3. Outbox Relay Config Cache
 
 **File:** `src/lib/followOutbox.ts`  
 **Storage:** localStorage  
-**Key:** `outbox_relay_configs`  
+**Key:** `outbox_relay_configs_v2`  
 **TTL:** 24 hours  
 **Format:**
 ```typescript

@@ -27,6 +27,7 @@ import { hasRecipeDraftContent, isConvertedNote, isOwnDraftId } from '$lib/draft
 import { draftKey, loadDraftList, saveDraftList, RECIPE_DRAFTS, RELAYS_KEEP_MS } from '$lib/draftStorage';
 import { draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
 import { recipeAddress } from '$lib/recipeAddress';
+import type { RecipeBasis } from '$lib/recipeBasis';
 import type { OtherSection } from '$lib/parser';
 import { uploadDate, uploadDates } from '$lib/draftUploads';
 import { deleteFromRelays, withoutDeleted } from '$lib/draftDeletions';
@@ -63,6 +64,8 @@ export interface RecipeDraft {
    * before this was have none. See recipeAddress().
    */
   address?: string;
+  /** The version it started from, and what was sent from it. Older drafts have none. */
+  basis?: RecipeBasis;
   createdAt: number;
   updatedAt: number;
 }
@@ -243,6 +246,7 @@ export function mergeDrafts(
         ...existing,
         ...local,
         address: local.address ?? existing.address,
+        basis: local.basis ?? existing.basis,
         otherSections: local.otherSections ?? existing.otherSections,
         localOnly: undefined,
         syncStatus: 'synced',
@@ -254,6 +258,7 @@ export function mergeDrafts(
         ...local,
         // A copy from before drafts had these, or from another app, must not lose them.
         address: local.address ?? existing.address,
+        basis: local.basis ?? existing.basis,
         otherSections: local.otherSections ?? existing.otherSections,
         syncStatus: 'local',
         lastSyncedAt: existing.lastSyncedAt
@@ -263,6 +268,7 @@ export function mergeDrafts(
       merged.set(local.id, {
         ...existing,
         address: existing.address ?? local.address,
+        basis: existing.basis ?? local.basis,
         otherSections: existing.otherSections ?? local.otherSections
       });
     }
@@ -291,6 +297,7 @@ function normalizeRemoteDraft(remote: RemoteDraft): DraftWithSyncState {
     otherSections: draft.otherSections,
     sourceUrl: draft.sourceUrl,
     address: draft.address,
+    basis: draft.basis,
     createdAt: draft.createdAt ?? remote.createdAt ?? now,
     updatedAt: draft.updatedAt ?? remote.createdAt ?? now,
     syncStatus: 'synced',

@@ -20,11 +20,13 @@ const FOUNDER_SEATS = 21;
 const ACCESS_YEAR = 2099;
 const PAGE_SIZE = 1000;
 
-interface ListedMember {
+export interface ListedMember {
   pubkey: string;
   status: string;
+  subscription_start?: string | null;
   subscription_end: string;
   payment_id: string | null;
+  payment_method?: string | null;
 }
 
 export type FounderRegistration =
@@ -40,7 +42,7 @@ export type FounderRegistration =
   | { outcome: 'handled' };
 
 /** Every member. Pantry lists 100 at a time unless asked for more, newest first, which hides early Founders. */
-async function listAllMembers(apiSecret: string): Promise<ListedMember[]> {
+export async function listAllMembers(apiSecret: string): Promise<ListedMember[]> {
   const all: ListedMember[] = [];
   for (;;) {
     const res = await fetch(pantryUrl(`/api/members?limit=${PAGE_SIZE}&offset=${all.length}`), {

@@ -1,7 +1,8 @@
 /**
  * zap-cooking-cron — two triggers, routed on event.cron:
  *
- *   "0 9 * * *"  daily membership-expiry check (pre-existing behavior)
+ *   "0 9 * * *"  daily Cook+ reminders, and a message to the admins when
+ *                they fail (membershipCheck.ts),
  *                plus the account-deletion digest to the admin account
  *                and the admins' message about reports still open
  *   "* * * * *"  scheduled-posts sweep/broadcast (spec §6)
@@ -18,23 +19,20 @@
 import { sweepDueEvents, SWEEP_PUBLISH_OPTIONS } from './sweep';
 import { publishEventRaw } from './publisher';
 import { runDeletionDigest } from './deletionDigest';
-import { ADMIN_PUBKEY } from '../../src/lib/adminAuth';
+import { runMembershipCheck } from './membershipCheck';
+import { ADMIN_PUBKEY, ADMIN_PUBKEYS } from '../../src/lib/adminAuth';
 import { deleteOldCounts } from '../../src/lib/rateCounter.server';
 
 export const MINUTELY_CRON = '* * * * *';
 export const DAILY_CRON = '0 9 * * *';
 
-async function checkExpiringMemberships(env) {
-  const response = await fetch('https://zap.cooking/api/cron/check-expiring-memberships', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${env.CRON_SECRET}`
-    }
+const checkExpiringMemberships = (env) =>
+  runMembershipCheck({
+    secret: env.CRON_SECRET,
+    senderKey: env.NOTIFICATION_PRIVATE_KEY,
+    recipientPubkeys: ADMIN_PUBKEYS,
+    publish: publishEventRaw
   });
-
-  const result = await response.json();
-  console.log('Cron job result:', result);
-}
 
 async function deletionDigest(env) {
   if (!env.SCHEDULER_DB) {
@@ -174,11 +172,14 @@ export async function dispatchScheduled(event, env, impl) {
     }
     return;
   }
-  const [, , reports] = await Promise.allSettled([
+  const [membership, , reports] = await Promise.allSettled([
     impl.membership(env),
     impl.deletionDigest(env),
     impl.reportDigest(env)
   ]);
+  if (membership.status === 'rejected') {
+    console.error('[Reminders] failed:', membership.reason?.message ?? membership.reason);
+  }
   if (reports.status === 'rejected') {
     console.error('[ReportDigest] failed:', reports.reason?.message ?? reports.reason);
   }

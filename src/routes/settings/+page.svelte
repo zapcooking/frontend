@@ -31,6 +31,7 @@
   import { displayCurrency, SUPPORTED_CURRENCIES, type CurrencyCode } from '$lib/currencyStore';
   import { getAuthManager, type NIP46ConnectionInfo } from '$lib/authManager';
   import { okToSignOut } from '$lib/signOutWarning';
+  import { rememberOwnRecord } from '$lib/membership/renewNotice';
   import { signNip98AuthHeader } from '$lib/nip98';
   import {
     userPublickey,
@@ -443,6 +444,7 @@
   let membershipUnavailable = false;
   let membershipData: {
     found: boolean;
+    owner?: boolean;
     isActive?: boolean;
     isExpired?: boolean;
     member?: {
@@ -476,12 +478,13 @@
   // Membership functions
   async function fetchMembershipStatus() {
     if (!pk) return;
+    const pubkey = pk;
     membershipLoading = true;
     try {
       // NIP-98 auth proves we own this pubkey, unlocking the full
       // record (expiry, payment method). Without a signer we fall back
       // to the public shape — tier badge only.
-      const bodyString = JSON.stringify({ pubkey: pk });
+      const bodyString = JSON.stringify({ pubkey });
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       try {
         headers.Authorization = await signNip98AuthHeader($ndk, {
@@ -499,6 +502,7 @@
       });
       if (res.ok) {
         membershipData = await res.json();
+        if (membershipData) rememberOwnRecord(pubkey, membershipData);
         membershipUnavailable = false;
       } else {
         membershipUnavailable = true;
