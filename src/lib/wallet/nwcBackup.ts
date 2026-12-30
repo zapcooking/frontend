@@ -15,7 +15,6 @@ import {
   getBestEncryptionMethod,
   encrypt,
   decrypt,
-  decryptWithSource,
   noteLegacyMigration,
   detectEncryptionMethod,
   getNostrBackupBlocker,
@@ -27,9 +26,13 @@ import { isOver, type AskAgain } from '$lib/askAgain';
 import {
   NWC_BACKUP_D_TAG,
   NWC_BACKUP_EVENT_KIND,
-  findNwcBackups,
-  type BackupEvent
-} from './nwcBackupSearch';
+  pickNwcBackups,
+  searchWalletBackups,
+  type BackupEvent,
+  type NwcBackup
+} from './walletBackupSearch';
+import { DecryptTimeout, decryptBackup } from './backupDecrypt';
+import { deleteBackup, saveBackup, type BackupDeletion } from './walletBackupPublish';
 
 // Re-export from encryption service for backwards compatibility
 export const hasEncryptionSupport = _hasEncryptionSupport;
@@ -110,7 +113,7 @@ export async function backupNwcToNostr(pubkey: string, nwcConnectionString: stri
   await ndkEvent.sign();
 
   console.log('[NWC Backup] Publishing backup to Nostr relays...');
-  await ndkEvent.publish();
+  await saveBackup(ndkEvent, pubkey, ndkInstance);
 
   console.log('[NWC Backup] NWC connection backed up to Nostr successfully');
   return ndkEvent.rawEvent();
@@ -135,90 +138,33 @@ export async function restoreNwcFromNostr(pubkey: string): Promise<string | null
     );
   }
 
-  // Fetch backup event from relays using NDK
-  const { ndk, ndkReady } = await import('$lib/nostr');
-  const { get } = await import('svelte/store');
-
-  console.log('[NWC Restore] Waiting for NDK ready...');
-  await ndkReady;
-  const ndkInstance = get(ndk);
-  console.log('[NWC Restore] NDK ready, connected relays:', ndkInstance.pool?.relays?.size || 0);
-
-  // Query for the backup event
-  const filter = {
-    kinds: [NWC_BACKUP_EVENT_KIND],
-    authors: [pubkey],
-    '#d': [NWC_BACKUP_D_TAG]
-  };
-  console.log('[NWC Restore] Fetching with filter:', JSON.stringify(filter));
-
-  // Fetch with a hard deadline. ndkReady resolves even when every relay
-  // failed to connect, and fetchEvents then waits for EOSE from relays
-  // that may never connect — without a race the promise never settles and
-  // the restore button spins forever with no error.
-  const FETCH_TIMEOUT_MS = 10000;
-  const fetchStart = Date.now();
-  const events = await Promise.race([
-    ndkInstance.fetchEvents(filter, { closeOnEose: true }),
-    new Promise<never>((_, reject) =>
-      setTimeout(
-        () =>
-          reject(
-            new Error(
-              'Nostr relays did not respond in time. Check your connection and try again.'
-            )
-          ),
-        FETCH_TIMEOUT_MS
-      )
-    )
-  ]);
-  console.log(
-    '[NWC Restore] Fetch completed in',
-    Date.now() - fetchStart,
-    'ms, found',
-    events?.size || 0,
-    'events'
+  // Nobody to ask here whether a backup was deleted, so the slower relays get a moment
+  // to say so. Not all the time they could take: the wallet is wanted at sign-in.
+  const { events, complete } = await searchWalletBackups(pubkey).soon(
+    (found) => pickOurs(found, pubkey),
+    SIGN_IN_GRACE_MS
   );
-
-  if (!events || events.size === 0) {
-    console.log('[NWC Restore] No backup found on Nostr relays');
-    return null;
+  const [event] = pickOurs(events, pubkey);
+  if (!event) {
+    if (complete) return null;
+    throw new Error('Nostr relays did not respond in time. Check your connection and try again.');
   }
 
-  // Get the most recent backup
-  let latestEvent: any = null;
-  for (const event of events) {
-    if (!latestEvent || event.created_at! > latestEvent.created_at!) {
-      latestEvent = event;
-    }
-  }
-
-  console.log('[NWC Restore] Latest event:', {
-    id: latestEvent?.id?.slice(0, 8),
-    created_at: latestEvent?.created_at,
-    contentLength: latestEvent?.content?.length,
-    tags: latestEvent?.tags
-  });
-
-  if (!latestEvent || !latestEvent.content) {
-    console.warn('[NWC Restore] Backup event found but has no content');
-    return null;
-  }
-
-  const { connection, saveAgain } = await openNwcBackup(pubkey, latestEvent, true);
+  const { connection, saveAgain } = await openNwcBackup(pubkey, event, true);
   await saveAgain?.();
   return connection;
 }
+
+const SIGN_IN_GRACE_MS = 2000;
+const pickOurs = (events: BackupEvent[], pubkey: string): BackupEvent[] =>
+  pickNwcBackups(events, pubkey)
+    .filter((b) => b.ours)
+    .map((b) => b.event);
 
 function backupMethod(event: BackupEvent): EncryptionMethod {
   const tagged = event.tags?.find((t: string[]) => t[0] === 'encryption')?.[1];
   return tagged === 'nip04' || tagged === 'nip44' ? tagged : detectEncryptionMethod(event.content);
 }
-
-/** The signer didn't answer in time. */
-class DecryptTimeout extends Error {}
-
-const DECRYPT_TIMEOUT = 15000;
 
 /**
  * Open a backup and check that it holds a wallet connection. `ours`: saved by
@@ -233,21 +179,10 @@ async function openNwcBackup(
 ): Promise<{ connection: string; saveAgain?: () => Promise<void> }> {
   const method = backupMethod(event);
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const { plaintext, source } = await Promise.race([
-    decryptWithSource(pubkey, event.content, method, { legacy: ours ? 'prompt' : 'off', again }),
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () =>
-          reject(
-            new DecryptTimeout(
-              'Decryption timed out. Please approve the request in your signer app.'
-            )
-          ),
-        DECRYPT_TIMEOUT
-      );
-    })
-  ]).finally(() => clearTimeout(timer));
+  const { plaintext, source } = await decryptBackup(pubkey, event.content, method, {
+    legacy: ours ? 'prompt' : 'off',
+    again
+  });
 
   if (!plaintext) {
     throw new Error('Failed to decrypt backup. Make sure you are using the same Nostr key.');
@@ -274,19 +209,31 @@ async function openNwcBackup(
 export interface RestoredNwc {
   connection: string;
   app: string;
+  /** Every relay has answered, so this backup hasn't been deleted. */
   complete: boolean;
-  saveAgain?: () => Promise<void>;
+  /**
+   * The search goes on: what the other relays said, once they have answered or run out
+   * of time. `replaced`: one of them has a newer copy, which `newest` opens.
+   */
+  later?: Promise<'there' | 'deleted' | 'replaced' | 'unsure'>;
+  newest?: () => Promise<RestoredNwc | null>;
+  /** Not done if `wanted` says no by then: the wallet may be gone again. */
+  saveAgain?: (wanted?: () => boolean) => Promise<void>;
 }
+
+/** Once a backup is found, how long the other relays get before the person is asked. */
+const RESTORE_GRACE_MS = 1000;
 
 /**
  * Restore a wallet connection backed up by this app, Sidecar or Wisp, for a tap
  * on Restore. A backup that can't be read is skipped for the next one, but a
  * decline, or no answer from the signer, ends it: nothing more is asked.
  * @returns The connection, the app that saved it, and whether every relay
- * answered, or null if there's none. When one didn't, this backup may since have
- * been deleted, so ask before connecting it. Nothing is published here: call
- * `saveAgain`, if there is one, once the wallet is connected. Any sooner, and a
- * new copy could undo a deletion the person then confirms with Cancel.
+ * answered, or null if there's none. When one hasn't, this backup may since have
+ * been deleted, so ask before connecting it, or wait for `later`. Nothing is
+ * published here: call `saveAgain`, if there is one, once the wallet is connected.
+ * Any sooner, and a new copy could undo a deletion the person then confirms with
+ * Cancel.
  * Throws if none was found and some relays couldn't be asked.
  */
 export async function restoreNwcFromAnyApp(
@@ -300,22 +247,78 @@ export async function restoreNwcFromAnyApp(
     );
   }
 
-  const { backups, complete } = await findNwcBackups(pubkey);
+  const search = searchWalletBackups(pubkey);
+  let finished = false;
+  const done = search.done.then((found) => {
+    finished = true;
+    return found;
+  });
+  done.catch(() => {}); // awaited below, or by nobody
+  await search.soon((found) => pickNwcBackups(found, pubkey).map((b) => b.event), RESTORE_GRACE_MS);
+
+  const unreadable = new Set<BackupEvent>();
   let failure: unknown;
-  for (const { event, app, ours } of backups) {
-    try {
-      return { ...(await openNwcBackup(pubkey, event, ours, again)), app, complete };
-    } catch (e) {
-      if (isOver(again) || e instanceof DecryptTimeout) throw e;
-      console.warn(`[NWC Restore] Couldn't read the ${app} backup:`, (e as Error)?.message);
-      failure ??= e;
+  const standing = (b: NwcBackup, events: BackupEvent[]) =>
+    pickNwcBackups(events, pubkey).some((x) => x.event.content === b.event.content);
+  const replaced = (b: NwcBackup, events: BackupEvent[]) =>
+    pickNwcBackups(events, pubkey).some((x) => x.app === b.app);
+
+  const best = async (): Promise<RestoredNwc | null> => {
+    for (;;) {
+      const { events } = search.soFar();
+      const next = pickNwcBackups(events, pubkey).find((b) => !unreadable.has(b.event));
+      if (!next) {
+        if (finished) break;
+        await done;
+        continue;
+      }
+      let opened: Awaited<ReturnType<typeof openNwcBackup>>;
+      try {
+        opened = await openNwcBackup(pubkey, next.event, next.ours, again);
+      } catch (e) {
+        if (isOver(again) || e instanceof DecryptTimeout) throw e;
+        console.warn(`[NWC Restore] Couldn't read the ${next.app} backup:`, (e as Error)?.message);
+        failure ??= e;
+        unreadable.add(next.event);
+        continue;
+      }
+      // Deleted or replaced while the signer was asked.
+      if (!standing(next, search.soFar().events)) continue;
+
+      const { connection, saveAgain } = opened;
+      const found: RestoredNwc = { connection, app: next.app, complete: search.soFar().complete };
+      const publishAgain =
+        saveAgain &&
+        (async (wanted: () => boolean = () => true) => {
+          if (wanted()) await saveAgain();
+        });
+      if (finished) return publishAgain ? { ...found, saveAgain: publishAgain } : found;
+      const later = done.then(
+        (all) => {
+          if (standing(next, all.events)) return all.complete ? 'there' : 'unsure';
+          return replaced(next, all.events) ? 'replaced' : 'deleted';
+        },
+        () => 'unsure' as const
+      );
+      return {
+        ...found,
+        later,
+        newest: best,
+        ...(publishAgain && {
+          saveAgain: async (wanted?: () => boolean) => {
+            const said = await later;
+            if (said === 'there' || said === 'unsure') await publishAgain(wanted);
+          }
+        })
+      };
     }
-  }
-  if (failure) throw failure;
-  if (!complete) {
-    throw new Error("No backup found yet, but some relays didn't answer. Try again in a moment.");
-  }
-  return null;
+    if (failure) throw failure;
+    if (!search.soFar().complete) {
+      throw new Error("No backup found yet, but some relays didn't answer. Try again in a moment.");
+    }
+    return null;
+  };
+  return best();
 }
 
 /**
@@ -332,7 +335,8 @@ export async function isNwcConnectionBackedUp(
 ): Promise<boolean | null> {
   if (!browser) return null;
 
-  const { backups, answered } = await findNwcBackups(pubkey);
+  const { events, answered } = await searchWalletBackups(pubkey).done;
+  const backups = pickNwcBackups(events, pubkey);
   if (backups.length === 0) return answered ? false : null;
   if (!canDecryptSilently()) return null;
 
@@ -356,8 +360,9 @@ export async function hasNwcBackupInNostr(pubkey: string): Promise<boolean | nul
   if (!browser) return false;
 
   try {
-    const { backups, complete } = await findNwcBackups(pubkey, { graceMs: 1000 });
-    return backups.length > 0 || (complete ? false : null);
+    const pick = (found: BackupEvent[]) => pickNwcBackups(found, pubkey).map((b) => b.event);
+    const { events, complete } = await searchWalletBackups(pubkey).soon(pick, 1000);
+    return pick(events).length > 0 || (complete ? false : null);
   } catch (error) {
     console.warn('[NWC Backup] Failed to check backup status:', error);
     return null;
@@ -499,7 +504,7 @@ export async function checkRelayBackups(pubkey: string): Promise<RelayBackupStat
  * Publishes an empty replaceable event to overwrite the backup (more reliable than NIP-09).
  * @param pubkey The user's Nostr public key.
  */
-export async function deleteBackupFromNostr(pubkey: string): Promise<void> {
+export async function deleteBackupFromNostr(pubkey: string): Promise<BackupDeletion> {
   if (!browser) throw new Error('Backup deletion can only be performed in browser');
 
   const { ndk, ndkReady } = await import('$lib/nostr');
@@ -526,7 +531,5 @@ export async function deleteBackupFromNostr(pubkey: string): Promise<void> {
   await ndkEvent.sign();
 
   console.log('[NWC Backup] Publishing empty backup to overwrite existing...');
-  await ndkEvent.publish();
-
-  console.log('[NWC Backup] Backup deleted (replaced with empty event)');
+  return deleteBackup(ndkEvent, pubkey, ndkInstance, NWC_BACKUP_D_TAG);
 }

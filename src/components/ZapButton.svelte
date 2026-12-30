@@ -2,7 +2,7 @@
   import { NDKEvent, NDKUser } from '@nostr-dev-kit/ndk';
   import { createEventDispatcher } from 'svelte';
   import ZapModal from './ZapModal.svelte';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from './icons/ZapIcon.svelte';
   import { formatAmount } from '$lib/utils';
   import { canOneTapZap, sendOneTapZap, getOneTapAmount } from '$lib/oneTapZap';
   import { addPendingOp, removePendingOp } from '$lib/stores/pendingOps';
@@ -84,7 +84,7 @@
   disabled={isZapping}
   title={canOneTapZap() ? `Zap ${getOneTapAmount()} sats` : 'Send Lightning zap'}
 >
-  <LightningIcon class={iconSizeClasses[size]} weight="fill" />
+  <ZapIcon class={iconSizeClasses[size]} weight="fill" />
 
   {#if variant !== 'icon-only'}
     <span>Zap</span>

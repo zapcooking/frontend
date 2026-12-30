@@ -35,12 +35,11 @@
   import ZapModal from './ZapModal.svelte';
   import NofferButton from './clink/NofferButton.svelte';
   import CloseIcon from 'phosphor-svelte/lib/X';
-  import SealCheckIcon from 'phosphor-svelte/lib/SealCheck';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from './icons/ZapIcon.svelte';
   import CheckIcon from 'phosphor-svelte/lib/Check';
   import CopyIcon from 'phosphor-svelte/lib/Copy';
   import UserPlusIcon from 'phosphor-svelte/lib/UserPlus';
-  import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
+  import CommentIcon from './icons/CommentIcon.svelte';
   import SpeakerSlashIcon from 'phosphor-svelte/lib/SpeakerSlash';
   import SpeakerSimpleSlashIcon from 'phosphor-svelte/lib/SpeakerSimpleSlash';
   import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRight';
@@ -352,15 +351,15 @@
       </h2>
 
       {#if profile?.nip05}
-        <div class="flex items-center gap-1.5 text-xs" style="color: var(--color-text-caption)">
-          <SealCheckIcon size={14} weight="fill" class="text-purple-500 flex-shrink-0" />
-          <span class="break-all">{profile.nip05}</span>
+        <!-- No check mark: nothing here has confirmed the address is theirs. -->
+        <div class="text-xs break-all" style="color: var(--color-text-caption)">
+          {profile.nip05}
         </div>
       {/if}
 
       {#if lightningAddress}
         <div class="flex items-center gap-1.5 text-xs" style="color: var(--color-text-caption)">
-          <LightningIcon size={14} weight="fill" class="text-yellow-500 flex-shrink-0" />
+          <ZapIcon size={14} weight="fill" class="text-yellow-500 flex-shrink-0" />
           <span class="break-all">{lightningAddress}</span>
           <button
             on:click={() => copyLightning(lightningAddress)}
@@ -402,7 +401,7 @@
             disabled={isZapping}
             on:click={handleZap}
           >
-            <LightningIcon size={16} weight="fill" />
+            <ZapIcon size={16} weight="fill" />
             <span>{isZapping ? 'Zapping...' : 'Zap'}</span>
           </button>
         {/if}
@@ -423,7 +422,7 @@
             style="color: var(--color-text-primary)"
             on:click={close}
           >
-            <ChatCircleIcon size={16} weight="bold" />
+            <CommentIcon size={16} weight="bold" />
             <span>Message</span>
           </a>
         {/if}

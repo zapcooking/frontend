@@ -4,7 +4,7 @@
   import type { NDKUser } from '@nostr-dev-kit/ndk';
   import LockSimpleIcon from 'phosphor-svelte/lib/LockSimple';
   import CheckIcon from 'phosphor-svelte/lib/Check';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../../components/icons/ZapIcon.svelte';
   import XIcon from 'phosphor-svelte/lib/X';
   import ThemePreviewCard from '../../components/ThemePreviewCard.svelte';
   import ZapModal from '../../components/ZapModal.svelte';
@@ -236,7 +236,7 @@
                   aria-label="Unlock {style.label} for {formatSats(style.price ?? 0)} sats"
                   on:click={() => startUnlock(style)}
                 >
-                  <LightningIcon size={14} weight="fill" />
+                  <ZapIcon size={14} weight="fill" />
                   Unlock
                 </button>
               {/if}
@@ -309,7 +309,7 @@
     font-size: 14px;
   }
   .mode-toggle button.on {
-    background: var(--color-primary);
+    background: var(--color-action);
     color: var(--color-on-action, #fff);
   }
   .banner-stop {

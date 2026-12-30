@@ -159,6 +159,19 @@ export function seconds(n: number): number {
 	return Number.isFinite(n) && n > 1e11 ? Math.floor(n / 1000) : n;
 }
 
+/** A recipe first published longer than this before it was posted here isn't new. */
+export const BACKDATED_AFTER_SECONDS = 14 * 24 * 60 * 60;
+
+/**
+ * An older recipe, brought here or edited recently: its original date is more
+ * than 14 days before this version was posted. Compared with the posting date
+ * and not today's, so a quiet month doesn't empty "new recipes".
+ */
+export function isBackdated(e: NostrEvent): boolean {
+	const published = seconds(Number(tag(e, 'published_at')));
+	return published > 0 && e.created_at - published > BACKDATED_AFTER_SECONDS;
+}
+
 /** A recipe/article card, or null when it can't be shown (no title, no image, hidden). */
 export function longformCard(e: NostrEvent): LongformCard | null {
 	if (e.kind !== 30023 && e.kind !== 35000) return null;

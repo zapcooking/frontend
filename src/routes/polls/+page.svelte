@@ -286,7 +286,7 @@
   .zap-poll-badge {
     font-size: 0.6875rem;
     font-weight: 600;
-    color: #facc15;
+    color: var(--color-warning);
     background: rgba(250, 204, 21, 0.1);
     padding: 0.0625rem 0.375rem;
     border-radius: 9999px;

@@ -17,6 +17,7 @@ import {
   ensurePaymentWalletReady
 } from '$lib/wallet/walletManager';
 import { NO_WALLET_MESSAGE, type PaymentStatus } from '$lib/wallet/paymentOutcome';
+import { SELF_ZAP_MESSAGE, isSelfZap } from '$lib/zapOffer';
 import { oneTapZapEnabled, oneTapZapAmount, defaultZapMessage } from '$lib/autoZapSettings';
 import {
   optimisticZapUpdate,
@@ -151,6 +152,10 @@ export async function sendZapAmount(
   } else {
     console.log('[ZapAmount] Invalid target');
     return { success: false, error: 'Invalid target for zap' };
+  }
+
+  if (isSelfZap(recipientPubkey, currentUserPubkey)) {
+    return { success: false, status: 'failed', error: SELF_ZAP_MESSAGE };
   }
 
   // Track whether we've applied the optimistic update so the catch

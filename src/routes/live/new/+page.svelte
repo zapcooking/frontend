@@ -125,7 +125,7 @@
   import XIcon from 'phosphor-svelte/lib/X';
   import ChatCircleTextIcon from 'phosphor-svelte/lib/ChatCircleText';
   import ChatCircleSlashIcon from 'phosphor-svelte/lib/ChatCircleSlash';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../../../components/icons/ZapIcon.svelte';
   import LightningSlashIcon from 'phosphor-svelte/lib/LightningSlash';
   import LiveOverlay from '../../../components/streams/LiveOverlay.svelte';
   import HostReactions from '../../../components/streams/HostReactions.svelte';
@@ -1804,7 +1804,7 @@
                 : 'Turn on zap animations and reactions (your screen only)'}
             >
               {#if overlayZaps}
-                <LightningIcon size={20} weight="bold" />
+                <ZapIcon size={20} weight="bold" />
               {:else}
                 <LightningSlashIcon size={20} weight="bold" />
               {/if}

@@ -20,7 +20,7 @@
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { isOnline } from '$lib/connectionMonitor';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
-  import BookmarkIcon from 'phosphor-svelte/lib/BookmarkSimple';
+  import BookmarkIcon from '../../components/icons/BookmarkIcon.svelte';
   import PinIcon from 'phosphor-svelte/lib/PushPin';
   import TrashIcon from 'phosphor-svelte/lib/Trash';
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
@@ -28,7 +28,7 @@
   import ImageIcon from 'phosphor-svelte/lib/Image';
   import CloudSlashIcon from 'phosphor-svelte/lib/CloudSlash';
   import CloudArrowUpIcon from 'phosphor-svelte/lib/CloudArrowUp';
-  import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+  import RefreshIcon from '../../components/icons/RefreshIcon.svelte';
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
   import CircleNotchIcon from 'phosphor-svelte/lib/CircleNotch';
   import SquaresFourIcon from 'phosphor-svelte/lib/SquaresFour';
@@ -1143,7 +1143,7 @@
       <div
         class="flex items-center gap-3 px-4 py-3 rounded-xl bg-blue-500/10 border border-blue-500/30"
       >
-        <ArrowsClockwiseIcon size={20} class="text-blue-500 flex-shrink-0 animate-spin" />
+        <RefreshIcon size={20} class="text-blue-500 flex-shrink-0 animate-spin" />
         <div class="flex-1">
           <p class="text-sm font-medium" style="color: var(--color-text-primary)">
             Syncing changes...
@@ -1204,10 +1204,10 @@
           <div
             class="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm bg-green-500/10 border border-green-500/30"
           >
-            <CheckCircleIcon size={16} weight="fill" class="text-green-500" />
-            <span class="text-green-600 dark:text-green-400 font-medium">Offline Ready</span>
-            <span class="text-green-400 dark:text-green-500">•</span>
-            <span class="text-green-600 dark:text-green-400">{cachedRecipeCount} recipes</span>
+            <CheckCircleIcon size={16} weight="fill" class="text-[var(--color-success)]" />
+            <span class="text-[var(--color-success)] font-medium">Offline Ready</span>
+            <span class="text-[var(--color-success)]">•</span>
+            <span class="text-[var(--color-success)]">{cachedRecipeCount} recipes</span>
           </div>
         {:else if syncState === 'syncing'}
           <div
@@ -1249,7 +1249,7 @@
             style="color: var(--color-text-secondary); border: 1px solid var(--color-input-border);"
             title="Sync all recipes for offline use"
           >
-            <ArrowsClockwiseIcon size={16} weight="bold" />
+            <RefreshIcon size={16} weight="bold" />
             <span>Sync All</span>
           </button>
         {/if}

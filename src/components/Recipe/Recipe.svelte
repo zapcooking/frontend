@@ -4,9 +4,9 @@
   import { browser } from '$app/environment';
   import TagLinks from './TagLinks.svelte';
   import { ndk, userPublickey } from '$lib/nostr';
-  import BookmarkIcon from 'phosphor-svelte/lib/BookmarkSimple';
+  import BookmarkIcon from '../icons/BookmarkIcon.svelte';
   import PrinterIcon from 'phosphor-svelte/lib/Printer';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../icons/ZapIcon.svelte';
   import ShareIcon from 'phosphor-svelte/lib/Share';
   import DotsThreeIcon from 'phosphor-svelte/lib/DotsThree';
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
@@ -76,6 +76,8 @@
   import { formatCoordinate } from '$lib/coordinate';
   import { recipeCategories, recipePublishedAt, recipeSourceUrl } from '$lib/recipeAddress';
   import { onMount, onDestroy } from 'svelte';
+  import RecipeEditDialog from '../RecipeEditDialog.svelte';
+  import { openedUnchecked } from '$lib/recipeBasis';
   import { resolveProfileByPubkey } from '$lib/profileResolver';
   import { buildCanonicalRecipeShareUrl } from '$lib/utils/share';
   import DirectionsPhases from './DirectionsPhases.svelte';
@@ -141,6 +143,9 @@
   let deleteConfirmOpen = false;
   let isDeleting = false;
   let isEditingRecipe = false;
+  /** Tapped Edit, and it was deleted somewhere else. */
+  let editDeleted = false;
+  let left = false;
   let reportOpen = false;
   let nourishModalOpen = false;
   let nourishPreviewScore: number | null = null;
@@ -305,6 +310,7 @@
   afterNavigate(followPlatedHash);
 
   onDestroy(() => {
+    left = true;
     cancelPlatedLink?.();
     unsubMembership();
     if (copyTimeout) clearTimeout(copyTimeout);
@@ -344,7 +350,7 @@
   }
 
   async function handleZapClick() {
-    if (!authorCanReceiveZaps) return;
+    if (!authorCanReceiveZaps || isOwner) return;
 
     if (canOneTapZap()) {
       isZapping = true;
@@ -437,31 +443,49 @@
   async function handleEdit() {
     if (isEditingRecipe) return;
 
-    menuOpen = false;
     isEditingRecipe = true;
 
     try {
-      // Extract recipe data from event tags
-      const title = event.tagValue('title') || event.tagValue('d') || '';
-      const images = event.getMatchingTags('image').map((t) => t[1]) || [];
-      const summary = event.tagValue('summary') || '';
+      const shown = event;
+      let latest = shown;
+      let unchecked = false;
+      // Publishing the edit replaces the recipe, so start from its newest version.
+      const isPublic = shown.kind === 30023 && !!shown.tagValue('d');
+      if (isPublic) {
+        const { beforeEditing } = await import('$lib/recipeVersions');
+        const address = `30023:${shown.pubkey}:${shown.tagValue('d')}`;
+        const found = await beforeEditing($ndk, address, shown);
+        // They left, or went to another recipe.
+        if (left || event.pubkey !== shown.pubkey || event.tagValue('d') !== shown.tagValue('d')) return;
+        if (found.status === 'deleted') {
+          editDeleted = true;
+          return;
+        }
+        if (found.status === 'newer') latest = new NDKEvent($ndk, found.event);
+        unchecked = found.status === 'not-checked';
+      }
 
-      const dTag = event.tagValue('d');
+      // Extract recipe data from event tags
+      const title = latest.tagValue('title') || latest.tagValue('d') || '';
+      const images = latest.getMatchingTags('image').map((t) => t[1]) || [];
+      const summary = latest.tagValue('summary') || '';
+
+      const dTag = latest.tagValue('d');
 
       // Parse markdown content to extract structured data (use lenient parser for editing)
-      const info = parseMarkdownForEditing(event.content, { keepEveryLine: true });
+      const info = parseMarkdownForEditing(latest.content, { keepEveryLine: true });
 
       const draftData = {
         title,
         images,
         // Published again here, so the edit replaces this recipe whatever its title is now.
         address:
-          dTag && event.kind === 30023
-            ? formatCoordinate({ kind: 30023, pubkey: event.pubkey, identifier: dTag })
+          dTag && latest.kind === 30023
+            ? formatCoordinate({ kind: 30023, pubkey: latest.pubkey, identifier: dTag })
             : undefined,
         // Keep NIP-92 alt text so editing doesn't strip it on republish
-        imageAlts: Object.fromEntries(imetaAltByUrl(event)),
-        tags: recipeCategories(event.tags),
+        imageAlts: Object.fromEntries(imetaAltByUrl(latest)),
+        tags: recipeCategories(latest.tags),
         summary,
         chefsnotes: info.chefNotes || '',
         preptime: info.information?.prepTime || '',
@@ -471,12 +495,15 @@
         directions: info.directions,
         additionalMarkdown: info.additionalMarkdown || '',
         otherSections: info.otherSections,
-        sourceUrl: recipeSourceUrl(event.tags),
-        publishedAt: recipePublishedAt(event.tags)
+        sourceUrl: recipeSourceUrl(latest.tags),
+        publishedAt: recipePublishedAt(latest.tags),
+        basis: isPublic ? { version: { id: latest.id, at: latest.created_at ?? 0 } } : undefined
       };
 
       // Save draft - returns the saved draft directly, no need to wait
       const { draftId } = saveDraft(draftData, undefined, false);
+
+      if (unchecked && draftId) openedUnchecked.add(draftId);
 
       // Navigate to edit page
       goto(`/create?draft=${draftId}`);
@@ -485,6 +512,7 @@
       alert('Failed to open recipe for editing. Please try again.');
     } finally {
       isEditingRecipe = false;
+      menuOpen = false;
     }
   }
 
@@ -759,6 +787,14 @@
   </Modal>
 {/if}
 
+{#if editDeleted}
+  <RecipeEditDialog
+    found={{ status: 'deleted', at: 0 }}
+    opening
+    onClose={() => (editDeleted = false)}
+  />
+{/if}
+
 <!-- Delete Confirmation Modal -->
 {#if deleteConfirmOpen}
   <Modal bind:open={deleteConfirmOpen} noHeader>
@@ -966,26 +1002,34 @@
               <TotalLikes {event} />
             </div>
             <div class="post-action-btn">
-              <TotalComments {event} />
+              {#key commentSub}
+                <TotalComments {event} comments={shownComments} />
+              {/key}
             </div>
             <div class="post-action-btn">
               <NoteRepost {event} />
             </div>
             <button
               class="post-action-btn {authorCanReceiveZaps
-                ? 'cursor-pointer'
+                ? isOwner
+                  ? 'cursor-default'
+                  : 'cursor-pointer'
                 : 'cursor-not-allowed opacity-50'} {isZapping ? 'cursor-wait' : ''}"
               on:click={handleZapClick}
-              disabled={!authorCanReceiveZaps || isZapping || zapSuccess}
-              title={authorCanReceiveZaps ? 'Zap this recipe' : 'Author has no lightning address'}
+              disabled={!authorCanReceiveZaps || isOwner || isZapping || zapSuccess}
+              title={isOwner
+                ? "You can't zap your own recipe"
+                : authorCanReceiveZaps
+                  ? 'Zap this recipe'
+                  : 'Author has no lightning address'}
             >
               {#if isZapping}
                 <div class="flex gap-1.5 items-center text-primary">
-                  <LightningIcon size={24} weight="fill" class="animate-spin" />
+                  <ZapIcon size={24} weight="fill" class="animate-spin" />
                 </div>
               {:else if zapSuccess}
                 <div class="flex gap-1.5 items-center text-yellow-500 font-medium">
-                  <LightningIcon size={24} weight="fill" class="animate-pulse" />
+                  <ZapIcon size={24} weight="fill" class="animate-pulse" />
                   +{zapSuccessAmount}
                 </div>
               {:else}
@@ -1078,7 +1122,7 @@
                       goto(`/boost?recipe=${computedNaddr}`);
                     }}
                   >
-                    <LightningIcon size={18} />
+                    <ZapIcon size={18} />
                     Boost this recipe
                   </button>
                 {/if}

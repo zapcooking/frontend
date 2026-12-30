@@ -7,7 +7,7 @@
   import CloudSlashIcon from 'phosphor-svelte/lib/CloudSlash';
   import CloudArrowUpIcon from 'phosphor-svelte/lib/CloudArrowUp';
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
-  import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+  import RefreshIcon from './icons/RefreshIcon.svelte';
 
   let showIndicator = false;
   let lastOnlineState = true;
@@ -60,7 +60,7 @@
     <div class="indicator-content">
       {#if $isOnlineStore}
         {#if $cookbookSyncStatus === 'syncing'}
-          <ArrowsClockwiseIcon size={20} class="animate-spin" />
+          <RefreshIcon size={20} class="animate-spin" />
           <span class="indicator-text">Syncing changes...</span>
         {:else if $cookbookSyncStatus === 'pending'}
           <CloudArrowUpIcon size={20} />

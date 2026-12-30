@@ -7,7 +7,8 @@
   import CustomAvatar from './CustomAvatar.svelte';
   import CustomName from './CustomName.svelte';
   import ZapModal from './ZapModal.svelte';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import { isSelfZap } from '$lib/zapOffer';
+  import ZapIcon from './icons/ZapIcon.svelte';
   import { formatDistanceToNow } from 'date-fns';
   import {
     parseZapPollFromEvent,
@@ -39,7 +40,9 @@
 
   $: expired = pollData ? isPollExpired(pollData.closedAt) : false;
   $: userVoted = $userPublickey ? results.voters.has($userPublickey) : false;
-  $: displayResults = userVoted || expired || voted || !$userPublickey;
+  // A vote is a zap to the poll's author, who sees the results instead.
+  $: isOwn = isSelfZap(event.pubkey, $userPublickey);
+  $: displayResults = userVoted || expired || voted || !$userPublickey || isOwn;
   $: maxSats = pollData
     ? Math.max(...pollData.options.map(o => results.satsByOption.get(o.id) || 0), 0)
     : 0;
@@ -153,7 +156,7 @@
         >
           <span class="zp-row-label">
             {option.label}
-            <LightningIcon size={14} weight="fill" class="zp-zap-icon" />
+            <ZapIcon size={14} weight="fill" class="zp-zap-icon" />
           </span>
         </button>
       {/if}
@@ -294,7 +297,7 @@
     flex-shrink: 0;
     width: 14px;
     height: 14px;
-    color: #facc15;
+    color: var(--color-warning);
   }
 
   .zp-row-sats {
@@ -306,7 +309,7 @@
   }
 
   :global(.zp-zap-icon) {
-    color: #facc15;
+    color: var(--color-warning);
     flex-shrink: 0;
   }
 
@@ -372,7 +375,7 @@
   }
 
   .zp-meta-zap {
-    color: #facc15;
+    color: var(--color-warning);
     font-weight: 600;
   }
 

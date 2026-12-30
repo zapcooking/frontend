@@ -1,16 +1,19 @@
 <script lang="ts">
   import { browser } from '$app/environment';
-  import { beforeNavigate, goto } from '$app/navigation';
+  import { goto } from '$app/navigation';
   import { page } from '$app/stores';
   import { onDestroy, onMount, tick } from 'svelte';
-  import type { NDKEvent } from '@nostr-dev-kit/ndk';
+  import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { nip19 } from 'nostr-tools';
   import { signInPath } from '$lib/auth/signInReturn';
   import { isHiddenRecipeEvent } from '$lib/consts';
   import { onDraftOwnerChange } from '$lib/draftOwner';
   import { ndk, userPublickey } from '$lib/nostr';
   import { openRecipe } from '$lib/openRecipe';
-  import { ownRelayAddressOf } from '$lib/ownRelayRecipe';
+  import { isTombstone, ownRelayAddressOf } from '$lib/ownRelayRecipe';
+  import { formatCoordinate } from '$lib/coordinate';
+  import { beforeEditing } from '$lib/recipeVersions';
+  import RecipeEditDialog from '../../../components/RecipeEditDialog.svelte';
   import { recipeStateFromEvent, type RecipeEditorState } from '$lib/sidecar/recipeBridge';
   import type { MonoTab } from '$lib/sidecar/mount';
 
@@ -18,12 +21,13 @@
     destroy(): void;
     setTab(tab: MonoTab): void;
     showDrafts(): void;
-    hasUnsavedFork(): boolean;
   };
 
   let currentSlug = '';
   let loading = true;
   let errorMessage = '';
+  /** Deleted somewhere else, so the editor doesn't open. */
+  let deleted = false;
   let container: HTMLDivElement | null = null;
   let handle: Handle | null = null;
   let destroyed = false;
@@ -40,12 +44,29 @@
     if (!from) return;
     loadSeq++;
     teardown();
+    syncDraftUrl(null);
     if (!to) {
       void goto(signInPath());
       return;
     }
     if (currentSlug) void loadData(currentSlug);
   });
+
+  /** Once there are changes they are a draft, so a reload has to open that instead. */
+  let atDraft = false;
+  function syncDraftUrl(draftId: string | null) {
+    const path = (draft: boolean) => (draft ? '/create' : `/fork/${currentSlug}`);
+    const url = new URL(window.location.href);
+    // Going back changes the address before this page is gone.
+    if (url.pathname !== path(atDraft)) return;
+    atDraft = !!draftId;
+    url.pathname = path(atDraft);
+    if (draftId) url.searchParams.set('draft', draftId);
+    else if (url.searchParams.has('draft')) url.searchParams.delete('draft');
+    if (url.href !== window.location.href) {
+      window.history.replaceState(window.history.state, '', url.toString());
+    }
+  }
 
   async function mountEditor(initialRecipeState: RecipeEditorState, seq: number) {
     await tick();
@@ -58,8 +79,12 @@
       lockedTab: 'recipes',
       live,
       initialRecipeState,
+      onRecipeDraftChange: (draftId) => {
+        // Leaving saves the draft, and by then the address is the next page's.
+        if (!destroyed && seq === loadSeq) syncDraftUrl(draftId);
+      },
       onRecipePublished: ({ naddr, queued }) => {
-        if (!queued) {
+        if (!queued && !destroyed && seq === loadSeq) {
           void goto(`/recipe/${naddr}`);
         }
       }
@@ -75,10 +100,13 @@
     const seq = ++loadSeq;
     loading = true;
     errorMessage = '';
+    deleted = false;
     teardown();
+    atDraft = false;
 
     try {
       let event: NDKEvent | undefined;
+      let unchecked = false;
       if (slug.startsWith('naddr1')) {
         const decoded = nip19.decode(slug);
         if (decoded.type !== 'naddr') {
@@ -99,6 +127,20 @@
         );
         if (seq !== loadSeq || destroyed) return;
         if (e) event = e;
+        // The cook's own: publishing replaces it, so start from the newest version.
+        if (b.pubkey === $userPublickey && !(event && isHiddenRecipeEvent(event))) {
+          const shown = event && !isTombstone(event) ? event : null;
+          const address = formatCoordinate({ kind: 30023, pubkey: b.pubkey, identifier: b.identifier });
+          const found = await beforeEditing($ndk, address, shown);
+          if (seq !== loadSeq || destroyed) return;
+          if (found.status === 'deleted' || (event && !shown && found.status !== 'newer')) {
+            deleted = true;
+            loading = false;
+            return;
+          }
+          if (found.status === 'newer') event = new NDKEvent($ndk, found.event);
+          unchecked = found.status === 'not-checked';
+        }
       } else {
         const e = await $ndk.fetchEvent(slug);
         if (seq !== loadSeq || destroyed) return;
@@ -138,23 +180,13 @@
       }
 
       loading = false;
-      await mountEditor(parsed, seq);
+      await mountEditor({ ...parsed, unchecked }, seq);
     } catch (e) {
       if (seq !== loadSeq || destroyed) return;
       errorMessage = e instanceof Error ? e.message : 'Failed to load recipe.';
       loading = false;
     }
   }
-
-  // These changes have no draft, so leaving loses them.
-  beforeNavigate((nav) => {
-    if (!handle?.hasUnsavedFork()) return;
-    // Closing or reloading the tab: the browser asks, in its own words.
-    if (nav.type === 'leave') nav.cancel();
-    else if (!window.confirm('Your changes to this recipe are not saved as a draft. Leave without publishing them?')) {
-      nav.cancel();
-    }
-  });
 
   onMount(() => {
     if ($userPublickey === '') {
@@ -189,6 +221,12 @@
 <div class="fork-mono-page">
   {#if loading}
     <p class="fork-mono-status" role="status">Loading recipe…</p>
+  {:else if deleted}
+    <RecipeEditDialog
+      found={{ status: 'deleted', at: 0 }}
+      opening
+      onClose={() => void goto('/recent')}
+    />
   {:else if errorMessage}
     <div class="fork-mono-error" role="alert">
       <p>{errorMessage}</p>
