@@ -7,6 +7,7 @@
   import { canOneTapZap, sendOneTapZap, getOneTapAmount } from '$lib/oneTapZap';
   import { addPendingOp, removePendingOp } from '$lib/stores/pendingOps';
   import { showToast } from '$lib/toast';
+  import { zapMayStillGoThrough } from '$lib/zapPending';
 
   export let event: NDKEvent | null = null;
   export let user: NDKUser | null = null;
@@ -35,7 +36,7 @@
         if (result.success) {
           showToast('success', result.amount ? `⚡ Sent ${result.amount.toLocaleString()} sats` : '⚡ Zap sent');
           dispatch('zap-complete', { amount: result.amount });
-        } else {
+        } else if (!zapMayStillGoThrough(result)) {
           console.warn('[ZapButton] One-tap zap failed, opening modal:', result.error);
           zapModalOpen = true;
         }
