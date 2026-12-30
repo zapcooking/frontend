@@ -31,6 +31,7 @@
   import CookPlusPromoBar from '../components/CookPlusPromoBar.svelte';
   import AppBanner from '../components/AppBanner.svelte';
   import InboxNotice from '../components/InboxNotice.svelte';
+  import RenewNotice from '../components/membership/RenewNotice.svelte';
   import { loginOverlayOpen } from '$lib/stores/loginOverlay';
   import { syncSignedIn } from '$lib/auth/requireAuth';
   import { bottomDockOccupied } from '$lib/stores/bottomDock';
@@ -919,6 +920,7 @@
         <CookPlusPromoBar membershipEnabled={data.membershipEnabled === 'true'} />
         <AppBanner enabled={data.appBannerEnabled === 'true'} />
         <InboxNotice />
+        <RenewNotice />
       {/if}
       <SignOutWarning />
       <OtherTabAccountNotice />

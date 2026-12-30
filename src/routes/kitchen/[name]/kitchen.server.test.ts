@@ -3,7 +3,9 @@ import { nip19 } from 'nostr-tools';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STATIC_NAMES, resetHandleDirectoryForTests } from '$lib/handleDirectory.server';
 import { resetKitchenPagesForTests } from '$lib/kitchenPage/kitchenPage.server';
+import type { KitchenPage } from '$lib/kitchenPage/kitchenPage';
 import { everywhere, testCook } from '$lib/kitchenPage/testCook.testutil';
+import { createRateDatabase } from '../../../test/rateDatabase';
 import { FakeWebSocket, relays } from '$lib/landing/fakeRelay.testutil';
 
 const env: Record<string, string | undefined> = {};
@@ -47,11 +49,13 @@ const settle = (run: () => unknown): Promise<Answer> =>
       }
     );
 let headers: Record<string, string> = {};
+let db: ReturnType<typeof createRateDatabase> | undefined;
 const open = (name: string, search = '') =>
   settle(() =>
     load({
       params: { name },
       url: new URL(`https://zap.cooking/kitchen/${name}${search}`),
+      platform: db && { env: { SCHEDULER_DB: db } },
       setHeaders: (h: object) => Object.assign(headers, h)
     } as never)
   );
@@ -63,6 +67,7 @@ const api = async (handler: typeof whereIs, pubkey: string) => {
 };
 
 beforeEach(() => {
+  db = undefined;
   env.KITCHEN_PAGES_ENABLED = 'true';
   env.KITCHEN_PAGES_ACCOUNTS = `${nip19.npubEncode(cook.pubkey)}, ${builtIn.pubkey}`;
   delete env.KITCHEN_PAGES_ALL_MEMBERS;
@@ -144,6 +149,52 @@ describe('an allowed account', () => {
   it('gets a temporary error when relays can’t say whether there is a page', async () => {
     everywhere([], 'down');
     expect((await open('testcook')).status).toBe(503);
+  });
+});
+
+describe('links to a cook’s blog', () => {
+  const link = (url: string) => ({ title: 'Soup', image: '', url });
+  const links = [
+    link('https://made-up.blog/soup/'),
+    link('https://www.made-up.blog/pie/'),
+    link('https://other.blog/soup/'),
+    link('https://sub.made-up.blog/soup/'),
+    link('https://made-up.blog.evil.example/')
+  ];
+  const connect = (current = 1, site = 'made-up.blog') =>
+    db!
+      .prepare("INSERT OR REPLACE INTO kitchen_blogs VALUES (?, ?, ?, 'link', ?, 1)")
+      .bind(cook.pubkey, site, `https://www.${site}/`, current)
+      .run();
+  const shown = async () => {
+    const page = (await open('testcook')).data as { kitchenPage: KitchenPage };
+    return { ...page.kitchenPage, links: page.kitchenPage.links.map((l) => l.url) };
+  };
+
+  beforeEach(() => {
+    db = createRateDatabase();
+    everywhere([cook.settings({ links, more: [{ title: 'News', url: 'https://news.example/' }] })]);
+  });
+
+  it('show only while that blog is connected to the cook', async () => {
+    const more = [{ title: 'News', url: 'https://news.example/' }];
+    expect(await shown()).toMatchObject({ blog: null, links: [], more });
+    await connect();
+    expect(await shown()).toMatchObject({
+      blog: { host: 'www.made-up.blog', url: 'https://www.made-up.blog/' },
+      links: ['https://made-up.blog/soup/', 'https://www.made-up.blog/pie/'],
+      more
+    });
+    // The page itself is reused for a minute. This isn't.
+    await connect(0);
+    expect(await shown()).toMatchObject({ blog: null, links: [], more });
+    await connect(1, 'other.blog');
+    expect((await shown()).links).toEqual(['https://other.blog/soup/']);
+  });
+
+  it('stay when we can’t check, but nothing says the blog is connected', async () => {
+    db = undefined;
+    expect(await shown()).toMatchObject({ blog: null, links: links.map((l) => l.url) });
   });
 });
 

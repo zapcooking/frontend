@@ -27,6 +27,7 @@ import { hasRecipeDraftContent, isConvertedNote, isOwnDraftId } from '$lib/draft
 import { draftKey, loadDraftList, saveDraftList, RECIPE_DRAFTS, RELAYS_KEEP_MS } from '$lib/draftStorage';
 import { draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
 import { recipeAddress } from '$lib/recipeAddress';
+import type { RecipeBasis } from '$lib/recipeBasis';
 import type { OtherSection } from '$lib/parser';
 import { uploadDate, uploadDates } from '$lib/draftUploads';
 import { deleteFromRelays, withoutDeleted } from '$lib/draftDeletions';
@@ -63,6 +64,8 @@ export interface RecipeDraft {
    * before this was have none. See recipeAddress().
    */
   address?: string;
+  /** The version it started from, and what was sent from it. Older drafts have none. */
+  basis?: RecipeBasis;
   createdAt: number;
   updatedAt: number;
 }
@@ -243,6 +246,7 @@ export function mergeDrafts(
         ...existing,
         ...local,
         address: local.address ?? existing.address,
+        basis: local.basis ?? existing.basis,
         otherSections: local.otherSections ?? existing.otherSections,
         localOnly: undefined,
         syncStatus: 'synced',
@@ -254,6 +258,7 @@ export function mergeDrafts(
         ...local,
         // A copy from before drafts had these, or from another app, must not lose them.
         address: local.address ?? existing.address,
+        basis: local.basis ?? existing.basis,
         otherSections: local.otherSections ?? existing.otherSections,
         syncStatus: 'local',
         lastSyncedAt: existing.lastSyncedAt
@@ -263,6 +268,7 @@ export function mergeDrafts(
       merged.set(local.id, {
         ...existing,
         address: existing.address ?? local.address,
+        basis: existing.basis ?? local.basis,
         otherSections: existing.otherSections ?? local.otherSections
       });
     }
@@ -291,6 +297,8 @@ function normalizeRemoteDraft(remote: RemoteDraft): DraftWithSyncState {
     otherSections: draft.otherSections,
     sourceUrl: draft.sourceUrl,
     address: draft.address,
+    basis: draft.basis,
+    publishedAt: draft.publishedAt,
     createdAt: draft.createdAt ?? remote.createdAt ?? now,
     updatedAt: draft.updatedAt ?? remote.createdAt ?? now,
     syncStatus: 'synced',
@@ -715,13 +723,20 @@ function generateDraftId(): string {
 }
 
 export type SaveDraftResult =
-  | { draftId: string; draft: DraftWithSyncState; syncPromise?: Promise<boolean>; deletedId?: undefined }
+  | {
+      draftId: string;
+      draft: DraftWithSyncState;
+      /** False when the browser's storage is full or blocked: it's only on this page, and maybe on relays. */
+      stored: boolean;
+      syncPromise?: Promise<boolean>;
+      deletedId?: undefined;
+    }
   /**
    * Nothing is stored: the draft is content-less. `deletedId` is set when
    * an existing draft was emptied and has therefore been deleted (locally
    * and, when sync is on, tombstoned on relays).
    */
-  | { draftId: null; draft: null; syncPromise?: undefined; deletedId?: string };
+  | { draftId: null; draft: null; stored?: undefined; syncPromise?: undefined; deletedId?: string };
 
 /**
  * Save a new draft or update an existing one.
@@ -854,7 +869,7 @@ export function saveDraft(
     }
   }
 
-  return { draftId, draft: savedDraft, syncPromise };
+  return { draftId, draft: savedDraft, stored: saveSuccess, syncPromise };
 }
 
 /**

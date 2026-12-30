@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { canOfferZap, canOfferZapToProfile } from './zapOffer';
+import { canOfferZap, canOfferZapToProfile, isSelfZap } from './zapOffer';
 
 describe('canOfferZap', () => {
   it('offers when the recipient has a lightning address', () => {
@@ -64,5 +64,16 @@ describe('canOfferZapToProfile', () => {
     for (const caller of ['FoodstrFeedOptimized', 'RecipePackCard']) {
       expect(readFileSync(`src/components/${caller}.svelte`, 'utf8')).toContain('NoteTotalZaps');
     }
+  });
+});
+
+describe('isSelfZap', () => {
+  it('is only the signed-in account zapping itself', () => {
+    expect(isSelfZap('a', 'a')).toBe(true);
+    expect(isSelfZap('a', 'b')).toBe(false);
+    // Signed out there is no one to compare with, even when the author is unknown.
+    expect(isSelfZap('a', '')).toBe(false);
+    expect(isSelfZap('', '')).toBe(false);
+    expect(isSelfZap(undefined, undefined)).toBe(false);
   });
 });

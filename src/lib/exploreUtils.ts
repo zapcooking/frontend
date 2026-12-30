@@ -1,4 +1,5 @@
 import { isBlockedPubkey } from './blockedAccounts';
+import { isDiscoveryExcluded } from './discovery/exclusion';
 import { ndk, ndkConnected } from './nostr';
 import { get } from 'svelte/store';
 import type { NDKEvent, NDKFilter, NDKUser } from '@nostr-dev-kit/ndk';
@@ -236,6 +237,7 @@ async function fetchPopularCooksFresh(limit: number): Promise<PopularCook[]> {
         if (
           typeof validateMarkdownTemplate(event.content) !== 'string' &&
           event.author?.pubkey &&
+          !isDiscoveryExcluded(event.author.pubkey) &&
           !isHiddenRecipeEvent(event)
         ) {
           const count = authorCounts.get(event.author.pubkey) || 0;

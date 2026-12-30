@@ -9,6 +9,10 @@
   export let seed: string;
   export let note = '';
   export let eager = false;
+  /** On another site: opens in a new tab. */
+  export let away = false;
+  /** It's the cook's connected blog, so it may see that the visit came from zap.cooking. */
+  export let ownBlog = false;
 
   let useOriginal = false;
   let failed = false;
@@ -24,7 +28,13 @@
   }
 </script>
 
-<a {href} class="card">
+<a
+  {href}
+  class="card"
+  target={away ? '_blank' : undefined}
+  rel={away ? (ownBlog ? 'noopener' : 'noopener noreferrer') : undefined}
+  referrerpolicy={away && ownBlog ? 'strict-origin' : undefined}
+>
   <img
     src={img.src}
     srcset={img.srcset}

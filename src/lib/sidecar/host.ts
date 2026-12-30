@@ -25,6 +25,7 @@ import {
 } from '$lib/followListCache';
 import { searchProfiles, getCachedProfile } from '$lib/profileSearchService';
 import { resolveProfileByPubkey } from '$lib/profileResolver';
+import { eventForCard, revealedPosts } from '$lib/contentWarning';
 import { showToast } from '$lib/toast';
 import { getAuthManager } from '$lib/authManager';
 import './sidecar-globals.js';
@@ -309,6 +310,8 @@ export function buildSidecarDeps(live: boolean): SidecarDeps {
       console.log('[composer devlog]', level, msg, data ?? ''),
     applyAvatar,
     cachedProfile: (pubkey: string) => cachedCoreProfile(pubkey),
+    eventForCard: (event: { id: string; kind: number; content: string; tags: string[][] }) =>
+      eventForCard(event, get(revealedPosts)),
     // The preview's mention lookup writes what it found here, and reads it
     // back through cachedProfile to put the name on the pill.
     cacheProfile: (pubkey: string, content: Record<string, unknown>) => {

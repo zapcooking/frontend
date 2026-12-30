@@ -24,7 +24,7 @@ let nwcRelay: NDKRelay | null = null
 let nwcSecret: string | null = null
 let nwcWalletPubkey: string | null = null
 let currentConnectionUrl: string | null = null
-let pendingBalanceRequest: Promise<number> | null = null
+let pendingBalanceRequest: { connection: string | null; balance: Promise<number> } | null = null
 
 // Client key material for NIP-47 requests, derived once per connection
 // instead of re-parsing the secret and re-instantiating the signer on
@@ -430,11 +430,13 @@ async function executeNip47Request(
 
 export async function getNwcBalance(retries = 3): Promise<number> {
 	if (!isNwcConnected()) throw new Error('NWC not connected')
-	if (pendingBalanceRequest) return pendingBalanceRequest
+	const connection = currentConnectionUrl
+	if (pendingBalanceRequest?.connection === connection) return pendingBalanceRequest.balance
 
 	const fetchBalance = async (): Promise<number> => {
 		let lastError: Error | null = null
 		for (let attempt = 1; attempt <= retries; attempt++) {
+			if (currentConnectionUrl !== connection) throw new Error('Another wallet was connected')
 			try {
 				const result = await executeNip47Request('get_balance')
 				return Math.floor((result.balance || 0) / 1000)
@@ -446,11 +448,13 @@ export async function getNwcBalance(retries = 3): Promise<number> {
 		throw lastError || new Error('Failed to get NWC balance')
 	}
 
-	pendingBalanceRequest = fetchBalance()
+	// Kept with its connection: another wallet connected meanwhile must not get this one's balance.
+	const request = { connection, balance: fetchBalance() }
+	pendingBalanceRequest = request
 	try {
-		return await pendingBalanceRequest
+		return await request.balance
 	} finally {
-		pendingBalanceRequest = null
+		if (pendingBalanceRequest === request) pendingBalanceRequest = null
 	}
 }
 

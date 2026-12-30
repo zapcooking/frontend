@@ -76,12 +76,12 @@
   } from '$lib/cheffy';
   import ShareIcon from 'phosphor-svelte/lib/Share';
   import FloppyDiskIcon from 'phosphor-svelte/lib/FloppyDisk';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../../components/icons/ZapIcon.svelte';
   import CheckIcon from 'phosphor-svelte/lib/Check';
   import ShoppingCartIcon from 'phosphor-svelte/lib/ShoppingCart';
-  import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+  import RefreshIcon from '../../components/icons/RefreshIcon.svelte';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
-  import HeartIcon from 'phosphor-svelte/lib/Heart';
+  import HeartIcon from '../../components/icons/HeartIcon.svelte';
   import Checkmark from 'phosphor-svelte/lib/CheckFat';
   import CameraIcon from 'phosphor-svelte/lib/Camera';
   import ImageIcon from 'phosphor-svelte/lib/Image';
@@ -1213,7 +1213,7 @@
 
   {#if isLoading}
     <div class="flex flex-col items-center justify-center py-16 gap-4">
-      <ArrowsClockwiseIcon size={40} class="animate-spin text-primary" />
+      <RefreshIcon size={40} class="animate-spin text-primary" />
       <p class="text-caption">Warming up the kitchen…</p>
     </div>
   {:else if $lockedVaultPubkey && !hasMembership}
@@ -1302,7 +1302,7 @@
                         on:click={retryLast}
                         disabled={loading}
                       >
-                        <ArrowsClockwiseIcon size={14} />
+                        <RefreshIcon size={14} />
                         Try again
                       </button>
                     {/if}
@@ -1370,7 +1370,7 @@
                         aria-label="Zap Cheffy"
                         on:click={openZapModal}
                       >
-                        <LightningIcon size={16} weight="fill" />
+                        <ZapIcon size={16} weight="fill" />
                         Zap
                       </Button>
                       <Button
@@ -1576,7 +1576,7 @@
                 aria-label="Scan a fridge or pantry for ingredients"
               >
                 {#if isScanning}
-                  <ArrowsClockwiseIcon size={14} class="animate-spin" />
+                  <RefreshIcon size={14} class="animate-spin" />
                   <span>Scanning</span>
                 {:else}
                   <CameraIcon size={14} weight="fill" />
@@ -1626,7 +1626,7 @@
           {/if}
           <Button variant="primary" disabled={!canSend} on:click={submitComposer}>
             {#if loading}
-              <ArrowsClockwiseIcon size={18} class="animate-spin" />
+              <RefreshIcon size={18} class="animate-spin" />
               Cooking…
             {:else}
               <PaperPlaneIcon size={18} weight="fill" />
@@ -1802,7 +1802,7 @@
           disabled={zapStatus === 'paying' || zapAmount < 1}
         >
           {#if zapStatus === 'paying'}
-            <ArrowsClockwiseIcon size={18} class="animate-spin" />
+            <RefreshIcon size={18} class="animate-spin" />
             Sending to Cheffy…
           {:else}
             ⚡ Send {zapAmount.toLocaleString()} sats to Cheffy

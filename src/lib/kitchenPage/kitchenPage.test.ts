@@ -26,7 +26,7 @@ describe('page settings', () => {
           later: 'ignored'
         })
       )
-    ).toEqual({ on: true, featured: [a, b], collections: [pack] });
+    ).toEqual({ on: true, featured: [a, b], collections: [pack], links: [], more: [] });
   });
 
   it('takes six featured recipes at most', () => {
