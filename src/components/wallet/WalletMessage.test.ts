@@ -60,7 +60,7 @@ it('opens a link only once they agreed, and shows where it goes', async () => {
 
 it('shows the picture of someone they follow, and enlarges it', async () => {
   await show(PIC, 'friend');
-  expect(img().classList).not.toContain('blurred');
+  expect(img().src).toBe(PIC);
   button('Enlarge picture').click();
   await settle();
   expect(document.querySelector('.lightbox-image')).not.toBeNull();
@@ -75,13 +75,14 @@ for (const [who, from, fails] of [
   ['nobody certain', null, false],
   ['anyone, when their follows cannot be read', 'friend', true]
 ] as const)
-  it(`blurs a picture from ${who} until it is pressed`, async () => {
+  it(`doesn't load a picture from ${who} until they press Show`, async () => {
     if (fails) m.follows.mockRejectedValue(new Error('offline'));
     await show(PIC, from);
-    expect(img().classList).toContain('blurred');
+    expect(img()).toBeNull();
+    expect(document.body.innerHTML).not.toContain(PIC);
     button("Show picture from someone you don't follow").click();
     await settle();
-    expect(img().classList).not.toContain('blurred');
+    expect(img().src).toBe(PIC);
     expect(document.querySelector('.lightbox-image')).toBeNull();
   });
 
@@ -91,12 +92,12 @@ it('does not take the word of a payment for who sent it', async () => {
   const tx = { id: 'x', type: 'incoming', amount: 1, timestamp: 1, status: 'completed', pubkey: friend, comment: PIC };
   shown = new WalletActivityItem({ target: document.body, props: { tx: tx as never } });
   await settle();
-  expect(img().classList).toContain('blurred');
+  expect(img()).toBeNull();
   shown.$destroy();
   const signed = { by: friend, said: PIC };
   shown = new WalletActivityItem({ target: document.body, props: { tx: { ...tx, signed } as never } });
   await settle();
-  expect(img().classList).not.toContain('blurred');
+  expect(img().src).toBe(PIC);
 });
 
 const card = () => document.querySelector('.card')!;

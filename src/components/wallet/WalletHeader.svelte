@@ -17,6 +17,7 @@
   import XIcon from 'phosphor-svelte/lib/X';
   import CopyIcon from 'phosphor-svelte/lib/Copy';
   import CheckIcon from 'phosphor-svelte/lib/Check';
+  import UserIcon from 'phosphor-svelte/lib/User';
   import ArrowDownLeftIcon from 'phosphor-svelte/lib/ArrowDownLeft';
   import ArrowUpRightIcon from 'phosphor-svelte/lib/ArrowUpRight';
 
@@ -24,6 +25,8 @@
   export let name: string;
   /** This wallet's own Lightning address, where it has one. */
   export let address: string | null = null;
+  /** The address is the one in their profile, which may belong to another wallet. */
+  export let fromProfile = false;
 
   export let sats: number | null = null;
   /** The wallet didn't say what's in it, so there is nothing to wait for. */
@@ -202,9 +205,10 @@
           type="button"
           class="address"
           on:click={() => address && dispatch('copyAddress', address)}
-          aria-label={copied ? 'Lightning address copied' : `Copy Lightning address ${address}`}
-          title={address}
+          aria-label={copied ? 'Lightning address copied' : `Copy Lightning address ${address}${fromProfile ? ', from your profile' : ''}`}
+          title={fromProfile ? `From your profile: ${address}` : address}
         >
+          {#if fromProfile}<UserIcon size={16} class="flex-shrink-0" />{/if}
           <span class="address-text">{address}</span>
           {#if copied}<CheckIcon size={16} class="flex-shrink-0" />{:else}<CopyIcon size={16} class="flex-shrink-0" />{/if}
         </button>

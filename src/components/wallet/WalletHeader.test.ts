@@ -70,3 +70,9 @@ it('names the dollars it holds, also while they are hidden', async () => {
   await tick();
   expect(labels()[0]).toBe('$••• USDB');
 });
+
+it('marks an address that comes from their profile', () => {
+  show({ kind: 'webln', name: 'Sidecar', fromProfile: true });
+  expect(labels()).toContain('Copy Lightning address cook@example.com, from your profile');
+  expect(document.querySelector<HTMLElement>('.address')!.title).toBe('From your profile: cook@example.com');
+});

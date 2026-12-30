@@ -158,7 +158,6 @@ export async function checkWebln(): Promise<void> {
   if (name === null) enabled = null;
   show(name);
   weblnChecking.set(false);
-  if (name) void readWeblnBalance('again');
 }
 
 let started = false;
@@ -176,6 +175,7 @@ export function startWebln(): void {
     // Never the previous account's.
     enabled = null;
     asked = false;
+    failed = false;
     reading = null;
     weblnBalanceLoading.set(false);
     weblnChecking.set(true);
@@ -191,32 +191,36 @@ export function startWebln(): void {
 /** Long enough to read and answer the extension's question. */
 const BALANCE_MS = 120_000;
 let asked = false;
+/** The last read got no answer. */
+let failed = false;
 let reading: Promise<number | null> | null = null;
 
 /**
- * Sidecar and Coaster ask before sharing the balance, so when it's read matters:
- * - `again`: only if it was shared before in this tab
+ * Sidecar and Coaster ask before sharing the balance, and ask again, with a PIN, once they
+ * have locked. The page can't tell that they have, so it's never read by itself:
  * - `open`: the wallet was opened. Asks once, and not after a no
  * - `press`: they pressed for it
  * - `watch`: an invoice is waiting to be paid. Sidecar and Coaster take a yes to the
- *   invoice as a yes to this too, so it asks nothing. Never after a no
+ *   invoice as a yes to this too, so it asks nothing until they lock: the caller stops
+ *   before that. Never after a no, or a read that failed
  *
  * Returns what was read just now, or null.
  */
 export async function readWeblnBalance(
-  why: 'again' | 'open' | 'press' | 'watch'
+  why: 'open' | 'press' | 'watch'
 ): Promise<number | null> {
   const webln = provider();
   if (!webln?.getBalance || !get(weblnConnected)) return null;
   const shared = stored('sessionStorage', BALANCE_SHARED_KEY) === '1';
   if (!shared) {
     const declined = stored('localStorage', BALANCE_DECLINED_KEY) === '1';
-    if (why === 'again') return null;
     if (why === 'open' && (asked || declined)) return null;
     if (why === 'watch' && (!knownExtension() || declined)) return null;
   }
+  if (why === 'watch' && failed) return null;
   if (reading) return reading;
   asked = true;
+  failed = true; // until it's answered
   const pubkey = get(userPublickey);
   if (why !== 'watch') weblnBalanceLoading.set(true);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -229,6 +233,7 @@ export async function readWeblnBalance(
       ]);
       const sats = answer?.balance;
       if (get(userPublickey) !== pubkey || typeof sats !== 'number' || !Number.isFinite(sats)) return null;
+      failed = false;
       weblnBalance.set(sats);
       store('sessionStorage', BALANCE_SHARED_KEY, '1');
       store('localStorage', BALANCE_DECLINED_KEY, null);
@@ -253,6 +258,11 @@ export async function readWeblnBalance(
     weblnBalanceLoading.set(false);
   });
   return mine;
+}
+
+/** It paid, so what was read is no longer right. Shown again when they ask for it. */
+export function forgetWeblnBalance(): void {
+  weblnBalance.set(null);
 }
 
 /** Only after the balance was shared: Sidecar and Coaster take that yes for this too. */
@@ -284,7 +294,7 @@ export async function makeWeblnInvoice(sats: number, memo = ''): Promise<string>
 
 /** After these the payment may still go through. Anything else means nothing was sent. */
 const MAY_HAVE_PAID =
-  /timed? ?out|respond in time|lost the connection|could not read wallet response|connection was closed|(port|channel) closed|status unknown|may (still )?have gone|whether it went|can't reach your wallet's relay|failed to fetch|load failed|network ?error|internal error/i;
+  /timed? ?out|respond in time|lost the connection|could not read wallet response|connection was closed|(port|channel) closed|status unknown|may (still )?have gone|whether it went|can't reach your wallet's relay|failed to fetch|load failed|network ?error|internal error|was updated|could not be delivered/i;
 
 /** Throws an error that says "timeout" when the payment may still go through. */
 export async function payWeblnInvoice(invoice: string): Promise<{ preimage: string }> {

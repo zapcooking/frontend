@@ -72,7 +72,7 @@ vi.mock('./webln', () => ({
   connectWebln: vi.fn(),
   payWeblnInvoice: vi.fn(),
   isWeblnConnected: () => false,
-  readWeblnBalance: vi.fn()
+  forgetWeblnBalance: vi.fn()
 }));
 vi.mock('./payer', () => ({
   payer: { subscribe: (f: (v: string | null) => void) => (f(null), () => {}) },

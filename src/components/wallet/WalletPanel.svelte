@@ -218,28 +218,39 @@
   let walletToDelete: { id: number; name: string; kind: number; data: string } | null = null;
   let deleteRelayBackups = false; // Checkbox state for also deleting relay backups
   let isDeletingWallet = false;
-  /** Removing it leaves nothing but the phrase, which they haven't said they wrote down. */
-  $: phraseIsAll =
-    walletToDelete?.kind === 4 &&
-    writtenFor !== walletToDelete.data &&
-    (activeBackup.is === 'missing' || deleteRelayBackups);
-  let phraseKept = false;
-  $: if (!phraseIsAll) phraseKept = false;
+  /** A backup of the Spark wallet being removed was seen on Nostr. */
+  let removalSaved = false;
   /** There is one NWC backup: is it of the wallet being removed, or of another? */
-  let removalBackup: 'this' | 'other' | 'maybe' | 'unsure' = 'unsure';
+  let removalBackup: 'this' | 'other' | 'maybe' | 'unanswered' | 'unsure' = 'unsure';
   let removalLook = 0;
   $: void lookAtRemoval(walletToDelete);
   async function lookAtRemoval(wallet: typeof walletToDelete) {
     const look = ++removalLook;
     removalBackup = 'unsure';
-    if (wallet?.kind !== 3) return;
+    // Known already, for the wallet that pays: no question that goes away again.
+    removalSaved = wallet?.kind === 4 && wallet.data === $activeWallet?.data && activeBackup.is === 'saved';
     const pubkey = $userPublickey;
+    if (wallet?.kind === 4) {
+      const spark = (await savedBackups(pubkey).catch(() => null))?.spark ?? {};
+      if (look === removalLook && spark[wallet.data]) removalSaved = true;
+    }
+    if (wallet?.kind !== 3) return;
     const ours = await isOurNwcBackupOf(pubkey, wallet.data).catch(() => null);
-    const there = ours ? undefined : (await savedBackups(pubkey).catch(() => null))?.nwc;
+    const saved = ours ? null : await savedBackups(pubkey).catch(() => null);
+    const there = saved?.nwc;
     if (look !== removalLook) return;
     if (ours) removalBackup = 'this';
     else if (there) removalBackup = ours === false ? 'other' : 'maybe';
+    else if (!saved?.complete) removalBackup = 'unanswered';
   }
+  /** Removing it may leave nothing but the phrase, which they haven't said they wrote down.
+      After the look, which may know at once. */
+  $: phraseIsAll =
+    walletToDelete?.kind === 4 &&
+    writtenFor !== walletToDelete.data &&
+    (!removalSaved || deleteRelayBackups);
+  let phraseKept = false;
+  $: if (!phraseIsAll) phraseKept = false;
 
   // Wallet options (shared between Spark and NWC)
   let revealedMnemonic: string | null = null;
@@ -327,6 +338,8 @@
   $: if ($userPublickey !== secretsOf) {
     secretsOf = $userPublickey;
     closeRevealMnemonicModal();
+    profileLud16 = null;
+    void fetchProfileLud16();
   }
   let showDeleteAddressConfirmModal = false;
   let showRecoveryHelpModal = false;
@@ -453,7 +466,13 @@
   }
 
   // A browser wallet's own balance. Sidecar and Coaster ask before sharing it.
-  $: if ($walletModalOpen && $payer === 'webln' && $weblnConnected) void readWeblnBalance('open');
+  // Once each time the wallet opens, not when the extension comes and goes meanwhile.
+  let readOnOpening = false;
+  $: if (!$walletModalOpen) readOnOpening = false;
+  $: if ($walletModalOpen && $payer === 'webln' && $weblnConnected && !readOnOpening) {
+    readOnOpening = true;
+    void readWeblnBalance('open');
+  }
 
   // Auto-fetch the Bitcoin Connect balance when the wallet modal opens
   // and it's the one that pays — otherwise the user lands on a sparse
@@ -1095,7 +1114,8 @@
    * Fetch the user's profile lud16 from Nostr (kind 0)
    */
   async function fetchProfileLud16() {
-    if (!$userPublickey) return;
+    const pubkey = $userPublickey;
+    if (!pubkey) return;
 
     isLoadingProfileLud16 = true;
     try {
@@ -1104,7 +1124,7 @@
 
       const filter = {
         kinds: [0],
-        authors: [$userPublickey],
+        authors: [pubkey],
         limit: 1
       };
 
@@ -1124,7 +1144,7 @@
           }
         }
 
-        if (latestEvent && latestEvent.content) {
+        if (latestEvent && latestEvent.content && pubkey === $userPublickey) {
           try {
             const profile = JSON.parse(latestEvent.content);
             profileLud16 = profile.lud16 || null;
@@ -1137,7 +1157,7 @@
     } catch (e) {
       console.error('[Wallet] Failed to fetch profile:', e);
     } finally {
-      isLoadingProfileLud16 = false;
+      if (pubkey === $userPublickey) isLoadingProfileLud16 = false;
     }
   }
 
@@ -2024,32 +2044,63 @@
 
   /** The balance is being watched for this invoice. */
   let watchingInvoice = false;
+  /** What was in it before the invoice is paid. Null when it can't be told that way. */
+  let balanceBefore: number | null = null;
+  let checkingPayment = false;
+  let paymentCheck = '';
+  /** Sidecar and Coaster lock after five idle minutes at the earliest, and reading the balance
+      then opens their PIN card. Making the invoice was a sign of life, so stop before that. */
+  const WATCH_MS = 4 * 60_000;
+  const invoiceWaits = (invoice: string) => !closed && showReceiveModal && generatedInvoice === invoice;
   /** A browser wallet doesn't say when an invoice is paid: its balance goes up by exactly that much. */
   async function watchWeblnInvoice(invoice: string) {
-    const waiting = () => !closed && showReceiveModal && generatedInvoice === invoice;
-    const until = Date.now() + 10 * 60_000;
-    let before = await readWeblnBalance('watch');
-    watchingInvoice = before !== null;
-    while (before !== null && waiting() && Date.now() < until) {
+    const waiting = () => invoiceWaits(invoice);
+    const until = Date.now() + WATCH_MS;
+    let last = Date.now();
+    paymentCheck = '';
+    balanceBefore = null;
+    const first = await readWeblnBalance('watch');
+    if (!waiting()) return;
+    balanceBefore = first;
+    watchingInvoice = first !== null;
+    while (watchingInvoice && Date.now() < until) {
       await new Promise((r) => setTimeout(r, 4000));
-      if (!waiting()) return;
+      if (!waiting() || invoicePaid) return;
+      // The computer was asleep: they lock then, too.
+      if (Date.now() - last > 90_000) break;
+      last = Date.now();
       if (document.hidden) continue;
       const now = await readWeblnBalance('watch');
-      if (!waiting()) return;
-      if (now === null) continue;
-      if (now - before === receiveAmount) {
-        invoicePaid = true;
-        successMessage = `Payment received: ${receiveAmount.toLocaleString()} sats!`;
-        setTimeout(() => {
-          if (!waiting()) return;
-          showReceiveModal = false;
-          resetReceiveModal();
-        }, 2000);
-        return;
-      }
-      before = now;
+      if (!waiting() || invoicePaid) return;
+      if (now === null) break;
+      if (wentUp(invoice, now)) return;
     }
-    if (waiting()) watchingInvoice = false;
+    watchingInvoice = false;
+  }
+
+  function wentUp(invoice: string, now: number): boolean {
+    const paid = balanceBefore !== null && now - balanceBefore === receiveAmount;
+    balanceBefore = now;
+    if (!paid) return false;
+    invoicePaid = true;
+    successMessage = `Payment received: ${receiveAmount.toLocaleString()} sats!`;
+    setTimeout(() => {
+      if (!invoiceWaits(invoice)) return;
+      showReceiveModal = false;
+      resetReceiveModal();
+    }, 2000);
+    return true;
+  }
+
+  /** Pressed, so the extension may ask for the PIN. */
+  async function checkWeblnPayment(invoice: string) {
+    checkingPayment = true;
+    paymentCheck = '';
+    const now = await readWeblnBalance('press');
+    checkingPayment = false;
+    if (!invoiceWaits(invoice) || invoicePaid) return;
+    if (now === null) paymentCheck = `${$weblnWalletName || 'Your wallet'} didn't share its balance.`;
+    else if (!wentUp(invoice, now)) paymentCheck = 'Not paid yet.';
   }
 
   function startInvoicePolling() {
@@ -2498,6 +2549,7 @@
       await backupWalletToNostr($userPublickey);
       successMessage = 'Wallet backed up to Nostr relays!';
       if ($activeWallet?.kind === 4) activeBackup = { is: 'saved', at: Date.now() / 1000 };
+      if (walletToDelete?.kind === 4) removalSaved = true;
     } catch (e) {
       errorMessage = getSignerErrorMessage(e, 'Failed to backup to Nostr');
     } finally {
@@ -2927,19 +2979,25 @@
           : kind === 'webln'
             ? $weblnWalletName || 'Browser wallet'
             : $bitcoinConnectWalletInfo.alias || 'Bitcoin Connect'}
+    {@const ownAddress =
+      kind === 'spark'
+        ? $sparkLightningAddressStore
+        : kind === 'nwc'
+          ? nwcLud16
+          : kind === 'bitcoin-connect'
+            ? ($bitcoinConnectWalletInfo.address ?? null)
+            : $weblnAddress}
+    <!-- It may belong to another wallet, so it's marked. A Spark wallet gets one of its own. -->
+    {@const profileAddress =
+      kind !== 'spark' && profileLud16 && /^[^\s@]+@[^\s@]+$/.test(profileLud16) ? profileLud16 : null}
     {@const titled = found ?? { spark: 'Spark wallet', nwc: 'NWC wallet', webln: 'Wallet', 'bitcoin-connect': 'Wallet' }[kind]}
     {#if dashboardView === 'home' || dashboardView === 'send' || dashboardView === 'receive'}
       <WalletHeader
         bind:this={walletHeader}
         {kind}
         {name}
-        address={kind === 'spark'
-          ? $sparkLightningAddressStore
-          : kind === 'nwc'
-            ? nwcLud16
-            : kind === 'bitcoin-connect'
-              ? ($bitcoinConnectWalletInfo.address ?? null)
-              : $weblnAddress}
+        address={ownAddress ?? profileAddress}
+        fromProfile={!ownAddress && !!profileAddress}
         sats={kind === 'webln'
           ? $weblnBalance
           : kind === 'bitcoin-connect'
@@ -4107,11 +4165,13 @@
           {/if}
         </div>
 
-        {#if walletToDelete.kind === 3 && (removalBackup === 'other' || removalBackup === 'maybe')}
+        {#if walletToDelete.kind === 3 && (removalBackup === 'other' || removalBackup === 'maybe' || removalBackup === 'unanswered')}
           <p class="text-sm text-caption mb-6">
             {removalBackup === 'other'
               ? 'There is a backup of another NWC wallet on Nostr.'
-              : 'There is an NWC backup on Nostr that may be of another wallet.'} Backing this one up replaces it.
+              : removalBackup === 'maybe'
+                ? 'There is an NWC backup on Nostr that may be of another wallet.'
+                : "Some relays didn't answer, so there may be a backup of another NWC wallet."} Backing this one up replaces it.
           </p>
         {/if}
         <!-- Only when the backup is known to be of this wallet -->
@@ -5406,8 +5466,18 @@
               <p class="text-sm text-caption" role="status">
                 {watchingInvoice
                   ? 'Waiting for the payment...'
-                  : `Check ${$weblnWalletName || 'your wallet'} to see when it's paid.`}
+                  : paymentCheck || `Check ${$weblnWalletName || 'your wallet'} to see when it's paid.`}
               </p>
+              {#if !watchingInvoice && balanceBefore !== null}
+                <button
+                  type="button"
+                  class="wallet-big-btn"
+                  disabled={checkingPayment}
+                  on:click={() => checkWeblnPayment(generatedInvoice)}
+                >
+                  {checkingPayment ? 'Checking...' : 'Check for payment'}
+                </button>
+              {/if}
             {/if}
 
             <div class="p-3 rounded-lg bg-input">

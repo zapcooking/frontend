@@ -54,8 +54,9 @@
   $: unnamed = kind === 4 && !/^[0-9a-f]{16}$/.test(data);
   $: at = nwc ? saved?.nwc : saved?.spark[data];
   $: certain = !!at && (!nwc || isOf === true);
-  /** There is one NWC backup per account, so saving may take another wallet's place. */
-  $: replaces = nwc && !!at && !certain;
+  /** There is one NWC backup per account, so saving may take another wallet's place. It may be on
+      a relay that didn't answer, too. */
+  $: replaces = nwc && !!saved && !certain && (!!at || !saved.complete);
   let asking = false;
   $: if (!replaces) asking = false;
   function save() {
@@ -113,10 +114,11 @@
     </div>
   </div>
   {#if canSave}
-    {#if asking && at}
+    {#if asking}
       <p role="alert">
-        Replace the backup from {day(at)}? If it's of another wallet, you need that wallet's connection string to get it
-        back.
+        {#if at}Replace the backup from {day(at)}?{:else}Some relays didn't answer, so there may be a backup we can't see.
+          Replace it?{/if}
+        If it's of another wallet, you need that wallet's connection string to get it back.
       </p>
     {/if}
     <button
@@ -126,10 +128,10 @@
       disabled={busy || !saved}
       on:click={save}
     >
-      {busy ? 'Backing up...' : asking ? 'Replace it' : certain ? 'Back up again' : 'Back up to Nostr'}
+      {busy ? 'Backing up...' : asking ? (at ? 'Replace it' : 'Back up anyway') : certain ? 'Back up again' : 'Back up to Nostr'}
     </button>
     {#if asking}
-      <button type="button" class="wallet-big-btn keep" on:click={() => (asking = false)}>Keep it</button>
+      <button type="button" class="wallet-big-btn keep" on:click={() => (asking = false)}>{at ? 'Keep it' : 'Not now'}</button>
     {/if}
   {/if}
 </section>

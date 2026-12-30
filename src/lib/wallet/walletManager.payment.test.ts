@@ -64,7 +64,7 @@ vi.mock('./webln', () => ({
   connectWebln: vi.fn(),
   payWeblnInvoice: m.payWeblnInvoice,
   isWeblnConnected: () => m.weblnConnected,
-  readWeblnBalance: vi.fn()
+  forgetWeblnBalance: vi.fn()
 }));
 vi.mock('./payer', () => ({
   payer: { subscribe: (f: (v: string | null) => void) => (f(m.weblnConnected ? 'webln' : null), () => {}) },

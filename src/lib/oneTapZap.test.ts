@@ -12,7 +12,9 @@ const m = vi.hoisted(() => ({
   sendPayment: vi.fn(),
   optimistic: vi.fn(),
   revert: vi.fn(),
-  completedMark: vi.fn()
+  completedMark: vi.fn(),
+  notice: null as string | null,
+  toast: vi.fn()
 }));
 
 vi.mock('$app/environment', () => ({ browser: true }));
@@ -37,6 +39,8 @@ vi.mock('$lib/wallet/walletManager', () => ({
   walletAvailability: () => m.availability,
   ensurePaymentWalletReady: async () => m.availability !== 'none' && m.canConnect
 }));
+vi.mock('$lib/wallet/payer', () => ({ standInNotice: () => m.notice }));
+vi.mock('$lib/toast', () => ({ showToast: m.toast }));
 vi.mock('$lib/zapManager', () => ({
   ZapManager: class {
     createZap = m.createZap;
@@ -61,7 +65,8 @@ const target = {
 beforeEach(() => {
   m.availability = 'ready';
   m.canConnect = true;
-  for (const f of [m.createZap, m.sendPayment, m.optimistic, m.revert, m.completedMark])
+  m.notice = null;
+  for (const f of [m.createZap, m.sendPayment, m.optimistic, m.revert, m.completedMark, m.toast])
     f.mockReset();
   m.createZap.mockResolvedValue({ invoice: 'lnbc1...' });
   vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -74,6 +79,33 @@ async function zap() {
 }
 
 describe('sendOneTapZap', () => {
+  it("says so before paying when it isn't the wallet they picked", async () => {
+    m.sendPayment.mockImplementation(async () => {
+      expect(m.toast).toHaveBeenCalledTimes(1);
+      return { success: true, status: 'completed' };
+    });
+    m.notice = "Sidecar isn't available, so your Spark wallet is paying.";
+    expect((await zap()).status).toBe('completed');
+    expect(m.toast.mock.calls[0].slice(0, 2)).toEqual(['info', m.notice]);
+    m.notice = null;
+    m.toast.mockReset();
+    m.sendPayment.mockResolvedValue({ success: true, status: 'completed' });
+    await zap();
+    expect(m.toast).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing when the account changed while the invoice was fetched', async () => {
+    const user = (await import('$lib/nostr')).userPublickey as unknown as { set(v: string): void };
+    m.createZap.mockImplementation(async () => {
+      user.set('c'.repeat(64));
+      return { invoice: 'lnbc1...' };
+    });
+    expect((await zap()).success).toBe(false);
+    user.set('f'.repeat(64));
+    expect(m.sendPayment).not.toHaveBeenCalled();
+    expect(m.optimistic).not.toHaveBeenCalled();
+  });
+
   it('no wallet on this site: "No wallet connected" at once, no invoice, no optimistic zap', async () => {
     m.availability = 'none';
     expect(await zap()).toEqual({

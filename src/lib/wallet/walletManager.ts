@@ -56,7 +56,7 @@ import {
   payWeblnInvoice,
   makeWeblnInvoice,
   isWeblnConnected,
-  readWeblnBalance
+  forgetWeblnBalance
 } from './webln';
 import { keepPick, payer, payWithWallet, settlePayer, startPayer, payerFellBack } from './payer';
 
@@ -413,6 +413,9 @@ export async function sendPayment(
   // The browser wallet pays (see ./payer). It keeps its own history.
   if (!wallet) {
     if (walletAvailability() === 'none') return unavailable();
+    // Pressed by this account, for the browser wallet: not for whoever is here afterwards.
+    const pubkey = get(userPublickey);
+    const changed = () => get(userPublickey) !== pubkey || get(payer) !== 'webln';
     walletLoading.set(true);
     try {
       if (!isWeblnConnected()) {
@@ -435,12 +438,15 @@ export async function sendPayment(
           return failed(e instanceof Error ? e.message : "Couldn't get an invoice from this address");
         }
       }
+      if (changed()) return failed('Your account or wallet changed, so nothing was sent.');
       const result = fromPreimage((await payWeblnInvoice(bolt11)).preimage);
-      void readWeblnBalance('again');
+      if (!changed()) forgetWeblnBalance();
       return result;
     } catch (e) {
       console.error('[WalletManager] Browser wallet payment failed:', e);
-      return fromError(e);
+      const result = fromError(e);
+      if (result.status === 'pending' && !changed()) forgetWeblnBalance();
+      return result;
     } finally {
       walletLoading.set(false);
     }

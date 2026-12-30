@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
    * What was written with a payment. Anyone can send one, so a link is only opened after
-   * a look at where it goes, and a picture is blurred unless it's from someone they follow.
+   * a look at where it goes, and a picture is only loaded once they ask for it, unless it's from
+   * someone they follow: loading it shows its sender their IP address.
    */
   import { onDestroy } from 'svelte';
   import { ndk, userPublickey } from '$lib/nostr';
@@ -42,7 +43,7 @@
 
   let picture = -1;
   let resume: (() => void) | null = null;
-  // Only the ones that aren't blurred can be paged to.
+  // Only the ones that are shown can be paged to.
   $: clear = pictures.filter((p) => known || shown.has(p));
   function press(url: string) {
     if (!known && !shown.has(url)) {
@@ -78,23 +79,25 @@
 {#if pictures.length}
   <div class="pictures">
     {#each pictures as url (url)}
-      {@const blurred = !known && !shown.has(url)}
+      {@const covered = !known && !shown.has(url)}
       <button
         type="button"
         class="picture"
         on:click={() => press(url)}
-        aria-label={blurred ? 'Show picture from someone you don\'t follow' : 'Enlarge picture'}
+        aria-label={covered ? 'Show picture from someone you don\'t follow' : 'Enlarge picture'}
       >
-        <img
-          src={url}
-          alt=""
-          class:blurred
-          loading="lazy"
-          decoding="async"
-          referrerpolicy="no-referrer"
-          on:error={() => (broken = new Set(broken).add(url))}
-        />
-        {#if blurred}<span class="cover"><EyeSlashIcon size={18} /> Show</span>{/if}
+        {#if covered}
+          <span class="cover"><EyeSlashIcon size={18} /> Show</span>
+        {:else}
+          <img
+            src={url}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            referrerpolicy="no-referrer"
+            on:error={() => (broken = new Set(broken).add(url))}
+          />
+        {/if}
       </button>
     {/each}
   </div>
@@ -189,11 +192,6 @@
     height: 100%;
     object-fit: cover;
   }
-  /* Larger, so that no clear edge shows. */
-  .picture img.blurred {
-    filter: blur(16px);
-    transform: scale(1.3);
-  }
   .cover {
     position: absolute;
     inset: 0;
@@ -203,8 +201,7 @@
     gap: 0.375rem;
     font-size: 0.8125rem;
     font-weight: 600;
-    color: #fff;
-    background: rgb(0 0 0 / 0.45);
+    color: var(--color-text-primary);
   }
   .link:focus-visible,
   .picture:focus-visible {

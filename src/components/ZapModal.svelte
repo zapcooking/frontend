@@ -356,6 +356,7 @@
     sendingOpId = addPendingOp('Sending zap ⚡');
     startPendingTimeout();
     const requestTags = zapRequestTags();
+    const pressedBy = $userPublickey;
 
     const outcome = await runInAppZap({
       availability: walletAvailability,
@@ -365,6 +366,7 @@
         const zap = await zapManager.createZap(recipientPubkey, amount * 1000, message, eventId, requestTags, {
           addressTag
         });
+        if ($userPublickey !== pressedBy) throw new Error('Your account changed, so nothing was sent.');
         return zap.invoice;
       },
       // The user-typed message becomes both `comment` (rendered in italics in

@@ -22,7 +22,7 @@ import {
   walletsDecrypted,
   walletSetupCheckPending
 } from './walletStore';
-import { canUseWebln, startWebln, weblnChecking, weblnConnected } from './webln';
+import { canUseWebln, knownExtension, startWebln, weblnChecking, weblnConnected } from './webln';
 import { bitcoinConnectEnabled } from './bitcoinConnect';
 
 export type OutsideWallet = 'webln' | 'bitcoin-connect';
@@ -81,6 +81,24 @@ export const payer = derived(
     return $bitcoinConnect ? 'bitcoin-connect' : $webln ? 'webln' : null;
   }
 );
+
+/** Said before a payment that another wallet makes, because the one they picked isn't there. */
+export function standInNotice(): string | null {
+  const pick = get(picked);
+  const pays = get(payer);
+  if (!pick || !pays || pays === pick.kind) return null;
+  const browserWallet = knownExtension() ?? 'your browser wallet';
+  const name = (kind: Payer) =>
+    kind === 'spark'
+      ? 'your Spark wallet'
+      : kind === 'nwc'
+        ? (get(activeWallet)?.name ?? 'your NWC wallet')
+        : kind === 'webln'
+          ? browserWallet
+          : 'Bitcoin Connect';
+  const gone = name(pick.kind);
+  return `${gone[0].toUpperCase()}${gone.slice(1)} isn't available, so ${name(pays)} is paying.`;
+}
 
 /** Pays from within the app, without the payment window. */
 export const paysInApp = derived(payer, ($payer) => $payer !== null && $payer !== 'bitcoin-connect');
