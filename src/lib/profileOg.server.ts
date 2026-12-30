@@ -40,6 +40,20 @@ function decodePubkey(slug: string): string | null {
   return null;
 }
 
+/** The name in this account's own profile, or '' when there is none, or it's blocked. */
+export async function fetchProfileName(pubkey: string): Promise<string> {
+  const meta = await raceRelays({ kinds: [0], authors: [pubkey] });
+  try {
+    const profile = JSON.parse((meta as { content: string }).content);
+    const name = [profile.display_name, profile.displayName, profile.name].find(
+      (n) => typeof n === 'string' && n.trim()
+    );
+    return (name ?? '').replace(/\s+/g, ' ').trim();
+  } catch {
+    return '';
+  }
+}
+
 async function resolveProfile(slug: string): Promise<RecipeOgMeta | null> {
   const pubkey = decodePubkey(slug);
   if (!pubkey) return null;

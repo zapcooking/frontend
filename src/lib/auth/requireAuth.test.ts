@@ -7,7 +7,7 @@ vi.mock('$lib/authManager', () => ({
   getAuthManager: () => ({ getState: () => ({ ...auth.state }) })
 }));
 
-import { loginOverlayOpen } from '$lib/stores/loginOverlay';
+import { loginOverlayOpen, loginOverlaySignup } from '$lib/stores/loginOverlay';
 import {
   requireAuth,
   hasPendingAuthRequest,
@@ -44,6 +44,19 @@ describe('requireAuth', () => {
     expect(get(loginOverlayOpen)).toBe(true);
     expect(get(loginReason)).toBe('Sign in to save this recipe');
     expect(hasPendingAuthRequest()).toBe(true);
+  });
+
+  it('opens on making an account only when asked to', () => {
+    void requireAuth({ kind: 'follow', reason: 'Sign in to follow', signup: true });
+    expect(get(loginOverlaySignup)).toBe(true);
+    expect(get(loginOverlayOpen)).toBe(true);
+    expect(hasPendingAuthRequest()).toBe(true);
+    void requireAuth({ kind: 'follow', reason: 'Sign in to follow' });
+    expect(get(loginOverlaySignup)).toBe(false);
+    // The overlay failed to load, so it never read this: not left for the next Sign in.
+    void requireAuth({ kind: 'follow', reason: 'Sign in to follow', signup: true });
+    loginOverlayOpen.set(false);
+    expect(get(loginOverlaySignup)).toBe(false);
   });
 
   it('resolves true when the overlay closes with a session', async () => {

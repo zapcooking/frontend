@@ -101,6 +101,8 @@
   bind:open={showSuggestedFollows}
   userPubkey={newAccountPubkey}
   onComplete={() => {
+    // Closed while the follows were being saved: it says so again when they are.
+    if (!showSuggestedFollows) return;
     showSuggestedFollows = false;
     // Signed up from an action (requireAuth): stay on that page — closing
     // the overlay below resumes the action there. Checked before the

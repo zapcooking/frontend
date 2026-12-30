@@ -7,6 +7,11 @@ export const loginOverlayOpen = writable(false);
  */
 export const loginOverlaySignup = writable(false);
 
+// Also when the overlay never got to read it, because it failed to load.
+loginOverlayOpen.subscribe((open) => {
+  if (!open) loginOverlaySignup.set(false);
+});
+
 export function openSignup(): void {
   loginOverlaySignup.set(true);
   loginOverlayOpen.set(true);

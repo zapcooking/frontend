@@ -23,7 +23,9 @@
 import { getRecipeOgMeta, FALLBACK_RECIPE_OG, type RecipeOgMeta } from './recipeOgMeta';
 import { fetchRecipeEventForOg } from './recipeOg.server';
 import { fetchNoteForOg, getNoteOgMeta, FALLBACK_NOTE_OG } from './noteOg.server';
-import { fetchProfileOgMeta, FALLBACK_PROFILE_OG } from './profileOg.server';
+import { fetchProfileName, fetchProfileOgMeta, FALLBACK_PROFILE_OG } from './profileOg.server';
+import { friendIn } from './friendLink';
+import { lookupPubkey } from './handleDirectory.server';
 import { probeImageDimensions } from './imageDimensions.server';
 import {
   decodeNaddr,
@@ -74,6 +76,14 @@ export function matchProfileOgRoute(pathname: string): { slug: string } | null {
   return { slug: m[1] };
 }
 
+/** A friend's link (`/with/<name or npub>`). */
+const FRIEND_ROUTE_RE = /^\/with\/([^/]+)\/?$/;
+
+export function matchFriendOgRoute(pathname: string): { slug: string } | null {
+  const m = pathname.match(FRIEND_ROUTE_RE);
+  return m && { slug: m[1] };
+}
+
 export function shouldHideOg(
   slug: string,
   event: { tags: string[][]; content: string; pubkey?: string; kind?: number; id?: string } | null,
@@ -103,6 +113,16 @@ export const FALLBACK_ARTICLE_OG: RecipeOgMeta = {
   authorPubkey: null
 };
 
+/** A friend's link when the sender's name can't be found. */
+export const FALLBACK_FRIEND_OG: RecipeOgMeta = {
+  pageTitle: "You're invited to Zap Cooking",
+  ogTitle: "You're invited to Zap Cooking",
+  description: 'Join free, share recipes and support cooks directly. No algorithms or ads.',
+  image: 'https://zap.cooking/friend-share.png',
+  publishedAt: null,
+  authorPubkey: null
+};
+
 function escapeAttr(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -117,7 +137,8 @@ function escapeAttr(value: string): string {
 const STATIC_FALLBACK_DIMENSIONS: Record<string, { width: number; height: number; mime: string }> =
   {
     'https://zap.cooking/social-share.png': { width: 1200, height: 675, mime: 'image/png' },
-    'https://zap.cooking/live-share.png': { width: 1200, height: 630, mime: 'image/png' }
+    'https://zap.cooking/live-share.png': { width: 1200, height: 630, mime: 'image/png' },
+    'https://zap.cooking/friend-share.png': { width: 1200, height: 630, mime: 'image/png' }
   };
 
 /**
@@ -281,6 +302,32 @@ export async function resolveProfileOgMeta(slug: string): Promise<RecipeOgMeta> 
     /* keep fallback meta */
   }
   return meta;
+}
+
+/** The name lookup and the relays together. */
+const FRIEND_TIMEOUT_MS = 5000;
+
+/**
+ * Resolve OG meta for a friend's link. The name comes from the sender's profile, never
+ * from the address: anyone can write a link. Never throws or hangs.
+ */
+export async function resolveFriendOgMeta(slug: string): Promise<RecipeOgMeta> {
+  const sender = async (): Promise<string> => {
+    const friend = friendIn(decodeURIComponent(slug));
+    if (!friend) return '';
+    if ('pubkey' in friend) return fetchProfileName(friend.pubkey);
+    const found = await lookupPubkey(friend.name);
+    return found.ok && found.value ? fetchProfileName(found.value) : '';
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tooLate = new Promise<string>((resolve) => {
+    timer = setTimeout(() => resolve(''), FRIEND_TIMEOUT_MS);
+  });
+  const name = await Promise.race([sender().catch(() => ''), tooLate]);
+  clearTimeout(timer);
+  if (!name) return FALLBACK_FRIEND_OG;
+  const title = `${name.length > 60 ? `${name.slice(0, 59).trimEnd()}…` : name} invited you to Zap Cooking`;
+  return { ...FALLBACK_FRIEND_OG, pageTitle: title, ogTitle: title };
 }
 
 /**

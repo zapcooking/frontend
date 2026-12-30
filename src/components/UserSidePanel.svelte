@@ -8,6 +8,7 @@
   // Icons
   import XIcon from 'phosphor-svelte/lib/X';
   import UserIcon from 'phosphor-svelte/lib/User';
+  import UserPlusIcon from 'phosphor-svelte/lib/UserPlus';
   import SparkleIcon from 'phosphor-svelte/lib/Sparkle';
   import { NDKRelayStatus } from '@nostr-dev-kit/ndk';
   import CheffyIcon from './icons/CheffyIcon.svelte';
@@ -313,6 +314,16 @@
           >
             <DeviceMobileIcon size={22} />
             <span class="font-medium">Get the app</span>
+          </button>
+        </li>
+        <li>
+          <button
+            on:click={() => navigate('/with')}
+            class="w-full flex items-center gap-4 px-4 py-3 rounded-xl hover:bg-opacity-50 transition-colors cursor-pointer"
+            style="color: var(--color-text-primary);"
+          >
+            <UserPlusIcon size={22} />
+            <span class="font-medium">Share with a friend</span>
           </button>
         </li>
         <li>

@@ -26,15 +26,17 @@
  * pending request; the visitor lands signed in and taps again.
  */
 import { writable, type Readable } from 'svelte/store';
-import { loginOverlayOpen } from '$lib/stores/loginOverlay';
+import { loginOverlayOpen, loginOverlaySignup } from '$lib/stores/loginOverlay';
 import { getAuthManager, type AuthState } from '$lib/authManager';
 
-export type AuthIntentKind = 'save' | 'react' | 'reply' | 'post' | 'follow' | 'zap';
+export type AuthIntentKind = 'save' | 'react' | 'reply' | 'post' | 'follow' | 'zap' | 'share';
 
 export interface AuthIntent {
   kind: AuthIntentKind;
   /** Shown as the overlay tagline while this request is pending. */
   reason: string;
+  /** Open on making an account instead of signing in. */
+  signup?: boolean;
 }
 
 const signedInStore = writable(false);
@@ -97,6 +99,7 @@ export function requireAuth(intent: AuthIntent): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     pending = { intent, resolve };
     loginReason.set(intent.reason);
+    loginOverlaySignup.set(!!intent.signup);
     loginOverlayOpen.set(true);
   });
 }

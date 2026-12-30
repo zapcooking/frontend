@@ -361,6 +361,7 @@
     $page.url.pathname.startsWith('/recipe/') ||
     $page.url.pathname.startsWith('/r/') ||
     $page.url.pathname.startsWith('/pack/') ||
+    pathSegment === 'with' ||
     !!$page.data.kitchenPage ||
     pathSegment.startsWith('note1') ||
     pathSegment.startsWith('nevent1') ||
