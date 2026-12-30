@@ -46,7 +46,8 @@ import {
 import { SENSITIVE_LABEL, eventForCard, isCardCovered, revealedPosts } from '$lib/contentWarning';
 import { publishQueue, unsentItems } from '$lib/publishQueue';
 import { QUEUED_COPY, SCHEDULED_PATH } from '$lib/unsentItems';
-import { eventIdPath } from '$lib/utils/eventUrl';
+import { eventIdPath, eventRef } from '$lib/utils/eventUrl';
+import { getThreadRootId } from '$lib/thread/replyParent';
 import { uploadImage } from '$lib/mediaUpload';
 import { stripAttachmentUrlLines, type MediaAttachment } from '$lib/composerMedia';
 import { draftKey, NOTE_DRAFT, readNoteDraft } from '$lib/draftStorage';
@@ -191,6 +192,7 @@ import {
   monoArticleDraftKey,
   monoRecipeDraftKey,
   type MonoReplyContext,
+  type MonoSwitch,
   type MonoSchedulePreset
 } from '$lib/monoComposerStore';
 import { isOldDraftsOwner } from '$lib/draftStorage';
@@ -346,7 +348,17 @@ interface ComposerController {
   checkPastedQuote(q: unknown, revert: () => void): void;
   buildQuoteBlock(
     ref: string,
-    ctl: { canUp?: boolean; canDown?: boolean; onUp?: () => void; onDown?: () => void; onRemove?: () => void }
+    ctl: {
+      canUp?: boolean;
+      canDown?: boolean;
+      onUp?: () => void;
+      onDown?: () => void;
+      onRemove?: () => void;
+      /** The quoted post, when it is already here. */
+      post?: SwitchablePost | null;
+      /** Offers "Reply instead", once the post is here. */
+      onReply?: (post: SwitchablePost) => void;
+    }
   ): HTMLElement;
   showPostCountdown(o: Record<string, unknown>): { stop(): void };
   renderNotePreview(el: HTMLElement, content: string): void;
@@ -359,6 +371,9 @@ interface ComposerController {
   buildPollTags(p: unknown, nowSecs: number, relays: string[]): unknown[];
   POLL_KIND: number;
 }
+
+/** A post as relays give it, or the app's own event for it. */
+type SwitchablePost = NDKEvent | { id: string; pubkey: string; kind: number; tags: string[][]; content: string; created_at: number };
 
 interface SidecarMemeifyApi {
   open(opts: Record<string, unknown>): Promise<unknown>;
@@ -410,6 +425,12 @@ export interface MountOptions {
   initialRelayMode?: ScheduleRelayMode | null;
   /** Reply / comment / Plate It context when replying through Monocomposer. */
   replyContext?: MonoReplyContext | null;
+  /** How the post was to be sent, when a switch had no draft to keep that with. */
+  initialSend?: SendChoices;
+  /** The reply that was made the quote handed in: "Reply instead" goes back to it. */
+  quoteWasReply?: MonoReplyContext | null;
+  /** Mount again on what a reply or a quote became. Left out, neither can be switched. */
+  onSwitch?: (to: MonoSwitch) => void;
   /** Specific recipe draft id to load on boot (`'__new__'` forces a blank recipe). */
   initialRecipeDraftId?: string | null;
   /** Specific note or poll draft id to load on boot (e.g. from /drafts). */
@@ -523,6 +544,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       ): { kind: number; tags: string[][] };
       replyHintAuthors(target: Record<string, unknown>): string[];
       makeMediaExpandable(box: HTMLElement, body: HTMLElement): void;
+      switchablePost(post: unknown): boolean;
+      buildModeSwitch(offer: string, onPick: () => void): HTMLButtonElement;
       composeNoteContent: (text: string, media: unknown[]) => string;
       previewNoteContent: (text: string, media: unknown[]) => string;
       // On the core itself, not the installed controller: it takes its pool
@@ -1577,8 +1600,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       margin: 0 0 12px;
     }
     /* A reminder of what is being answered, not the whole of it: the photo is
-       a strip (its button opens it in full) and long text scrolls. */
-    .mono-reply-target.is-open .reply-target-body { max-height: 170px; }
+       a strip (its button opens it in full) and long text waits behind More. */
+    .mono-reply-target.is-open .reply-target-body { max-height: min(320px, 40vh); }
+    .mono-no-switch .mode-switch-btn { display: none; }
+    .mono-switching .mode-switch-btn { opacity: 0.6; pointer-events: none; }
     .compose-page .mono-reply-target .note-media-wrap .note-media { max-height: 110px; }
     .mono-reply-target .reply-target-label {
       display: flex;
@@ -2658,6 +2683,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // rewritten in place (replaceMedia).
   const media: DraftMedia[] = [];
   let uploadsInFlight = 0; // files on their way up; Post waits for them
+  let picturesGoingUp = 0; // and pictures sent up ahead of Post, from their own button
   let recipeForm: RecipeEditorState = createEmptyRecipeState();
   let recipeDuplicateHref: string | null = null;
   let recipePublished: { naddr: string; title: string } | null = null;
@@ -3112,6 +3138,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // whether another tab's draft was edited and parked during this session.
   let closedByPost = false;
   let destroyed = false;
+  /** The draft on screen went to the quote or reply it became: nothing here is left to save. */
+  let switchedAway = false;
   let activeLoadedRelayAt = 0;
   let activeLoadedSum = '';
   let tabDirty = false;
@@ -3236,12 +3264,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function toReplyMediaAttachments(items: DraftMedia[]): MediaAttachment[] {
     return items
       .filter((m) => m && !m.quote && (m.url || m.localId))
-      .map((m) => ({
-        url: m.url || '',
-        alt: m.alt,
-        isVideo: m.isVideo,
-        ...(m.localId ? { localId: m.localId, mime: m.mime, name: m.name, size: m.size, dim: m.dim, memed: m.memed } : {})
-      }) as MediaAttachment);
+      .map((m) => ({ ...m, url: m.url || '' }) as MediaAttachment);
   }
 
   function fromReplyMediaAttachments(items: MediaAttachment[]): DraftMedia[] {
@@ -3255,6 +3278,24 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     rec.pollDraft
       ? (JSON.parse(JSON.stringify(rec.pollDraft)) as PollDraft)
       : pollDraftFromRestore(rec.poll, null, nowSecs);
+
+  /** The words and pictures of a saved reply. */
+  function replyDraftContent(rec: ReplyDraftRecord): { text: string; media: DraftMedia[] } {
+    // Replies had polls once. What was written in one is kept, as text.
+    const oldPoll = replyPollDraft(rec, Math.floor(Date.now() / 1000));
+    const pollLines = (oldPoll?.options || []).map((o) => o.trim()).filter(Boolean);
+    const media = fromReplyMediaAttachments(rec.media);
+    // And its options' pictures, as the reply's own.
+    for (const url of new Set((oldPoll as { optionImages?: string[] } | null)?.optionImages ?? [])) {
+      if (url && !media.some((m) => m.url === url)) media.push({ url } as DraftMedia);
+    }
+    return {
+      text: pollLines.length
+        ? [rec.text, pollLines.join('\n')].filter((t) => t?.trim()).join('\n\n')
+        : rec.text || '',
+      media
+    };
+  }
 
   function replyDraftsForMe() {
     const pk = me();
@@ -4412,23 +4453,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         const rec = getReplyDraft(replyDraftKey, me());
         if (rec) {
           applySend(rec.send);
-          editorApi.setText(rec.text || '');
-          // Replies had polls once. What was written in one is kept, as text.
-          const oldPoll = replyPollDraft(rec, Math.floor(Date.now() / 1000));
-          const pollLines = (oldPoll?.options || [])
-            .map((o) => o.trim())
-            .filter(Boolean);
-          if (pollLines.length) {
-            editorApi.setText([rec.text, pollLines.join('\n')].filter((t) => t?.trim()).join('\n\n'));
-          }
-          const restoredMedia = fromReplyMediaAttachments(rec.media);
-          // And its options' pictures, as the reply's own.
-          for (const url of new Set((oldPoll as { optionImages?: string[] } | null)?.optionImages ?? [])) {
-            if (url && !restoredMedia.some((m) => m.url === url)) restoredMedia.push({ url } as DraftMedia);
-          }
-          media.push(...restoredMedia);
+          const content = replyDraftContent(rec);
+          editorApi.setText(content.text);
+          media.push(...content.media);
           for (const m of media) if (m) dockSeen.add(m);
-        }
+        } else if (opts.initialSend) applySend(opts.initialSend);
       }
       renderThumbs();
       refreshPostState();
@@ -4576,7 +4605,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         if (latest.kind === 'note') media.push(...latest.media.map((m) => ({ ...m })));
         pollDraft = editorPoll(latest.poll);
         replacesUnsent = latest.replacesUnsent || null;
-      }
+      } else if (opts.initialSend) applySend(opts.initialSend);
     }
     renderThumbs();
     refreshPostState();
@@ -4605,6 +4634,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const from = startUploadHere();
     const stagedLocalId = m.localId || '';
     errEl.textContent = '';
+    picturesGoingUp++;
+    paintSwitch();
     try {
       await composer.uploadStagedNow(m, mountOwner || me());
       if (m.url) delete m.sourceUrl;
@@ -4613,6 +4644,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       showToast('error', (e as Error)?.message || 'Could not upload the picture.');
       throw e;
     } finally {
+      picturesGoingUp--;
+      if (!destroyed) paintSwitch();
       if (stagedLocalId && m.url) {
         landUploaded(from, [{ localId: stagedLocalId, media: m }]);
         // At once: the picture itself is no longer kept in this browser.
@@ -5030,6 +5063,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             canDown: i < media.length - 1,
             onUp: () => moveQuote(i, -1),
             onDown: () => moveQuote(i, 1),
+            ...(opts.onSwitch && !isReplyMode
+              ? { post: quotedEvent(ref), onReply: (post: SwitchablePost) => void switchToReply(ref, post) }
+              : {}),
             onRemove: () => {
               media.splice(i, 1);
               closeAltEditor(false);
@@ -5481,6 +5517,21 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     refreshPostState();
   }
 
+  function fetchPost(ref: unknown) {
+    const poolQuery = deps.poolQuerySync as (
+      relays: string[],
+      filter: Record<string, unknown>
+    ) => Promise<Record<string, unknown>[]>;
+    return SidecarCore.fetchEventRef(ref, {
+      ownRelays: () => getCurrentRelays(),
+      outboxOf: (pk) => getOutboxRelays(pk).catch(() => []),
+      get: async (relays, filter) => {
+        const evs = await poolQuery(relays, filter);
+        return evs[0] ?? null;
+      }
+    });
+  }
+
   async function loadDevReply() {
     if (devReplyLoading || posting || !devReplyInput) return;
     const raw = devReplyInput.value.trim();
@@ -5497,18 +5548,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (devReplyBtn) devReplyBtn.disabled = true;
     setDevReplyHint('Looking for the note…');
     try {
-      const poolQuery = deps.poolQuerySync as (
-        relays: string[],
-        filter: Record<string, unknown>
-      ) => Promise<Record<string, unknown>[]>;
-      const ev = await SidecarCore.fetchEventRef(ref, {
-        ownRelays: () => getCurrentRelays(),
-        outboxOf: (pk) => getOutboxRelays(pk).catch(() => []),
-        get: async (relays, filter) => {
-          const evs = await poolQuery(relays, filter);
-          return evs[0] ?? null;
-        }
-      });
+      const ev = await fetchPost(ref);
       if (!ev) {
         setDevReplyHint('Note not found on relays.', true);
         return;
@@ -5539,6 +5579,146 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   }
 
+  // ── a reply made a quote, and a quote a reply ─────────────────
+  // The words, pictures and warning stay; what changes is where the post goes. The two
+  // kinds of draft are kept in different places, so the draft moves first, and the host
+  // then mounts the composer again on what it became.
+
+  /** "Plate this recipe" and the like are written as replies, and can only be that. */
+  const replyCanBeQuote =
+    !!replyContext &&
+    !!replyTargetEvent &&
+    SidecarCore.switchablePost(replyTargetEvent) &&
+    !replyContext.title &&
+    !replyContext.prompt &&
+    !replyContext.requireImage &&
+    !replyContext.extraTags?.length;
+
+  /** Whether the post on screen can be switched as it is now. */
+  function canSwitch(): boolean {
+    if (!opts.onSwitch || !mountOwner || me() !== mountOwner || currentTab !== 'notes') return false;
+    if (isSending() || uploadsInFlight > 0 || picturesGoingUp > 0 || rescheduling || replacesUnsent) return false;
+    // A note has one quote block: the post answered would take the pasted one's place.
+    if (isReplyMode) return replyCanBeQuote && !media.some((m) => m?.quote);
+    // A reply goes to every relay, now. A note meant for fewer, or for later, stays a note.
+    return relayMode === 'all' && !relaysPicked() && scheduledAt === null;
+  }
+
+  function paintSwitch() {
+    page.classList.toggle('mono-no-switch', !canSwitch());
+  }
+
+  const quotedEvent = (ref: string): NDKEvent | null =>
+    initialQuotedEvent && ref === `nostr:${initialQuotedEvent.nevent}` ? initialQuotedEvent.event : null;
+
+  /** A saved reply to this post is still going out: its draft is that one's, until it has. */
+  function replyStillSending(id: string): boolean {
+    if (!get(replyPublishingStore).has(id)) return false;
+    showToast('info', 'Your reply to this post is still being sent. Try again in a moment.');
+    return true;
+  }
+
+  /** A new draft of a note. Its id, or null when it could not be saved. */
+  function addNoteDraft(text: string, items: DraftMedia[], send: SendChoices | undefined): string | null {
+    const r = writeDraft(
+      loadDrafts(mountOwner),
+      loadBlanks(mountOwner),
+      null,
+      { kind: 'note', text, media: items, poll: null, send },
+      Date.now()
+    );
+    return storeDrafts(r.all, r.blanks, mountOwner) ? r.id : null;
+  }
+
+  function dropNoteDraft(id: string): void {
+    const r = removeDraft(loadDrafts(mountOwner), loadBlanks(mountOwner), id);
+    storeDrafts(r.all, r.blanks, mountOwner);
+  }
+
+  function leaveFor(to: MonoSwitch) {
+    if (draftTimer) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    switchedAway = true;
+    opts.onSwitch?.(to);
+  }
+
+  const switchNotSaved = () => showToast('error', 'Could not save the draft, so nothing was changed.');
+
+  function switchToQuote() {
+    if (!canSwitch() || !replyTargetEvent || !replyContext || replyStillSending(replyDraftKey)) return;
+    closeAltEditor();
+    const nevent = eventRef(replyTargetEvent);
+    const text = editorApi.getText();
+    const kept = media.filter(Boolean);
+    const send = sendChoices();
+    let draftId: string | null = null;
+    if (draftHasContent({ text, media: kept, poll: null })) {
+      draftId = addNoteDraft(text, [...kept, { quote: `nostr:${nevent}` }], send);
+      if (!draftId) return switchNotSaved();
+    }
+    if (replyIsSaved()) deleteReplyDraft(replyDraftKey);
+    leaveFor({ quote: { nevent, event: replyTargetEvent }, draftId, from: replyContext, send });
+  }
+
+  /** What a reply to this post needs: the post, and the start of its thread where the post
+   *  doesn't mark which that is. Null when that could not be loaded. */
+  async function replyContextFor(post: SwitchablePost): Promise<MonoReplyContext | null> {
+    const was = opts.quoteWasReply;
+    if (was && (was.replyTo ?? was.parentEvent).id === post.id) return was;
+    const event = post instanceof NDKEvent ? post : new NDKEvent(get(ndk), post);
+    // postComment reads a comment's root, and a marked one, from the post itself.
+    const rootId = event.kind === 1 ? getThreadRootId(event) : null;
+    const rootTag = event.tags.find((t) => t[0] === 'e' && t[1] === rootId);
+    if (!rootId || rootId === event.id || rootTag?.[3] === 'root') return { parentEvent: event };
+    const root = await fetchPost({ id: rootId, relays: rootTag?.[2]?.startsWith('wss://') ? [rootTag[2]] : [] });
+    return root && { parentEvent: new NDKEvent(get(ndk), root), replyTo: event };
+  }
+
+  let findingThread = false;
+  async function switchToReply(ref: string, post: SwitchablePost) {
+    if (findingThread || !canSwitch() || replyStillSending(post.id)) return;
+    findingThread = true;
+    page.classList.add('mono-switching');
+    const reply = await replyContextFor(post).catch(() => null);
+    findingThread = false;
+    page.classList.remove('mono-switching');
+    const stillHere = () => !destroyed && canSwitch() && media.some((m) => m?.quote === ref);
+    if (!stillHere()) return;
+    if (!reply) {
+      showToast('error', 'Could not load the start of this thread, so a reply would land in the wrong place. Try again in a moment.');
+      return;
+    }
+    if (replyStillSending(post.id)) return;
+    closeAltEditor();
+    // Saved first: what another device chose or added comes along.
+    if ((tabDirty || draftTimer) && !saveNow()) return switchNotSaved();
+    if (!stillHere()) return;
+    const others = media.flatMap((m) => (m?.quote && m.quote !== ref ? [m.quote] : []));
+    const text = [editorApi.getText().trimEnd(), ...others].filter(Boolean).join('\n\n');
+    const kept = media.filter((m) => m && !m.quote);
+    const send = sendChoices();
+    let shelved: string | null = null;
+    if (draftHasContent({ text, media: kept, poll: null })) {
+      const old = getReplyDraft(post.id, mountOwner);
+      if (old) {
+        const was = replyDraftContent(old);
+        shelved = addNoteDraft(was.text, [...was.media, { quote: ref }], old.send);
+        if (!shelved) return switchNotSaved();
+      }
+      if (!saveReplyDraft(post.id, mountOwner, { text, media: toReplyMediaAttachments(kept), poll: null, send })) {
+        if (old) saveReplyDraft(post.id, mountOwner, old);
+        else deleteReplyDraft(post.id);
+        if (shelved) dropNoteDraft(shelved);
+        return switchNotSaved();
+      }
+    }
+    if (activeId) dropNoteDraft(activeId);
+    if (shelved) showToast('info', 'Your draft is in Saved drafts.');
+    leaveFor({ reply, send });
+  }
+
   function paintReplySlot() {
     if (isReplyMode && replyTargetEvent) {
       replySlot.hidden = false;
@@ -5550,7 +5730,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const target = replyTargetEvent;
       const targetPubkey = target.author?.hexpubkey || target.pubkey || '';
       const card = document.createElement('div');
-      card.className = 'reply-target is-open mono-reply-target';
+      card.className = 'reply-target mono-reply-target';
 
       const labelRow = document.createElement('div');
       labelRow.className = 'reply-target-label';
@@ -5612,10 +5792,40 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         quotedText = covered ? SENSITIVE_LABEL : target.content || '';
       }
 
-      card.append(labelRow, who, body);
-      if (quotedText) {
-        composer.renderQuotedText(body, quotedText, Infinity, () => SidecarCore.makeMediaExpandable(card, body));
+      const foot = document.createElement('div');
+      foot.className = 'reply-target-foot';
+      card.append(labelRow, who, body, foot);
+      if (opts.onSwitch && replyCanBeQuote) {
+        foot.append(SidecarCore.buildModeSwitch('Quote instead', switchToQuote));
       }
+      // More only when something is cut, which is known once it is laid out, and again
+      // as its pictures load.
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'show-toggle';
+      const measure = () => {
+        if (!body.isConnected) return;
+        const open = card.classList.contains('is-open');
+        const clipped = open || body.scrollHeight > body.clientHeight + 1;
+        card.classList.toggle('is-clipped', clipped && !open);
+        more.textContent = open ? 'Less' : 'More';
+        more.setAttribute('aria-expanded', String(open));
+        if (!clipped) more.remove();
+        else if (!more.isConnected) foot.prepend(more);
+      };
+      more.addEventListener('click', () => {
+        if (!card.classList.toggle('is-open')) body.scrollTop = 0;
+        measure();
+      });
+      body.addEventListener('load', measure, true);
+      body.addEventListener('loadedmetadata', measure, true);
+      if (quotedText) {
+        composer.renderQuotedText(body, quotedText, Infinity, () => {
+          SidecarCore.makeMediaExpandable(card, body);
+          requestAnimationFrame(measure);
+        });
+      }
+      requestAnimationFrame(measure);
       replySlot.appendChild(card);
       return;
     }
@@ -6335,6 +6545,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       await checkAndPost();
     } finally {
       checkingPost = false;
+      if (!destroyed) paintSwitch();
     }
   }
 
@@ -7409,6 +7620,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   function paintOptionChips() {
     paintWait();
+    paintSwitch();
     const activePow = scheduledAt === null && powBits !== null;
     const anyActive = isSensitive || activePow || scheduledAt !== null;
     moreDotEl.hidden = !anyActive;
@@ -9985,6 +10197,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   // ── post button state ────────────────────────────────────────
   function refreshPostState() {
+    paintSwitch();
     paintTags();
     if (currentTab === 'recipes') {
       postBtn.disabled =
@@ -10598,7 +10811,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // The draft on screen is a poll (options filled in): it opens where it
   // was being written, not on Notes with its poll out of sight.
   setPane(currentTab);
-  if (isReplyMode) {
+  if (isReplyMode || opts.quoteWasReply) {
     queueMicrotask(() => editorApi.focus());
   }
   if (openScheduleOnBoot?.open) {
@@ -10626,7 +10839,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       // resurrect a remotely deleted draft), then push what changed.
       // Closing a reschedule abandons the temporary copy cleanly without
       // saving a duplicate draft.
-      if (!closedByPost && !rescheduling) {
+      if (!closedByPost && !switchedAway && !rescheduling) {
         const currentDirty = tabDirty || draftTimer !== null;
         const hadUnsavedEdits = currentDirty || parkedDirtyHasContent;
         const syncRemote =
