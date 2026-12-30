@@ -83,6 +83,13 @@
   let nip46PairingUri = '';
   let nip46PairingStatus = 'Waiting for approval…';
   let nip46PairingError = '';
+  // A phone can't scan its own screen: there the pairing sheet opens the
+  // signer app instead of showing a QR code. Tablets keep the code.
+  const onPhone =
+    browser &&
+    !!window.matchMedia?.(
+      '(pointer: coarse) and (max-width: 640px), (pointer: coarse) and (max-height: 480px)'
+    ).matches;
 
   // Google Drive backup states. The entry point is only shown when a web
   // OAuth client is configured; unset PUBLIC_GOOGLE_WEB_CLIENT_ID hides the
@@ -753,12 +760,20 @@
     <button type="button" class="login-modal-close-btn" aria-label="Close" on:click={modalCleanup}>
       <CloseIcon size={24} />
     </button>
-    <h2 class="login-modal-title"><span class="mr-2">📷</span>Scan QR / Universal pairing</h2>
+    <h2 class="login-modal-title">
+      {#if onPhone}<span class="mr-2">📱</span>Use a signer app
+      {:else}<span class="mr-2">📷</span>Scan QR / Universal pairing{/if}
+    </h2>
     <div class="flex flex-col gap-4">
       <div class="bg-input border rounded-lg p-3" style="border-color: var(--color-input-border)">
         <p class="text-sm text-caption">
-          Use a remote signer so your private key never touches this device. This is the most
-          secure way to sign in.
+          {#if onPhone}
+            Your private key stays in your signer app, and Zap Cooking never sees it. This is the
+            most secure way to sign in.
+          {:else}
+            Use a remote signer so your private key never touches this device. This is the most
+            secure way to sign in.
+          {/if}
         </p>
       </div>
       {#if nip46PairingError}
@@ -768,6 +783,7 @@
       {/if}
       {#if nip46PairingUri}
         <div class="flex flex-col items-center gap-4">
+          {#if !onPhone}
           <div class="bg-white rounded-lg qr-container" style="--qr-size: 280px; --qr-padding: 16px;">
             <svg
               use:qr={{
@@ -783,12 +799,24 @@
               height="248"
             />
           </div>
+          {/if}
           <div class="text-center">
             <p class="text-sm font-medium mb-1" style="color: var(--color-text-primary)">{nip46PairingStatus}</p>
-            <p class="text-xs text-caption">Approve the connection in your signer app (Amber)</p>
+            <p class="text-xs text-caption">
+              {#if onPhone}Approve in your signer app, then come back here.
+              {:else}Approve the connection in your signer app (Amber){/if}
+            </p>
           </div>
           <div class="flex flex-col gap-2 w-full">
-            <Button on:click={() => copyToClipboard(nip46PairingUri, 'scan the QR code instead')} primary={false} class="w-full">
+            {#if onPhone}
+              <a
+                href={nip46PairingUri}
+                class="rounded-full whitespace-nowrap flex items-center justify-center px-4 py-2.5 font-semibold bg-action text-on-action hover:bg-action-hover"
+              >
+                Open signer app
+              </a>
+            {/if}
+            <Button on:click={() => copyToClipboard(nip46PairingUri, onPhone ? 'use Open signer app instead' : 'scan the QR code instead')} primary={false} class="w-full">
               📋 Copy Link
             </Button>
           </div>
@@ -1102,15 +1130,22 @@
 
     {#if moreOptions}
     <div id="signin-more-options" class="signin-tiles" class:signin-tiles--four={googleBackupEnabled} role="group" aria-label="Other sign-in methods">
-      <button type="button" on:click={startUniversalPairing} disabled={authState.isLoading} aria-label="Sign in by scanning a QR code with your phone signer" class="signin-tile">
+      <button type="button" on:click={startUniversalPairing} disabled={authState.isLoading} aria-label={onPhone ? 'Sign in with a signer app on this phone' : 'Sign in by scanning a QR code with your phone signer'} class="signin-tile">
+        {#if onPhone}
+        <svg class="signin-tile-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="6" y="2.5" width="12" height="19" rx="2.5" stroke="currentColor" stroke-width="1.6" />
+          <path d="M10.5 18.5h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+        </svg>
+        {:else}
         <svg class="signin-tile-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <rect x="3" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.6" />
           <rect x="14" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.6" />
           <rect x="3" y="14" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.6" />
           <path d="M14 14h3v3M20 14v3M14 17v4h3M17 20h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
         </svg>
-        <span class="signin-tile-title">Scan QR</span>
-        <span class="signin-tile-sub">Pair phone</span>
+        {/if}
+        <span class="signin-tile-title">{onPhone ? 'Signer app' : 'Scan QR'}</span>
+        <span class="signin-tile-sub">{onPhone ? 'Open app' : 'Pair phone'}</span>
       </button>
 
       <button type="button" on:click={openBunkerModal} disabled={authState.isLoading} aria-label="Sign in with a bunker URI from a remote signer" class="signin-tile">
@@ -1545,7 +1580,7 @@
     .signin-card { padding: 1.75rem 1.25rem 1.25rem; border-radius: 20px; }
     .signin-wordmark img { width: 200px; }
     .signin-tagline { font-size: 0.875rem; margin-bottom: 1.5rem; }
-    .signin-tile { padding: 0.75rem 0.375rem 0.625rem; }
+    .signin-tile { padding: 0.75rem 0.125rem 0.625rem; white-space: nowrap; }
     .signin-tile-title { font-size: 0.75rem; }
     .signin-tile-sub { font-size: 0.625rem; }
   }

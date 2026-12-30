@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** The sign-in card suggests signer apps to someone who has none. */
+/** The sign-in card suggests signer apps to someone who has none, and pairs with one. */
 import { afterEach, expect, it, vi } from 'vitest';
 import { writable } from 'svelte/store';
 
@@ -22,6 +22,7 @@ vi.mock('$lib/passkeyVault', () => ({
 
 import SignInCard from './SignInCard.svelte';
 
+const PAIRING = `nostrconnect://${'cd'.repeat(32)}?relay=wss%3A%2F%2Fr.example&secret=s`;
 const signer = { getPublicKey() {}, signEvent() {} };
 let card: SignInCard | null = null;
 async function open() {
@@ -33,7 +34,10 @@ async function open() {
     isLoading: false,
     error: null
   };
-  const authManager = { isNIP07Available: () => !!(window as any).nostr };
+  const authManager = {
+    isNIP07Available: () => !!(window as any).nostr,
+    startNip46PairingUniversal: async () => ({ uri: PAIRING, relays: [] })
+  };
   card = new SignInCard({ target: document.body, props: { authManager, authState } });
   await new Promise((resolve) => setTimeout(resolve, 5));
 }
@@ -45,6 +49,7 @@ afterEach(() => {
   card = null;
   h.vault = null;
   delete (window as any).nostr;
+  delete (window as any).matchMedia;
 });
 
 it('lists them, each opening its own site in a new tab', async () => {
@@ -78,4 +83,30 @@ it('leaves them out with a login saved here, until an extension is asked for and
   await new Promise((resolve) => setTimeout(resolve, 5));
   expect(document.querySelector('[role=alert]')!.textContent).toContain('No browser extension found');
   expect(apps().length).toBe(6);
+});
+
+async function pair() {
+  await open();
+  const press = async (text: string) => {
+    [...document.querySelectorAll('button')].find((b) => b.textContent!.includes(text))!.click();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  await press('More options');
+  await press((window as any).matchMedia ? 'Signer app' : 'Scan QR');
+}
+const opener = () => document.querySelector<HTMLAnchorElement>('a[href^="nostrconnect:"]');
+
+it('opens the signer app on a phone, with no QR code it could not scan', async () => {
+  (window as any).matchMedia = () => ({ matches: true });
+  await pair();
+  expect(opener()!.getAttribute('href')).toBe(PAIRING);
+  expect(opener()!.textContent!.trim()).toBe('Open signer app');
+  expect(document.querySelector('.qr-container')).toBe(null);
+  expect(document.body.textContent).toContain('Copy Link');
+});
+
+it('shows the QR code everywhere else', async () => {
+  await pair();
+  expect(document.querySelector('.qr-container svg')).not.toBe(null);
+  expect(opener()).toBe(null);
 });
