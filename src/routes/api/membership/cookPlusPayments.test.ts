@@ -30,7 +30,7 @@ vi.mock('stripe', () => {
     return value;
   };
   class StripeStub {
-    webhooks = { constructEvent: (raw: string) => JSON.parse(raw) };
+    webhooks = { constructEventAsync: async (raw: string) => JSON.parse(raw) };
     checkout = {
       sessions: {
         retrieve: async (id: string) => ok(stripe.sessions.get(id)),
