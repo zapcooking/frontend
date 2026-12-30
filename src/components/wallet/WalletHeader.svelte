@@ -193,9 +193,9 @@
         aria-label={`${name}, change wallet`}
         title="Change wallet"
       >
-        <WalletKindIcon {kind} size={20} />
+        <WalletKindIcon {kind} size={16} />
         <span class="wallet-name">{name}</span>
-        <CaretDownIcon size={14} weight="bold" class="flex-shrink-0" />
+        <CaretDownIcon size={12} weight="bold" class="flex-shrink-0" />
       </button>
       {#if address}
         <button
@@ -271,17 +271,28 @@
     margin-top: 0.375rem;
   }
   .switch {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.375rem;
     min-width: 0;
     max-width: 100%;
-    min-height: 2.75rem;
-    padding: 0 0.875rem 0 0.75rem;
+    height: 2rem;
+    margin-block: 0.375rem;
+    padding: 0 0.625rem 0 0.5rem;
     border: 1px solid var(--color-input-border);
     border-radius: 999px;
     background-color: color-mix(in srgb, var(--color-text-primary) 4%, transparent);
     cursor: pointer;
+  }
+  .switch .wallet-name {
+    font-size: 0.8125rem;
+  }
+  /* Small to look at, as tall as the others to press. */
+  .switch::after {
+    content: '';
+    position: absolute;
+    inset: -0.4375rem 0;
   }
   .switch:hover:not(:disabled) {
     background-color: color-mix(in srgb, var(--color-text-primary) 10%, transparent);
@@ -294,7 +305,7 @@
     min-width: 0;
     max-width: 100%;
     min-height: 2.75rem;
-    font-size: 0.875rem;
+    font-size: 0.8125rem;
     color: var(--color-caption);
     cursor: pointer;
   }

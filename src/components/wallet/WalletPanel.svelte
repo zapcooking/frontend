@@ -162,7 +162,8 @@
     knownExtension,
     enableWebln,
     disableWebln,
-    readWeblnBalance
+    readWeblnBalance,
+    weblnAddress
   } from '$lib/wallet/webln';
   import {
     payer,
@@ -2938,7 +2939,7 @@
             ? nwcLud16
             : kind === 'bitcoin-connect'
               ? ($bitcoinConnectWalletInfo.address ?? null)
-              : null}
+              : $weblnAddress}
         sats={kind === 'webln'
           ? $weblnBalance
           : kind === 'bitcoin-connect'

@@ -28,7 +28,8 @@ const ENABLE_MS = 120_000;
 
 interface WebLNProvider {
   enable(): Promise<{ enabled?: boolean } | void>;
-  getInfo(): Promise<{ node?: { alias?: string; pubkey?: string } }>;
+  /** `lud16` isn't in WebLN: the wallet's Lightning address, where the extension shares it. */
+  getInfo(): Promise<{ node?: { alias?: string; pubkey?: string }; lud16?: string }>;
   sendPayment(paymentRequest: string): Promise<{ preimage: string }>;
   makeInvoice?(args: { amount: number; defaultMemo?: string }): Promise<{ paymentRequest: string }>;
   getBalance?(): Promise<{ balance?: number; currency?: string } | void>;
@@ -49,6 +50,8 @@ export const weblnConnected = writable<boolean>(false);
 export const weblnWalletName = writable<string>('');
 /** In sats. Null when it isn't known, or wasn't shared. */
 export const weblnBalance = writable<number | null>(null);
+/** Its Lightning address. Null when the extension doesn't share one. */
+export const weblnAddress = writable<string | null>(null);
 export const weblnBalanceLoading = writable<boolean>(false);
 /** Not known yet if there is one. */
 export const weblnChecking = writable<boolean>(true);
@@ -95,7 +98,10 @@ export function canUseWebln(): boolean {
 function show(name: string | null): void {
   weblnWalletName.set(name ?? '');
   weblnConnected.set(name !== null);
-  if (name === null) weblnBalance.set(null);
+  if (name === null) {
+    weblnBalance.set(null);
+    weblnAddress.set(null);
+  }
 }
 
 /** Connected and able to pay without asking again. */
@@ -226,6 +232,7 @@ export async function readWeblnBalance(
       weblnBalance.set(sats);
       store('sessionStorage', BALANCE_SHARED_KEY, '1');
       store('localStorage', BALANCE_DECLINED_KEY, null);
+      if (why !== 'watch') void readAddress(webln, pubkey);
       return sats;
     } catch (e) {
       // Anything but a no (locked, slow) may work next time.
@@ -246,6 +253,14 @@ export async function readWeblnBalance(
     weblnBalanceLoading.set(false);
   });
   return mine;
+}
+
+/** Only after the balance was shared: Sidecar and Coaster take that yes for this too. */
+async function readAddress(webln: WebLNProvider, pubkey: string): Promise<void> {
+  if (!knownExtension()) return;
+  const lud16 = (await webln.getInfo().catch(() => null))?.lud16;
+  if (get(userPublickey) !== pubkey || webln !== provider() || !get(weblnConnected)) return;
+  weblnAddress.set(typeof lud16 === 'string' && /^[^\s@]+@[^\s@]+$/.test(lud16) ? lud16 : null);
 }
 
 // --- Receiving ---
