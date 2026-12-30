@@ -123,6 +123,9 @@
    */
   export let preview = false;
 
+  // A draft is private: translating would send its text to the translation service.
+  $: translating = !!$translateOption.lang && !preview;
+
   /** Open the print options. */
   export function openPrint() {
     printModalOpen = true;
@@ -1315,7 +1318,7 @@
       <!-- Content before Directions -->
       {#if markdownBeforeDirections}
         <div class="prose" use:proseImageLightbox={openImageModal}>
-          {#if $translateOption.lang}
+          {#if translating}
             {#await translate($translateOption, parsedBeforeDirections)}
               ...
             {:then result}
@@ -1376,7 +1379,7 @@
       <!-- Content after Directions -->
       {#if markdownAfterDirections}
         <div class="prose" use:proseImageLightbox={openImageModal}>
-          {#if $translateOption.lang}
+          {#if translating}
             {#await translate($translateOption, parsedAfterDirections)}
               ...
             {:then result}
