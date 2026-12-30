@@ -278,3 +278,69 @@ describe('patchReplyDraftUploadedMedia', () => {
     expect(getReplyDraft('deleted', PK)).toBeNull();
   });
 });
+
+describe('two tabs', () => {
+  const draft = (text: string) => ({ text, media: [], poll: null });
+  const stored = () => Object.keys(JSON.parse(stub.getItem(STORAGE_KEY)!)).sort();
+
+  it('keeps what the other tab saved after this one loaded', async () => {
+    const one = await loadModule();
+    const two = await loadModule();
+    one.saveReplyDraft('note1', PK, draft('from the first tab'));
+    two.saveReplyDraft('note2', PK, draft('from the second'));
+    expect(stored()).toEqual(['note1', 'note2']);
+    one.deleteReplyDraft('note1');
+    expect(stored()).toEqual(['note2']);
+    // A drop of published words writes the list too.
+    two.saveReplyDraft('note3', PK, draft('sent'));
+    one.saveReplyDraft('note4', PK, draft('still writing'));
+    expect(two.prunePublishedReplyDrafts((d) => d.text === 'sent')).toEqual(['note3']);
+    expect(stored()).toEqual(['note2', 'note4']);
+  });
+
+  it('keeps it when a finished upload is added to a draft', async () => {
+    const one = await loadModule();
+    const media = [{ url: '', localId: 'm1' }] as never;
+    one.saveReplyDraft('note1', PK, { text: 'soup', media, poll: null });
+    const two = await loadModule();
+    two.saveReplyDraft('note2', PK, draft('from the second'));
+    const done = { localId: 'm1', media: { url: 'https://cook.example/soup.jpg' } };
+    expect(one.patchReplyDraftUploadedMedia('note1', PK, [done])).toBe(true);
+    expect(stored()).toEqual(['note1', 'note2']);
+  });
+
+  it('does not bring back a draft the other tab deleted', async () => {
+    const one = await loadModule();
+    one.saveReplyDraft('note1', PK, draft('sent from the other tab'));
+    const two = await loadModule();
+    two.deleteReplyDraft('note1');
+    one.saveReplyDraft('note2', PK, draft('another reply'));
+    expect(stored()).toEqual(['note2']);
+    expect(one.getReplyDraft('note1', PK)).toBeNull();
+  });
+
+  it('opens the newest words, whichever tab saved them', async () => {
+    const one = await loadModule();
+    one.saveReplyDraft('note1', PK, draft('first'));
+    const two = await loadModule();
+    two.saveReplyDraft('note1', PK, draft('first, and more'));
+    expect(one.getReplyDraft('note1', PK)?.text).toBe('first, and more');
+    expect(one.replyDraftRevision('note1')).toBe(two.replyDraftRevision('note1'));
+  });
+
+  it('a draft there is no room for stays on this page, and is stored once there is', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const one = await loadModule();
+    const write = stub.setItem;
+    stub.setItem = () => {
+      throw new Error('QuotaExceededError');
+    };
+    expect(one.saveReplyDraft('note1', PK, draft('no room'))).toBe(false);
+    expect(one.getReplyDraft('note1', PK)?.text).toBe('no room');
+    stub.setItem = write;
+    expect(one.saveReplyDraft('note2', PK, draft('room again'))).toBe(true);
+    expect(stored()).toEqual(['note1', 'note2']);
+    one.deleteReplyDraft('note1');
+    expect(one.getReplyDraft('note1', PK)).toBeNull();
+  });
+});
