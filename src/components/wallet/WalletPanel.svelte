@@ -1364,6 +1364,8 @@
     return amount.toLocaleString();
   }
 
+  let walletHeader: WalletHeader | undefined;
+
   // Copy text to clipboard
   async function copyToClipboard(text: string) {
     try {
@@ -2927,8 +2929,16 @@
     {@const titled = found ?? { spark: 'Spark wallet', nwc: 'NWC wallet', webln: 'Wallet', 'bitcoin-connect': 'Wallet' }[kind]}
     {#if dashboardView === 'home' || dashboardView === 'send' || dashboardView === 'receive'}
       <WalletHeader
+        bind:this={walletHeader}
         {kind}
         {name}
+        address={kind === 'spark'
+          ? $sparkLightningAddressStore
+          : kind === 'nwc'
+            ? nwcLud16
+            : kind === 'bitcoin-connect'
+              ? ($bitcoinConnectWalletInfo.address ?? null)
+              : null}
         sats={kind === 'webln'
           ? $weblnBalance
           : kind === 'bitcoin-connect'
@@ -2975,6 +2985,10 @@
         on:switch={() => openView('switch')}
         on:settings={() => openView('settings')}
         on:close={closeWalletModal}
+        on:copyAddress={async ({ detail }) => {
+          if (await copyToClipboard(detail)) walletHeader?.showCopied();
+          else errorMessage = 'Could not copy the Lightning address';
+        }}
         on:send={openSendView}
         on:receive={openReceiveView}
         on:expand={() => panelScrollEl?.scrollTo({ top: 0, behavior: 'smooth' })}

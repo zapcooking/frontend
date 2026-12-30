@@ -1,10 +1,10 @@
 <script lang="ts">
   /**
-   * The top of the wallet, the same for every kind: which one pays, what's in it, and
+   * The top of the wallet, the same for every kind: what's in it, which one it is, and
    * what can be done with it. It stays put while the activity scrolls, and gets smaller
-   * then. Pressing the name picks another wallet.
+   * then: only the balance and its buttons are left. Pressing the name picks another wallet.
    */
-  import { createEventDispatcher } from 'svelte';
+  import { createEventDispatcher, onDestroy, tick } from 'svelte';
   import { displayCurrency } from '$lib/currencyStore';
   import DenominatedBalance from '../DenominatedBalance.svelte';
   import Spinner from '../Spinner.svelte';
@@ -15,11 +15,15 @@
   import RefreshIcon from '../icons/RefreshIcon.svelte';
   import GearIcon from 'phosphor-svelte/lib/Gear';
   import XIcon from 'phosphor-svelte/lib/X';
+  import CopyIcon from 'phosphor-svelte/lib/Copy';
+  import CheckIcon from 'phosphor-svelte/lib/Check';
   import ArrowDownLeftIcon from 'phosphor-svelte/lib/ArrowDownLeft';
   import ArrowUpRightIcon from 'phosphor-svelte/lib/ArrowUpRight';
 
   export let kind: 'spark' | 'nwc' | 'webln' | 'bitcoin-connect';
   export let name: string;
+  /** This wallet's own Lightning address, where it has one. */
+  export let address: string | null = null;
 
   export let sats: number | null = null;
   /** The wallet didn't say what's in it, so there is nothing to wait for. */
@@ -48,6 +52,7 @@
     receive: void;
     switch: void;
     ask: void;
+    copyAddress: string;
     /** Pressed while small: back to the top. */
     expand: void;
   }>();
@@ -57,40 +62,105 @@
     else if (sats === null && askable) dispatch('ask');
     else if (!stable) displayCurrency.cycleSatsFiat();
   }
+
+  let copied = false;
+  let uncopy: ReturnType<typeof setTimeout>;
+  /** The address was copied: the button says so for a moment. */
+  export function showCopied() {
+    copied = true;
+    clearTimeout(uncopy);
+    uncopy = setTimeout(() => (copied = false), 2000);
+  }
+  onDestroy(() => clearTimeout(uncopy));
+
+  /** Keeps the balance on one line beside the buttons: a long one gets smaller type. */
+  function fit(node: HTMLElement, _size: boolean) {
+    const measure = () => {
+      node.style.removeProperty('--fit');
+      const room = node.clientWidth;
+      let scale = 1;
+      // The gaps don't shrink with the type, so once is not always enough.
+      for (let i = 0; i < 3 && room && node.scrollWidth > room; i++) {
+        scale *= room / node.scrollWidth;
+        node.style.setProperty('--fit', String(scale));
+      }
+    };
+    const text = new MutationObserver(measure);
+    text.observe(node, { childList: true, characterData: true, subtree: true });
+    const room = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    if (node.parentElement) room?.observe(node.parentElement);
+    void document.fonts?.ready.then(measure);
+    measure();
+    return {
+      update: () => void tick().then(measure),
+      destroy() {
+        text.disconnect();
+        room?.disconnect();
+      }
+    };
+  }
 </script>
 
 <header class="wallet-header" class:compact>
-  <div class="row top">
-    {#if compact}
-      <button type="button" class="balance" on:click={pressBalance} title="Back to the top">
-        <WalletKindIcon {kind} size={20} />
-        {#if stable}
-          <span class="amount" class:balance-refreshing={loading}>{visible ? stable : '$•••'}</span>
-        {:else if sats === null}
-          <span class="wallet-name">{name}</span>
-        {:else}
+  <div class="row">
+    <button
+      type="button"
+      class="balance"
+      use:fit={compact}
+      on:click={pressBalance}
+      title={compact
+        ? 'Back to the top'
+        : stable
+          ? undefined
+          : sats === null && askable
+            ? 'Show balance'
+            : 'Switch between sats and your currency'}
+    >
+      {#if compact}<WalletKindIcon {kind} size={20} />{/if}
+      {#if stable}
+        <span class="amount" class:balance-refreshing={loading}>{visible ? stable : '$•••'}</span>
+      {:else if sats !== null}
+        <span class="sum">
           <span class="amount" class:balance-refreshing={loading}>
             <DenominatedBalance {sats} {visible} compact={false} />
           </span>
           {#if $displayCurrency === 'SATS'}<span class="unit">sats</span>{/if}
-        {/if}
-      </button>
-    {:else}
-      <button
-        type="button"
-        class="switch"
-        on:click={() => dispatch('switch')}
-        disabled={locked}
-        aria-label={`${name}, change wallet`}
-        title="Change wallet"
-      >
-        <WalletKindIcon {kind} size={20} />
+        </span>
+      {:else if compact}
         <span class="wallet-name">{name}</span>
-        <CaretDownIcon size={14} weight="bold" class="flex-shrink-0" />
-      </button>
-    {/if}
+      {:else if askable && !loading}
+        <span class="unknown ask">Show balance</span>
+      {:else if unavailable && !loading}
+        <span class="unknown">Balance not available</span>
+      {:else}
+        <Spinner size="1.75rem" label="Loading balance" />
+      {/if}
+    </button>
 
     <div class="tools">
+      {#if sats !== null || stable}
+        <button
+          type="button"
+          class="tool"
+          on:click={() => dispatch('toggleVisible')}
+          title={visible ? 'Hide balance' : 'Show balance'}
+          aria-label={visible ? 'Hide balance' : 'Show balance'}
+        >
+          {#if visible}<EyeIcon size={21} />{:else}<EyeSlashIcon size={21} />{/if}
+        </button>
+      {/if}
+      {#if sats !== null || stable || !askable}
+        <button
+          type="button"
+          class="tool"
+          on:click={() => dispatch('refresh')}
+          disabled={loading}
+          title="Refresh wallet"
+          aria-label="Refresh wallet"
+        >
+          <span class="flex" class:animate-spin={loading}><RefreshIcon size={20} /></span>
+        </button>
+      {/if}
       <button
         type="button"
         class="tool"
@@ -109,68 +179,33 @@
   </div>
 
   {#if !compact}
-    <div class="row sum" class:long={!!stable || (sats ?? 0) >= 1_000_000}>
+    {#if note}<div class="note">{note}</div>{/if}
+    <div class="which">
       <button
         type="button"
-        class="balance"
-        on:click={pressBalance}
-        title={stable ? undefined : sats === null && askable ? 'Show balance' : 'Switch between sats and your currency'}
+        class="switch"
+        on:click={() => dispatch('switch')}
+        disabled={locked}
+        aria-label={`${name}, change wallet`}
+        title="Change wallet"
       >
-        {#if stable}
-          <span class="amount" class:balance-refreshing={loading}>{visible ? stable : '$•••'}</span>
-        {:else if sats === null && loading}
-          <Spinner size="1.75rem" label="Loading balance" />
-        {:else if sats === null && askable}
-          <span class="unknown ask">Show balance</span>
-        {:else if sats === null && unavailable}
-          <span class="unknown">Balance not available</span>
-        {:else if sats === null}
-          <Spinner size="1.75rem" label="Loading balance" />
-        {:else}
-          <span class="amount" class:balance-refreshing={loading}>
-            <DenominatedBalance {sats} {visible} compact={false} />
-          </span>
-          {#if $displayCurrency === 'SATS'}<span class="unit">sats</span>{/if}
-        {/if}
+        <WalletKindIcon {kind} size={20} />
+        <span class="wallet-name">{name}</span>
+        <CaretDownIcon size={14} weight="bold" class="flex-shrink-0" />
       </button>
-      {#if sats !== null || stable}
-        <div class="tools">
-          <button
-            type="button"
-            class="tool"
-            on:click={() => dispatch('toggleVisible')}
-            title={visible ? 'Hide balance' : 'Show balance'}
-            aria-label={visible ? 'Hide balance' : 'Show balance'}
-          >
-            {#if visible}<EyeIcon size={19} />{:else}<EyeSlashIcon size={19} />{/if}
-          </button>
-          <button
-            type="button"
-            class="tool"
-            on:click={() => dispatch('refresh')}
-            disabled={loading}
-            title="Refresh wallet"
-            aria-label="Refresh wallet"
-          >
-            <span class="flex" class:animate-spin={loading}><RefreshIcon size={19} /></span>
-          </button>
-        </div>
-      {:else if !askable}
-        <div class="tools">
-          <button
-            type="button"
-            class="tool"
-            on:click={() => dispatch('refresh')}
-            disabled={loading}
-            title="Refresh wallet"
-            aria-label="Refresh wallet"
-          >
-            <span class="flex" class:animate-spin={loading}><RefreshIcon size={19} /></span>
-          </button>
-        </div>
+      {#if address}
+        <button
+          type="button"
+          class="address"
+          on:click={() => address && dispatch('copyAddress', address)}
+          aria-label={copied ? 'Lightning address copied' : `Copy Lightning address ${address}`}
+          title={address}
+        >
+          <span class="address-text">{address}</span>
+          {#if copied}<CheckIcon size={16} class="flex-shrink-0" />{:else}<CopyIcon size={16} class="flex-shrink-0" />{/if}
+        </button>
       {/if}
     </div>
-    {#if note}<div class="note">{note}</div>{/if}
   {/if}
 
   {#if actions && !compact}
@@ -223,14 +258,20 @@
     gap: 0.75rem;
     min-width: 0;
   }
-  .sum {
-    margin-top: 0.5rem;
+  .which {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0 0.75rem;
+    margin-top: 0.375rem;
   }
   .switch {
     display: flex;
     align-items: center;
     gap: 0.5rem;
     min-width: 0;
+    max-width: 100%;
     min-height: 2.75rem;
     padding: 0 0.875rem 0 0.75rem;
     border: 1px solid var(--color-input-border);
@@ -241,8 +282,26 @@
   .switch:hover:not(:disabled) {
     background-color: color-mix(in srgb, var(--color-text-primary) 10%, transparent);
   }
-  .tools {
-    margin-left: auto;
+  /* Beside the name, or on its own line where there isn't room for both. */
+  .address {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 2.75rem;
+    font-size: 0.875rem;
+    color: var(--color-caption);
+    cursor: pointer;
+  }
+  .address:hover {
+    color: var(--color-text-primary);
+  }
+  .address-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .balance {
     display: flex;
@@ -252,11 +311,8 @@
     min-height: 2.75rem;
     cursor: pointer;
   }
-  .compact .balance {
-    min-height: 2rem;
-  }
   .amount {
-    font-size: 2.125rem;
+    font-size: calc(2.125rem * var(--fit, 1));
     line-height: 1.1;
     font-weight: 700;
     letter-spacing: -0.02em;
@@ -264,14 +320,12 @@
     white-space: nowrap;
   }
   .compact .amount {
-    font-size: 1.5rem;
+    font-size: calc(1.5rem * var(--fit, 1));
   }
   @media (max-width: 480px) {
-    .long .amount {
-      font-size: 1.5rem;
-    }
-    .long .unit {
-      margin-bottom: 0.25rem;
+    /* Close keeps its width, so it stays where it is on every screen (WalletBar). */
+    .tool:not(:last-child) {
+      width: 2.25rem;
     }
     .wallet-header,
     .wallet-header.compact {
@@ -284,18 +338,19 @@
       padding-inline: 1.5rem 1rem;
     }
   }
+  .sum {
+    display: flex;
+    align-items: baseline;
+    gap: 0.375rem;
+  }
   .unit {
-    align-self: flex-end;
-    margin-bottom: 0.5rem;
-    font-size: 0.875rem;
+    font-size: calc(0.875rem * var(--fit, 1));
     font-weight: 600;
     color: var(--color-caption);
   }
-  .compact .unit {
-    margin-bottom: 0.25rem;
-  }
   .unknown {
-    font-size: 1.125rem;
+    white-space: nowrap;
+    font-size: calc(1.125rem * var(--fit, 1));
     color: var(--color-caption);
   }
   .ask {
@@ -307,7 +362,7 @@
   .tools {
     display: flex;
     flex-shrink: 0;
-    margin-right: -0.5rem;
+    margin: 0 -0.5rem 0 auto;
   }
   .tool {
     position: relative;
@@ -342,7 +397,7 @@
     box-shadow: 0 0 0 2px var(--wallet-bg, var(--color-bg-secondary));
   }
   .note {
-    margin: -0.125rem 0 0.25rem;
+    margin: -0.125rem 0 0.125rem;
     font-size: 0.8125rem;
     color: var(--color-caption);
   }
@@ -358,7 +413,7 @@
   .actions {
     display: flex;
     gap: 0.625rem;
-    margin-top: 0.875rem;
+    margin-top: 0.625rem;
   }
   .action {
     flex: 1;
