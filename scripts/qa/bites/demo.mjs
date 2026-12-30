@@ -202,7 +202,10 @@ const playing = (page, path) =>
     const now = await look(page);
     return now?.src.endsWith(path) && now.videos.some((v) => v.here && v.playing);
   }, `${path} playing`);
-/** Tap the clip in view. Until then it waits, with its play button showing. */
+/**
+ * Tap the first clip. Until then it waits, with its play button showing. The next
+ * ones play by themselves: `playing`.
+ */
 async function play(page, path) {
   const button = page.locator('.feed-play').filter({ has: page.locator('.feed-play-icon') });
   await until(async () => (await look(page))?.src.endsWith(path), `${path} in view`);
@@ -504,9 +507,7 @@ const steps = {
       // A video that's missing, then one that never answers.
       await next(page);
       await watchView(page);
-      const stuck = page.locator('.feed-play').filter({ has: page.locator('.feed-play-icon') });
       await until(async () => (await look(page)).src.endsWith('/never.mp4'), 'the stuck video');
-      await stuck.click();
       await until(async () => (await look(page)).src.endsWith('/1.mp4'), 'the stuck video leaving');
       await pause(500);
       const seen = await viewed(page);
@@ -519,7 +520,7 @@ const steps = {
       must(landed.text.includes('Only a caption here'), 'no caption');
       must(!landed.text.includes('Untitled'), 'says Untitled');
       must(landed.videos.length <= 2, 'more than the next clip loaded');
-      await play(page, '/1.mp4');
+      await playing(page, '/1.mp4');
       must((await look(page)).videos.filter((v) => v.playing).length === 1, 'two clips playing');
 
       await page.getByTestId('bite').nth(1).getByRole('button', { name: 'Turn sound on' }).click();
@@ -528,7 +529,7 @@ const steps = {
         'sound on'
       );
       await next(page);
-      await play(page, '/2.mp4');
+      await playing(page, '/2.mp4');
       const bare = await look(page);
       must(bare.videos.find((v) => v.here).muted === false, 'sound went off again');
       must(!/Untitled/.test(bare.text), 'says Untitled');
@@ -537,10 +538,10 @@ const steps = {
         'nothing for screen readers'
       );
       await next(page);
-      await play(page, '/3.mp4');
+      await playing(page, '/3.mp4');
       for (let i = 0; i < 8; i++) {
         await next(page);
-        await play(page, `.mp4?${i}`);
+        await playing(page, `.mp4?${i}`);
       }
       await next(page);
       await showing(page, "You've seen all the Bites for now.");
@@ -628,7 +629,7 @@ const steps = {
       await page.goto(`${BASE}/bites`);
       for (const [i, shape] of SHAPES.entries()) {
         if (i) await next(page);
-        await play(page, `/${shape}.mp4`);
+        await (i ? playing : play)(page, `/${shape}.mp4`);
         await controlsFine(shape);
         await shot(page, `layout-${shape}`);
       }
@@ -700,7 +701,7 @@ const steps = {
       await play(page, '/1.mp4');
       await showing(page, 'Two addresses');
       await next(page);
-      await play(page, '/1.mp4');
+      await playing(page, '/1.mp4');
       await showing(page, 'Two more');
       must((await look(page)).videos.filter((v) => v.playing).length === 1, 'two clips playing');
     } finally {
@@ -1193,7 +1194,7 @@ const steps = {
       await box.getByRole('button', { name: 'Try again' }).click();
       await page.getByText("Bite deleted. Some servers haven't confirmed").waitFor();
       await showing(page, 'Another of mine');
-      await play(page, '/1.mp4');
+      await playing(page, '/1.mp4');
       must(new Set(sent.map((s) => s.event.id)).size === 1, 'two deletion requests');
       const { event } = sent[0];
       const named = (n) => event.tags.filter((t) => t[0] === n).map((t) => t[1]);

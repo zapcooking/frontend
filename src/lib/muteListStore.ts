@@ -8,7 +8,7 @@ import {
   type MuteList
 } from '$lib/mutableIntegration';
 
-interface MuteListState {
+export interface MuteListState {
   muteList: MuteList | null;
   loading: boolean;
   error: string | null;
@@ -140,6 +140,7 @@ function createMuteListStore() {
         baseMuteList.words.push(...nip51MuteList.words);
         baseMuteList.tags.push(...nip51MuteList.tags);
         baseMuteList.threads.push(...nip51MuteList.threads);
+        if (nip51MuteList.unreadable) baseMuteList.unreadable = true;
       }
 
       console.log(

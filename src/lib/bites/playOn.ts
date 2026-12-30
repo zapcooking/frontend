@@ -1,0 +1,27 @@
+import type { MuteListState } from '$lib/muteListStore';
+
+export interface Viewer {
+  signedIn: boolean;
+  mutes: MuteListState;
+  /** They reported something. */
+  reported: boolean;
+}
+
+/**
+ * In /bites, does one tap start the next clips too? Only for a viewer with
+ * nothing muted and nothing reported. A mute list that isn't here, or not all
+ * of it, counts as having something in it. For everyone else each clip waits
+ * for its own tap.
+ *
+ * This is the only place that decides it: `return true` is one tap for everyone.
+ */
+export function oneTapIsEnough({ signedIn, mutes, reported }: Viewer): boolean {
+  return !reported && (!signedIn || nothingMuted(mutes));
+}
+
+function nothingMuted({ muteList, loading, error, lastFetched }: MuteListState): boolean {
+  // `error` alone isn't enough: a mute made after a failed load clears it.
+  if (!muteList || loading || error || !lastFetched || muteList.unreadable) return false;
+  const { pubkeys, words, tags, threads } = muteList;
+  return !(pubkeys.length || words.length || tags.length || threads.length);
+}

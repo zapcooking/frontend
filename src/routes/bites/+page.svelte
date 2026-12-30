@@ -19,6 +19,7 @@
   import { hiddenListChanges } from '$lib/blockedAccounts';
   import { hiddenListReady } from '$lib/hiddenListClient';
   import { BitesFeed, type Bite, type BitesState } from '$lib/bites/feed';
+  import { oneTapIsEnough } from '$lib/bites/playOn';
   import { biteHref } from '$lib/bites/links';
   import {
     bitePosting,
@@ -56,6 +57,10 @@
   let frame: DOMRectReadOnly | null = null;
   let scroller: HTMLElement | null = null;
   let muted = true;
+  /** The viewer tapped a clip since the page opened. */
+  let tapped = false;
+  /** Reported since the page opened. `$reportedPosts` has only some reports. */
+  let reported = false;
   let online = true;
   let pageVisible = true;
   let reducedMotion = false;
@@ -75,6 +80,14 @@
         content: `${b.event.tags.find((t) => t[0] === 'title')?.[1] ?? ''}\n${b.event.content}`
       })
   );
+  $: playOn =
+    tapped &&
+    !reducedMotion &&
+    oneTapIsEnough({
+      signedIn: !!$userPublickey,
+      mutes: $muteListStore,
+      reported: reported || $reportedPosts.size > 0
+    });
   $: void show(wanted);
   $: if (feed && !state.loading && !state.done && shown.length - index < AHEAD) feed.more(AHEAD);
 
@@ -167,7 +180,6 @@
     online = navigator.onLine;
     reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     setBottomDockClaim('bites', true);
-    if ($userPublickey) void muteListStore.load();
     void hiddenListReady().then(() => {
       if (!gone && !feed) load();
     });
@@ -175,6 +187,10 @@
       replaceState('/bites', {});
       void openBiteComposer();
     }
+    // Also when someone signs in here.
+    return userPublickey.subscribe((pubkey) => {
+      if (pubkey) void muteListStore.load();
+    });
   });
   // A clip hidden for everyone goes, and one brought back returns.
   const unhook = hiddenListChanges.subscribe(() => feed?.recheck());
@@ -238,6 +254,8 @@
           active={i === index && pageVisible}
           load={i === index || i === index + 1}
           {muted}
+          {playOn}
+          on:tapped={() => (tapped = true)}
           on:unplayable={() => drop(bite)}
           on:mutedByBrowser={() => (muted = true)}
           on:sound={() => (muted = !muted)}
@@ -271,7 +289,10 @@
 <FreshReportModal
   bind:open={reportOpen}
   post={reporting?.event ?? null}
-  on:reported={() => reporting && drop(reporting)}
+  on:reported={() => {
+    reported = true;
+    if (reporting) drop(reporting);
+  }}
 />
 <BiteDeleteModal
   bind:open={deleteOpen}

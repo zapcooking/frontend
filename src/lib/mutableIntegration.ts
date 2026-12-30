@@ -105,7 +105,9 @@ export async function parseMuteListEvent(event: NDKEvent): Promise<MuteList> {
         );
       }
 
-      if (decrypted) {
+      if (!decrypted) {
+        muteList.unreadable = true;
+      } else {
         const privateData = JSON.parse(decrypted);
 
         if (Array.isArray(privateData)) {
@@ -153,6 +155,7 @@ export async function parseMuteListEvent(event: NDKEvent): Promise<MuteList> {
     } catch (error) {
       console.warn('Failed to decrypt private mutes:', error);
       // Continue with public mutes only
+      muteList.unreadable = true;
     }
   }
 

@@ -45,6 +45,8 @@ export interface MuteList {
   words: MutedWord[];
   tags: MutedTag[];
   threads: MutedThread[];
+  /** Its private part couldn't be read here, so there may be more in it. */
+  unreadable?: boolean;
 }
 
 /**
