@@ -766,6 +766,15 @@ describe('how it looks', () => {
     expect(Object.keys(inRecord().favorites)).toHaveLength(6);
   });
 
+  it('does not say "Synced across your devices" while Keepers are left out', async () => {
+    await openOn('one');
+    for (const a of many(230, 'a-dish-with-a-rather-long-name')) save(a);
+    await turnOn();
+    expect(part('sync-left-out')!.textContent).toContain('Your synced copy is full');
+    expect(get(cookingSync).result).toMatchObject({ synced: true });
+    expect(heading()).toBe('Sync across your devices');
+  });
+
   it('shows five things to add without a button', async () => {
     await openOn('one');
     for (const a of many(5)) save(a);
