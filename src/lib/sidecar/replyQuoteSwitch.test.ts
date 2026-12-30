@@ -346,6 +346,19 @@ describe('a reply made a quote, and back', () => {
     ]);
   });
 
+  it('puts one there too when another tab saved it since', async () => {
+    const target = post();
+    openMonoWithQuote(eventRef(ndkEvent(target)), ndkEvent(target));
+    await shows('Reply instead');
+    type('From this tab');
+    const theirs = { targetId: target.id, pubkey: h.pubkey, text: 'From the other tab', media: [], poll: null, preview: '', savedAt: Date.now() };
+    localStorage.setItem('zapcooking_reply_drafts', JSON.stringify({ [target.id]: theirs }));
+    await press('Quote instead');
+    expect(replies().map((r) => r.text)).toEqual(['From this tab']);
+    expect(drafts().map((d) => d.text)).toEqual(['From the other tab']);
+    expect(h.toasts).toEqual([['info', 'Your draft is in Saved drafts.']]);
+  });
+
   it('opens the reply already saved for the post when the quote has no words of its own', async () => {
     const target = post();
     saveReplyDraft(target.id, h.pubkey, { text: 'The older reply', media: [], poll: null });

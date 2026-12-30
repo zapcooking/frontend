@@ -344,3 +344,112 @@ describe('two tabs', () => {
     expect(one.getReplyDraft('note1', PK)).toBeNull();
   });
 });
+
+describe('a full storage', () => {
+  const draft = (text: string) => ({ text, media: [], poll: null });
+  const BIG = 'x'.repeat(2000);
+  const stored = () => JSON.parse(stub.getItem(STORAGE_KEY)!) as Record<string, { text: string }>;
+  const texts = () => Object.fromEntries(Object.values(stored()).map((r) => [r.text.slice(0, 9), true]));
+
+  /** Room for a few short replies, and not for the long one. */
+  async function full() {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const write = stub.setItem.bind(stub);
+    stub.setItem = (key, value) => {
+      if (value.length > 1500) throw new Error('QuotaExceededError');
+      write(key, value);
+    };
+    const tab = await loadModule();
+    let shown: string[] = [];
+    tab.replyDraftsStore.subscribe((list) => (shown = list.map((d) => d.targetId).sort()));
+    return { ...tab, shown: () => shown };
+  }
+
+  it('does not offer a sent reply again', async () => {
+    const tab = await full();
+    tab.saveReplyDraft('sent', PK, draft('sent'));
+    expect(tab.saveReplyDraft('long', PK, draft(BIG))).toBe(false);
+    tab.deleteReplyDraft('sent');
+    expect(tab.getReplyDraft('sent', PK)).toBeNull();
+    expect(Object.keys(stored())).toEqual([]);
+    // The one there is no room for is still on this page.
+    expect(tab.getReplyDraft('long', PK)?.text).toBe(BIG);
+    expect(tab.shown()).toEqual(['long']);
+    tab.deleteReplyDraft('long');
+    expect(tab.shown()).toEqual([]);
+  });
+
+  it('nor one found to be published already', async () => {
+    const tab = await full();
+    tab.saveReplyDraft('sent', PK, draft('sent'));
+    tab.saveReplyDraft('long', PK, draft(BIG));
+    expect(tab.prunePublishedReplyDrafts((d) => d.text === 'sent')).toEqual(['sent']);
+    expect(tab.getReplyDraft('sent', PK)).toBeNull();
+    expect(tab.getReplyDraft('long', PK)?.text).toBe(BIG);
+    expect(tab.prunePublishedReplyDrafts((d) => d.text === BIG)).toEqual(['long']);
+    expect(tab.getReplyDraft('long', PK)).toBeNull();
+  });
+
+  it('keeps the older words of a reply that grew too long', async () => {
+    const tab = await full();
+    tab.saveReplyDraft('note1', PK, draft('short'));
+    tab.saveReplyDraft('sent', PK, draft('sent'));
+    tab.saveReplyDraft('note1', PK, draft(BIG));
+    tab.deleteReplyDraft('sent');
+    expect(texts()).toEqual({ short: true });
+    expect(tab.getReplyDraft('note1', PK)?.text).toBe(BIG);
+    // Deleted, both go.
+    tab.deleteReplyDraft('note1');
+    expect(stored()).toEqual({});
+    expect(tab.getReplyDraft('note1', PK)).toBeNull();
+  });
+
+  it('still stores a short reply next to one there is no room for', async () => {
+    const tab = await full();
+    tab.saveReplyDraft('long', PK, draft(BIG));
+    expect(tab.saveReplyDraft('note1', PK, draft('short'))).toBe(true);
+    expect(texts()).toEqual({ short: true });
+    // Made short, it fits, and the long version is not used again.
+    expect(tab.saveReplyDraft('long', PK, draft('shortened'))).toBe(true);
+    expect(texts()).toEqual({ short: true, shortened: true });
+    expect(tab.getReplyDraft('long', PK)?.text).toBe('shortened');
+  });
+
+  it('a deleted one stays gone while there is no room for another', async () => {
+    const tab = await full();
+    tab.saveReplyDraft('sent', PK, draft(BIG));
+    tab.saveReplyDraft('long', PK, draft(BIG));
+    tab.deleteReplyDraft('sent');
+    expect(tab.getReplyDraft('sent', PK)).toBeNull();
+    expect(tab.shown()).toEqual(['long']);
+  });
+
+  it('keeps a finished upload that made the draft fit', async () => {
+    const tab = await full();
+    const media = [{ url: '', localId: 'm1', sourceUrl: BIG }] as never;
+    tab.saveReplyDraft('note1', PK, { text: 'soup', media, poll: null });
+    tab.saveReplyDraft('long', PK, draft(BIG));
+    const url = 'https://cook.example/soup.jpg';
+    tab.patchReplyDraftUploadedMedia('note1', PK, [{ localId: 'm1', media: { url } }]);
+    expect(texts()).toEqual({ soup: true });
+    expect(tab.getReplyDraft('note1', PK)?.media[0].url).toBe(url);
+  });
+
+  it('once stored, a reply the other tab sends stays gone', async () => {
+    const tab = await full();
+    tab.saveReplyDraft('long', PK, draft(BIG));
+    delete (stub as Partial<LocalStorageStub>).setItem;
+    tab.saveReplyDraft('note1', PK, draft('room again'));
+    (await loadModule()).deleteReplyDraft('long');
+    expect(tab.getReplyDraft('long', PK)).toBeNull();
+  });
+
+  it('newer words from the other tab win over ones there was no room for', async () => {
+    const tab = await full();
+    tab.saveReplyDraft('note1', PK, draft(BIG));
+    seedDraft('note1', 'newer', PK, Date.now() + 1000);
+    expect(tab.getReplyDraft('note1', PK)?.text).toBe('newer');
+    tab.saveReplyDraft('note2', PK, draft('another'));
+    expect(texts()).toEqual({ newer: true, another: true });
+  });
+});

@@ -201,6 +201,7 @@ import { postComment, PostCommentError } from '$lib/comments/postComment';
 import { signerAnswer, SignerSilentError } from '$lib/signerWait';
 import { startMinedReply } from '$lib/comments/minedReply';
 import {
+  anyReplyDraft,
   beginReplyPublish,
   combineDraftsForMediaSweep,
   deleteReplyDraft,
@@ -5804,7 +5805,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const send = sendChoices();
     let shelved: string | null = null;
     // One saved reply to a post is kept, whichever account wrote it.
-    const old = get(replyDraftsStore).find((d) => d.targetId === post.id);
+    const old = anyReplyDraft(post.id);
     if (draftHasContent({ text, media: kept, poll: null })) {
       if (old) {
         const was = replyDraftContent(old);
