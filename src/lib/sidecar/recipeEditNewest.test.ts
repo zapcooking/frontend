@@ -200,6 +200,15 @@ const titleField = () => container.querySelector<HTMLInputElement>('.mono-lf-tit
 const button = (label: string) =>
   [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
 const post = () => container.querySelector<HTMLButtonElement>('[data-mono="post"]')!;
+/** Through the review first, and past the moment where Publish could be half of a double-click. */
+async function publish() {
+  if (post().textContent!.includes('Review')) post().click();
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  const { now } = Date;
+  const later = vi.spyOn(Date, 'now').mockImplementation(() => now() + 1000);
+  post().click();
+  later.mockRestore();
+}
 const titles = () => h.posted.map((e) => e.tags.find((t) => t[0] === 'title')![1]);
 const asked = (title: string) =>
   vi.waitFor(() => expect(text()).toContain(title), { timeout: 5000, interval: 10 });
@@ -210,6 +219,8 @@ const idle = () =>
   vi.waitFor(() => expect(post().disabled).toBe(false), { timeout: 5000, interval: 10 });
 
 function type(title: string) {
+  // From the review, back to the form.
+  if (!titleField()) button('Back to editor').click();
   titleField().value = title;
   titleField().dispatchEvent(new Event('input', { bubbles: true }));
 }
@@ -255,11 +266,14 @@ async function openDraft(id: string) {
     initialRecipeDraftId: id
   });
 }
+/** In the form, or in the review of it. */
+const shownTitle = () =>
+  titleField()?.value ?? container.querySelector('.mono-read-preview-title')?.textContent;
 /** Stopped: nothing was sent, and the form is as it was. */
 async function stopped(title: string) {
   await asked(title);
   expect(h.posted).toEqual([]);
-  expect(titleField().value).toBe('My pasta');
+  expect(shownTitle()).toBe('My pasta');
 }
 
 beforeEach(async () => {
@@ -377,7 +391,7 @@ for (const [way, open] of ways) {
     });
 
     it('publishes when there is nothing newer', async () => {
-      post().click();
+      await publish();
       await sent();
       expect(titles()).toEqual(['My pasta']);
       expect(text()).not.toContain(NEWER);
@@ -385,7 +399,7 @@ for (const [way, open] of ways) {
 
     it('stays stopped while the relay list is not known, even if every other relay answers', async () => {
       h.listed = null;
-      post().click();
+      await publish();
       await stopped(NOT_CHECKED);
       button('Try again').click();
       await idle();
@@ -394,14 +408,14 @@ for (const [way, open] of ways) {
 
     it('asks about a deletion when a relay has only the blank replacement', async () => {
       own[0].events.push(deletion(10)[0]);
-      post().click();
+      await publish();
       await stopped(DELETED);
     });
 
     it("asks about a newer version on an app relay that isn't in the cook's list", async () => {
       h.listed = [own[0].url, own[1].url];
       own[2].events.push(recipe('From my laptop', 10));
-      post().click();
+      await publish();
       await stopped(NEWER);
     });
 
@@ -417,7 +431,7 @@ for (const [way, open] of ways) {
           return signature;
         }
       );
-      post().click();
+      await publish();
       await vi.waitFor(() => expect(signed).toBe(true), { timeout: 5000, interval: 10 });
       await new Promise((r) => realTimeout(r, 200));
       expect(h.posted).toEqual([]);
@@ -425,7 +439,7 @@ for (const [way, open] of ways) {
 
     it('asks about a deletion when a relay has only the request', async () => {
       shared.events.push(deletion(10)[1]);
-      post().click();
+      await publish();
       await stopped(DELETED);
     });
 
@@ -433,7 +447,7 @@ for (const [way, open] of ways) {
       // From a device whose clock is ahead.
       const newer = recipe('From my laptop', 10_500);
       own[2].events.push(newer);
-      post().click();
+      await publish();
       await stopped(NEWER);
       button('Publish mine instead').click();
       await sent();
@@ -442,7 +456,7 @@ for (const [way, open] of ways) {
 
     it('asks again when an even newer one turns up', async () => {
       everywhere(recipe('Second', 10));
-      post().click();
+      await publish();
       await stopped(NEWER);
       everywhere(recipe('Third', 20));
       button('Publish mine instead').click();
@@ -454,7 +468,7 @@ for (const [way, open] of ways) {
 
     it('shows the newer version to read, and going back keeps what was typed', async () => {
       everywhere(recipe('From my laptop', 10));
-      post().click();
+      await publish();
       await stopped(NEWER);
       button('See the newer version').click();
       await asked('From my laptop');
@@ -463,13 +477,13 @@ for (const [way, open] of ways) {
       await vi.waitFor(() => expect(text()).not.toContain('From my laptop'));
       expect(titleField().value).toBe('My pasta');
       // Reading it isn't an answer.
-      post().click();
+      await publish();
       await stopped(NEWER);
     });
 
     it('asks before bringing back a deleted recipe', async () => {
       everywhere(...deletion(10_500));
-      post().click();
+      await publish();
       await stopped(DELETED);
       button('Publish mine').click();
       await sent();
@@ -478,7 +492,7 @@ for (const [way, open] of ways) {
 
     it('stays stopped while no relay answers', async () => {
       [...own, shared].forEach((r) => (r.silent = true));
-      post().click();
+      await publish();
       await stopped(NOT_CHECKED);
       button('Try again').click();
       await idle();
@@ -490,12 +504,12 @@ for (const [way, open] of ways) {
 
     it('goes on without one silent relay, only after Try again', async () => {
       own[2].silent = true;
-      post().click();
+      await publish();
       await stopped(NOT_CHECKED);
       // Going back to the form and publishing isn't Try again.
       button('Keep editing').click();
       await vi.waitFor(() => expect(text()).not.toContain(NOT_CHECKED));
-      post().click();
+      await publish();
       await stopped(NOT_CHECKED);
       button('Try again').click();
       await sent();
@@ -503,7 +517,7 @@ for (const [way, open] of ways) {
 
     it('does not go on without a different one, or without two', async () => {
       own[2].silent = true;
-      post().click();
+      await publish();
       await stopped(NOT_CHECKED);
       own[2].silent = false;
       own[1].silent = true;
@@ -519,7 +533,7 @@ for (const [way, open] of ways) {
     it('asks about a newer version even while a relay is silent', async () => {
       own[2].silent = true;
       own[0].events.push(recipe('From my laptop', 10));
-      post().click();
+      await publish();
       await stopped(NEWER);
     });
 
@@ -532,24 +546,24 @@ for (const [way, open] of ways) {
           return sign(event);
         }
       );
-      post().click();
+      await publish();
       await stopped(NEWER);
     });
 
     it('knows its own last try, but not a version saved elsewhere since', async () => {
       h.outcome = 'queued';
       h.deliver = (event) => own[1].events.push(event as StoredEvent);
-      post().click();
+      await publish();
       await sent(1);
       await vi.waitFor(() => expect(text()).toContain('slow to respond'));
       type('My pasta 2');
-      post().click();
+      await publish();
       await sent(2);
       expect(h.posted[1].created_at).toBeGreaterThan(h.posted[0].created_at);
       expect(text()).not.toContain(NEWER);
       everywhere(recipe('From my laptop', 10_500));
       type('My pasta 3');
-      post().click();
+      await publish();
       await asked(NEWER);
       expect(h.posted).toHaveLength(2);
     });
@@ -561,7 +575,7 @@ it('a silent relay is not ignored when the others only have an older copy', asyn
   await openFork(recipe('Pasta 2', 10));
   type('My pasta');
   own[2].silent = true;
-  post().click();
+  await publish();
   await stopped(NOT_CHECKED);
   button('Try again').click();
   await idle();
@@ -573,7 +587,7 @@ describe('drafts that do not say what they started from', () => {
     await openDraft(draftOf(ADDRESS));
     type('My pasta');
     [...own, shared].forEach((r) => (r.silent = true));
-    post().click();
+    await publish();
     await stopped(NOT_CHECKED);
     button('Try again').click();
     await idle();
@@ -584,7 +598,7 @@ describe('drafts that do not say what they started from', () => {
     await openDraft(draftOf(ADDRESS));
     type('My pasta');
     own[2].silent = true;
-    post().click();
+    await publish();
     await stopped(NOT_CHECKED);
     button('Try again').click();
     await idle();
@@ -606,7 +620,7 @@ describe('drafts that do not say what they started from', () => {
     await openDraft(id);
     type('My pasta');
     [...own, shared].forEach((r) => (r.silent = true));
-    post().click();
+    await publish();
     await stopped(NOT_CHECKED);
   });
 
@@ -614,7 +628,7 @@ describe('drafts that do not say what they started from', () => {
     await openDraft(draftOf(undefined));
     type('My pasta');
     [...own, shared].forEach((r) => (r.silent = true));
-    post().click();
+    await publish();
     await sent();
   });
 });
@@ -647,13 +661,13 @@ describe('a new recipe', () => {
       h.outcome = outcome;
       h.deliver = (event) => own[1].events.push(event as StoredEvent);
       type('My pasta');
-      post().click();
+      await publish();
       await sent(1);
       await vi.waitFor(() => expect(get(draftsStore)[0].basis?.sent).toHaveLength(1));
       const [{ id }] = get(draftsStore);
       await openDraft(id);
       type('My pasta 2');
-      post().click();
+      await publish();
       await sent(2);
       expect(text()).not.toContain(NEWER);
       expect(h.posted[1].tags[0]).toEqual(h.posted[0].tags[0]);
@@ -663,7 +677,7 @@ describe('a new recipe', () => {
       everywhere(recipe('From my laptop', 10_500, d));
       await openDraft(id);
       type('My pasta 3');
-      post().click();
+      await publish();
       await asked(NEWER);
       expect(h.posted).toHaveLength(2);
     });
@@ -672,11 +686,11 @@ describe('a new recipe', () => {
   it('is not held back by relays that do not answer the second time', async () => {
     await openNew();
     h.outcome = 'failed';
-    post().click();
+    await publish();
     await sent(1);
     await idle();
     [...own, shared].forEach((r) => (r.silent = true));
-    post().click();
+    await publish();
     await sent(2);
   });
 });
@@ -687,12 +701,12 @@ describe('the signing app', () => {
     const sign = vi.spyOn(client.signer!, 'sign');
     await openFork(old);
     type('My pasta');
-    post().click();
+    await publish();
     await sent();
     expect(sign).toHaveBeenCalledTimes(1);
     await openDraft(draftOf(undefined, { isNew: true }));
     await idle();
-    post().click();
+    await publish();
     await sent(2);
     expect(sign).toHaveBeenCalledTimes(2);
   });
@@ -703,7 +717,7 @@ describe('the signing app', () => {
     vi.spyOn(client.signer!, 'sign').mockReturnValue(new Promise((r) => (answer = r)));
     await openFork(old);
     type('My pasta');
-    post().click();
+    await publish();
     await stopped("Your signing app didn't answer");
     await idle();
     answer('0'.repeat(128));
@@ -717,11 +731,11 @@ it('another recipe from the same link stops a new recipe, not an edit', async ()
   source.look.mockResolvedValue('/recipe/another');
   const sourceUrl = 'https://example.com/pasta';
   await openDraft(draftOf(ADDRESS, { version: { id: old.id, at: old.created_at } }, { sourceUrl }));
-  post().click();
+  await publish();
   await vi.waitFor(() => expect(h.posted).toHaveLength(1));
   expect(source.look).not.toHaveBeenCalled();
   await openDraft(draftOf(undefined, { isNew: true }, { sourceUrl }));
-  post().click();
+  await publish();
   await vi.waitFor(() => expect(container.textContent).toContain('already published a recipe from this source'));
   expect(h.posted).toHaveLength(1);
   source.look.mockResolvedValue(null);

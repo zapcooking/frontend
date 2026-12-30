@@ -6139,7 +6139,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       props: {
         found,
         // Once the dialog has given the focus back.
-        onClose: () => setTimeout(closeEditDialog),
+        onClose: () =>
+          setTimeout(() => {
+            if (!editDialog) return;
+            closeEditDialog();
+            // "Keep editing" is said over the review, so it leads past it.
+            if (reviewing && !destroyed) setPreview('write');
+          }),
         onGoOn: () => {
           closeEditDialog();
           // Something else is on screen by now.
