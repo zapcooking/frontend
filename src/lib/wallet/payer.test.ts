@@ -153,26 +153,8 @@ describe('finding a browser wallet', () => {
     expect(get(app.browserWallet.weblnBalance)).toBe(null);
     await app.browserWallet.readWeblnBalance('press');
     expect(get(app.browserWallet.weblnBalance)).toBe(2100);
-  });
-
-  it('shows its Lightning address once the balance was shared, where the extension gives one', async () => {
-    const getInfo = vi.fn(async () => ({ node: {}, lud16: 'cook@example.com' }));
-    const app = await load(extension({ isSidecar: true, getInfo }));
-    const address = () => get(app.browserWallet.weblnAddress);
-    expect(getInfo).not.toHaveBeenCalled();
-    await app.browserWallet.readWeblnBalance('open');
-    await vi.advanceTimersByTimeAsync(10);
-    expect(address()).toBe('cook@example.com');
-    getInfo.mockResolvedValue({ node: {} } as never);
-    await app.browserWallet.readWeblnBalance('press');
-    await vi.advanceTimersByTimeAsync(10);
-    expect(address()).toBeNull();
-    // The next account doesn't see it.
-    getInfo.mockResolvedValue({ node: {}, lud16: 'cook@example.com' });
-    await app.browserWallet.readWeblnBalance('press');
-    await vi.advanceTimersByTimeAsync(10);
-    app.user.set('d'.repeat(64));
-    expect(address()).toBeNull();
+    // It has no Lightning address to give, so it isn't asked about itself.
+    expect(webln.getInfo).not.toHaveBeenCalled();
   });
 });
 

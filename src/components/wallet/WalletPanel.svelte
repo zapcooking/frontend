@@ -162,8 +162,7 @@
     knownExtension,
     enableWebln,
     disableWebln,
-    readWeblnBalance,
-    weblnAddress
+    readWeblnBalance
   } from '$lib/wallet/webln';
   import {
     payer,
@@ -2986,8 +2985,9 @@
           ? nwcLud16
           : kind === 'bitcoin-connect'
             ? ($bitcoinConnectWalletInfo.address ?? null)
-            : $weblnAddress}
-    <!-- It may belong to another wallet, so it's marked. A Spark wallet gets one of its own. -->
+            : null}
+    <!-- A browser wallet shares none. The profile's may belong to another wallet, so it's marked.
+         A Spark wallet gets one of its own. -->
     {@const profileAddress =
       kind !== 'spark' && profileLud16 && /^[^\s@]+@[^\s@]+$/.test(profileLud16) ? profileLud16 : null}
     {@const titled = found ?? { spark: 'Spark wallet', nwc: 'NWC wallet', webln: 'Wallet', 'bitcoin-connect': 'Wallet' }[kind]}
