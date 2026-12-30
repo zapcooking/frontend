@@ -376,7 +376,7 @@ describe('something changes along the way', () => {
     await open();
     await tap();
     await reportSent();
-    expect(get(h.reported).size).toBe(0);
+    expect(get<ReadonlySet<string>>(h.reported).size).toBe(0);
     await swipeTo(1);
     expect(waits()).toBe(true);
   });
