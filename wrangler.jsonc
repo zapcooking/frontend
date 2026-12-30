@@ -126,6 +126,9 @@
     // Keepers: "Make again" in Sous Chef, Find a dinner in Cheffy, My Kitchen →
     // Keepers. Needs PUBLIC_SOUS_CHEF_COOK_ENABLED. "false" turns it off.
     "PUBLIC_KEEPERS_ENABLED": "true",
+    // Syncing cooking preferences and favorites between a cook's devices, encrypted
+    // (docs/cooking-sync-contract.md). Off everywhere: Seth approves turning it on.
+    "PUBLIC_COOKING_SYNC_ENABLED": "false",
     // Dinner changes: Meal Planner → a planned dinner → Change this dinner
     // (docs/dinner-changes.md). "false" turns it off.
     "PUBLIC_DINNER_CHANGES_ENABLED": "true",
@@ -169,6 +172,7 @@
         "PUBLIC_NOURISH_CARB_LINE_ENABLED": "true",
         "PUBLIC_USUAL_SWAPS_ENABLED": "true",
         "PUBLIC_KEEPERS_ENABLED": "true",
+        "PUBLIC_COOKING_SYNC_ENABLED": "false",
         "PUBLIC_DINNER_CHANGES_ENABLED": "true",
         "PUBLIC_TASTE_TEST_ENABLED": "true",
         // The same as production, so Cheffy's replies can be checked on a preview.
