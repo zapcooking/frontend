@@ -48,6 +48,7 @@
   import { nip19 } from 'nostr-tools';
   import { forgetText } from '$lib/signOutCopy';
   import { kitchenLeft } from '$lib/signOutWarning';
+  import { watchExtensionName } from '$lib/auth/extensionName';
 
   /**
    * The sign-in card and its method sheets (nsec, bunker, QR pairing,
@@ -112,6 +113,16 @@
 
   // UX state for extension detection warning
   let showMissingSignerNotice = false;
+  // The browser extension that would sign, if it is one we know by name.
+  let extensionName: string | null = null;
+  // Known as soon as the card opens, and no login saved here: it goes first.
+  // One that loads later only gets its name, so no button moves under a finger.
+  let extensionFirst = false;
+  $: extensionLabel = authState.isLoading
+    ? 'Connecting…'
+    : extensionName
+      ? `Sign in with ${extensionName}`
+      : 'Use a Nostr extension';
 
   // Passkey vault: unlock card state (shown when a vault record exists and
   // the user isn't authenticated). All other login methods stay visible
@@ -301,6 +312,11 @@
 
   onMount(() => {
     vaultRecord = getVaultRecord();
+    const stopWatching = watchExtensionName((name) => {
+      extensionName = name;
+      showMissingSignerNotice = false;
+    });
+    extensionFirst = !!extensionName && !vaultRecord;
     if (vaultRecord || PASSKEY_SYNC_ENABLED || PASSKEY_SIGNUP_ENABLED) {
       detectSupport().then((s) => {
         vaultSupported = s !== 'none';
@@ -311,6 +327,7 @@
       userAgent: navigator.userAgent,
       maxTouchPoints: navigator.maxTouchPoints
     });
+    return stopWatching;
   });
 
   // A QR pairing still waiting for approval (e.g. the page reloaded while
@@ -903,7 +920,18 @@
     </p>
 
     <!-- One primary action: the vault on this device ("Continue as"), else
-         a passkey where this browser can do PRF, else the extension. -->
+         an extension we recognize, else a passkey where this browser can do
+         PRF, else the extension. -->
+    {#if extensionFirst}
+      <button
+        type="button"
+        on:click={loginWithNIP07}
+        disabled={authState.isLoading}
+        class="signin-cta-primary"
+      >
+        <span>{extensionLabel}</span>
+      </button>
+    {/if}
     {#if vaultRecord && vaultSupported && !authState.isAuthenticated}
       <!-- Locked passkey vault. Every other method stays below — cancelling
            here is never a dead end. Only "Forget this login", behind its own
@@ -1015,7 +1043,7 @@
         type="button"
         on:click={signInWithSyncedPasskey}
         disabled={vaultUnlockBusy || authState.isLoading}
-        class="signin-cta-primary"
+        class={extensionFirst ? 'signin-cta-secondary' : 'signin-cta-primary'}
       >
         <span>{vaultUnlockBusy ? 'Waiting for passkey…' : passkeySignInText(passkeyLabel)}</span>
       </button>
@@ -1031,23 +1059,26 @@
       {/if}
     {/if}
 
-    <button
-      type="button"
-      on:click={loginWithNIP07}
-      disabled={authState.isLoading}
-      class={(vaultRecord && vaultSupported) || showSyncSignIn
-        ? 'signin-cta-secondary'
-        : 'signin-cta-primary'}
-    >
-      <span>{authState.isLoading ? 'Connecting…' : 'Use a Nostr extension'}</span>
-    </button>
+    {#if !extensionFirst}
+      <button
+        type="button"
+        on:click={loginWithNIP07}
+        disabled={authState.isLoading}
+        class={(vaultRecord && vaultSupported) || showSyncSignIn
+          ? 'signin-cta-secondary'
+          : 'signin-cta-primary'}
+      >
+        <span>{extensionLabel}</span>
+      </button>
+    {/if}
 
     {#if showMissingSignerNotice}
       <div class="signin-notice" role="alert">
         No browser extension detected. Install
-        <a href="https://getalby.com" target="_blank" rel="noopener noreferrer">Alby</a>
+        <a href="https://sidecar.top" target="_blank" rel="noopener noreferrer">Sidecar</a>,
+        <a href="https://sidecar.top/coaster" target="_blank" rel="noopener noreferrer">Coaster</a>
         or
-        <a href="https://github.com/fiatjaf/nos2x" target="_blank" rel="noopener noreferrer">nos2x</a>,
+        <a href="https://getalby.com" target="_blank" rel="noopener noreferrer">Alby</a>,
         or use one of the options below.
       </div>
     {/if}

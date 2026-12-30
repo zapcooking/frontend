@@ -4601,10 +4601,10 @@ html.reduce-balance-motion .compose-media-upload.is-busy { animation: none; opac
 .compose-media-toggle-label.is-uploading,
 .attach-group-toggle .is-uploading { color: var(--lav); }
 /* A picture going up from the attachments list: its thumbnail takes the Media button's moving
-   stripes over a scrim, so the picture itself says it is busy. Clicks pass through to its
-   buttons; with motion reduced, the stripes hold still. */
+   stripes over a scrim, across its lower third, so it says it is busy and can still be seen.
+   Clicks pass through to its buttons; with motion reduced, the stripes hold still. */
 .compose-thumb.is-uploading::after {
-  content: ''; position: absolute; inset: 0; pointer-events: none;
+  content: ''; position: absolute; inset: auto 0 0; height: calc(100% / 3); pointer-events: none;
   background:
     repeating-linear-gradient(-45deg, rgba(var(--accent-rgb), 0.5) 0 8px, transparent 8px 16px),
     rgba(0, 0, 0, 0.35);

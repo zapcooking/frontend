@@ -10,3 +10,6 @@
 //
 // meme-fonts.css: @font-face declarations for the 11 local Memeify typefaces in static/fonts/meme/.
 // emoji-data.js: generated emoji table (self.SidecarEmoji), unchanged from cf29ba5f.
+//
+// sidecar-styles.css: the upload stripes on a thumbnail, .compose-thumb.is-uploading::after, are as
+// of Sidecar 1.22.2.
