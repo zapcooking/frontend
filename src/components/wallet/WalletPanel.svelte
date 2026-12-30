@@ -2953,8 +2953,9 @@
             ? !$bitcoinConnectBalanceLoading
             : !$walletLoading && !isLoadingHistory && !$sparkSyncing}
         stable={kind === 'spark' && showStableBalanceAsPrimary && !unsureDollars
-          ? `$${formatStableBalance($stableBalance.balance, $stableBalance.decimals)} ${$stableBalance.label}`
+          ? `$${formatStableBalance($stableBalance.balance, $stableBalance.decimals)}`
           : null}
+        stableUnit={$stableBalance.label ?? ''}
         note={kind !== 'spark'
           ? ''
           : $sparkSyncing

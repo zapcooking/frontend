@@ -62,3 +62,11 @@ it('has no address to copy where the wallet gives none', () => {
   show({ address: null });
   expect(document.querySelector('.address')).toBeNull();
 });
+
+it('names the dollars it holds, also while they are hidden', async () => {
+  show({ kind: 'spark', sats: 0, stable: '$62.34', stableUnit: 'USDB' });
+  expect(labels()[0]).toBe('$62.34 USDB');
+  header!.$set({ visible: false });
+  await tick();
+  expect(labels()[0]).toBe('$••• USDB');
+});

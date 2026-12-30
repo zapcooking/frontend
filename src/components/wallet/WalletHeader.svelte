@@ -30,8 +30,9 @@
   export let unavailable = false;
   /** It would say, if asked: pressing the balance does. */
   export let askable = false;
-  /** A balance held in dollars, already formatted. Shown instead of the sats. */
+  /** A balance held in dollars, already formatted, and its currency. Shown instead of the sats. */
   export let stable: string | null = null;
+  export let stableUnit = '';
   export let note = '';
   export let visible = true;
   export let loading = false;
@@ -80,7 +81,7 @@
       const room = node.clientWidth;
       let scale = 1;
       // The gaps don't shrink with the type, so once is not always enough.
-      for (let i = 0; i < 3 && room && node.scrollWidth > room; i++) {
+      for (let i = 0; i < 5 && room && node.scrollWidth > room; i++) {
         scale *= room / node.scrollWidth;
         node.style.setProperty('--fit', String(scale));
       }
@@ -118,7 +119,10 @@
     >
       {#if compact}<WalletKindIcon {kind} size={20} />{/if}
       {#if stable}
-        <span class="amount" class:balance-refreshing={loading}>{visible ? stable : '$•••'}</span>
+        <span class="sum">
+          <span class="amount" class:balance-refreshing={loading}>{visible ? stable : '$•••'}</span>
+          <span class="unit">{stableUnit}</span>
+        </span>
       {:else if sats !== null}
         <span class="sum">
           <span class="amount" class:balance-refreshing={loading}>
