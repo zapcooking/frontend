@@ -209,7 +209,7 @@
               {/each}
             </ul>
           {:else}
-            <div class="flex items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-x-3">
               <span class="text-sm" style="color: var(--color-text-primary)">
                 <span class="font-medium">{KITCHEN_PROFILE_LABELS[field]}:</span>
                 {formatKitchenProfileValue(field, $savedKitchenProfile[field])}

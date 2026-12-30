@@ -15,14 +15,42 @@
 }
 .cooking-preferences [type='checkbox']:checked,
 .cooking-preferences [type='radio']:checked {
+  display: inline-grid;
+  place-content: center;
   border-color: var(--color-action);
+  background-image: none;
+}
+/* The plugin's tick is always white. In some dark themes the action color is light. */
+.cooking-preferences [type='checkbox']:checked::before,
+.cooking-preferences [type='radio']:checked::before {
+  content: '';
+  width: 0.625rem;
+  height: 0.625rem;
+  background-color: var(--color-on-action);
+  clip-path: polygon(14% 44%, 0 58%, 40% 92%, 100% 22%, 86% 8%, 39% 65%);
+}
+.cooking-preferences [type='radio']:checked::before {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 9999px;
+  clip-path: none;
+}
+@media (forced-colors: active) {
+  .cooking-preferences [type='checkbox']:checked::before,
+  .cooking-preferences [type='radio']:checked::before {
+    display: none;
+  }
+}
+/* The plugin's ring is blue. */
+.cooking-preferences [type='checkbox']:focus,
+.cooking-preferences [type='radio']:focus {
+  box-shadow: none;
 }
 .cooking-preferences [type='checkbox']:focus-visible,
 .cooking-preferences [type='radio']:focus-visible,
 .pref-button:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
-  box-shadow: none;
 }
 
 .pref-button {
@@ -30,7 +58,8 @@
   min-height: 2.75rem;
   padding: 0.375rem 1rem;
   border: 1px solid var(--color-input-border);
-  border-radius: 9999px;
+  /* Round at one line, and still a button at three. */
+  border-radius: 1.5rem;
   font-size: 0.875rem;
   font-weight: 500;
   color: var(--color-text-primary);
@@ -38,10 +67,15 @@
 .pref-button:disabled {
   opacity: 0.6;
 }
-/* Something is deleted, and it can't be undone. */
+/* Something is deleted, and it can't be undone. A little of the text color
+   keeps the red readable in every theme. */
+.pref-danger,
 .pref-button.deletes {
-  border-color: var(--color-danger);
-  background-color: var(--color-danger);
+  --pref-red: color-mix(in srgb, var(--color-danger) 85%, var(--color-text-primary));
+}
+.pref-button.deletes {
+  border-color: var(--pref-red);
+  background-color: var(--pref-red);
   color: var(--color-bg-primary);
 }
 .pref-danger {
@@ -49,7 +83,7 @@
   flex-direction: column;
   gap: 0.75rem;
   padding: 0.875rem;
-  border: 1px solid var(--color-danger);
+  border: 1px solid var(--pref-red);
   border-radius: 0.75rem;
   background-color: color-mix(in srgb, var(--color-danger) 6%, var(--color-bg-primary));
   font-size: 0.875rem;
