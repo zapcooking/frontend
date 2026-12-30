@@ -34,6 +34,7 @@
   import { cookingSyncFlag, cookingSyncOn } from '$lib/cookingSync/flag';
   import { cookingSync, everSynced, forgetEverywhere } from '$lib/stores/cookingSync';
   import WeeknightLimitSuggestion from './WeeknightLimitSuggestion.svelte';
+  import './preferences.css';
 
   const dispatch = createEventDispatcher<{ editswap: UsualSwap }>();
 
@@ -291,20 +292,23 @@
           </div>
         </div>
       {:else if confirming}
-        <div role="group" aria-labelledby="forget-question" data-testid="forget-confirm">
-          <p id="forget-question" class="text-sm" style="color: var(--color-text-primary)">
+        <div
+          role="group"
+          aria-labelledby="forget-question"
+          class="pref-danger"
+          data-testid="forget-confirm"
+        >
+          <p id="forget-question">
             Forget everything, including your {keeperCount}
-            {keeperCount === 1 ? 'Keeper' : 'Keepers'}? This can’t be undone.
+            {keeperCount === 1 ? 'Keeper' : 'Keepers'}? <strong>This can’t be undone.</strong>
           </p>
-          <div class="flex flex-wrap gap-4">
-            <button
-              type="button"
-              class="min-h-11 text-sm font-medium text-caption hover:underline"
-              on:click={forgetAll}>Yes, forget everything</button
+          <div class="flex flex-wrap gap-3">
+            <button type="button" class="pref-button deletes" on:click={forgetAll}
+              >Yes, forget everything</button
             >
             <button
               type="button"
-              class="min-h-11 text-sm font-medium text-caption hover:underline"
+              class="pref-button cancel"
               aria-describedby="forget-question"
               bind:this={cancelButton}
               on:click={cancelForget}>Cancel</button

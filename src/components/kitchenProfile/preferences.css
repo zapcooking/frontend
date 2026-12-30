@@ -1,0 +1,63 @@
+/* My Kitchen → Preferences: the boxes, buttons and panels its parts share.
+   Unlayered, so it also wins over the form plugin's blue and white boxes. */
+.cooking-preferences [type='checkbox'],
+.cooking-preferences [type='radio'] {
+  flex-shrink: 0;
+  color: var(--color-action);
+  border-color: var(--color-caption);
+}
+.cooking-preferences [type='checkbox'] {
+  border-radius: 0.25rem;
+}
+.cooking-preferences [type='checkbox']:not(:checked),
+.cooking-preferences [type='radio']:not(:checked) {
+  background-color: transparent;
+}
+.cooking-preferences [type='checkbox']:checked,
+.cooking-preferences [type='radio']:checked {
+  border-color: var(--color-action);
+}
+.cooking-preferences [type='checkbox']:focus-visible,
+.cooking-preferences [type='radio']:focus-visible,
+.pref-button:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+.pref-button {
+  width: fit-content;
+  min-height: 2.75rem;
+  padding: 0.375rem 1rem;
+  border: 1px solid var(--color-input-border);
+  border-radius: 9999px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+.pref-button:disabled {
+  opacity: 0.6;
+}
+/* Something is deleted, and it can't be undone. */
+.pref-button.deletes {
+  border-color: var(--color-danger);
+  background-color: var(--color-danger);
+  color: var(--color-bg-primary);
+}
+.pref-danger {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.875rem;
+  border: 1px solid var(--color-danger);
+  border-radius: 0.75rem;
+  background-color: color-mix(in srgb, var(--color-danger) 6%, var(--color-bg-primary));
+  font-size: 0.875rem;
+  color: var(--color-text-primary);
+}
+.pref-danger .pref-button.cancel {
+  border-color: var(--color-caption);
+}
+.pref-danger strong {
+  font-weight: 600;
+}

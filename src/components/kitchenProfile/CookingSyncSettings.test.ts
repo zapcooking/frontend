@@ -26,7 +26,6 @@ vi.mock('$lib/nostr', async () => {
 });
 vi.mock('$lib/relayListCache', () => ({ getOutboxRelays: async () => [] }));
 vi.mock('$lib/extensionRestore', () => ({
-  whenExtensionRestored: async () => {},
   whenSignInRestored: async () => {}
 }));
 const signIn = vi.hoisted(() => ({ tell: new Set<(state: unknown) => void>() }));

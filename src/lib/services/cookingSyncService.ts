@@ -53,7 +53,7 @@ import {
   type SyncStorage
 } from '$lib/cookingSync/storage';
 import { decrypt, detectEncryptionMethod, encrypt } from '$lib/encryptionService';
-import { whenExtensionRestored, whenSignInRestored } from '$lib/extensionRestore';
+import { whenSignInRestored } from '$lib/extensionRestore';
 import { ndk, ndkReady, userPublickey } from '$lib/nostr';
 import { getOutboxRelays } from '$lib/relayListCache';
 import { inTurn, readBeforeSave, tellTabs } from '$lib/services/saveTurn';
@@ -237,7 +237,6 @@ async function open(
   if (text === null) {
     listsOnly = undefined;
     try {
-      await whenExtensionRestored();
       checkAccount(pubkey);
       const method = detectEncryptionMethod(event.content);
       // Never ours, and a remote signer that's away would keep us waiting for good.

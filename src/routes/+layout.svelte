@@ -805,11 +805,12 @@
       <!-- Floating controls yield to a page-owned bottom bar (see
            $lib/stores/bottomDock) so nothing overlaps it.
            They also hide while the wallet is open: on phones they would cover
-           the wallet's own buttons. -->
-      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$monoComposerOpen && !$bottomDockOccupied && !$walletModalOpen}
+           the wallet's own buttons. In cooking preferences they'd cover what
+           a button there just did. -->
+      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$page.url.pathname.startsWith('/my-kitchen/preferences') && !$monoComposerOpen && !$bottomDockOccupied && !$walletModalOpen}
         <CreateButton />
       {/if}
-      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$bottomDockOccupied && !$walletModalOpen}
+      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$page.url.pathname.startsWith('/my-kitchen/preferences') && !$bottomDockOccupied && !$walletModalOpen}
         <ScrollToTopButton />
       {/if}
       {#if !kitchenMode}

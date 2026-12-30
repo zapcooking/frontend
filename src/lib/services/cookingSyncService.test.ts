@@ -19,7 +19,6 @@ vi.mock('$lib/nostr', async () => {
 });
 vi.mock('$lib/relayListCache', () => ({ getOutboxRelays: async () => [] }));
 vi.mock('$lib/extensionRestore', () => ({
-  whenExtensionRestored: async () => {},
   whenSignInRestored: vi.fn(async () => {})
 }));
 vi.mock('./ownRecords', () => ({ readOwnRecords: vi.fn() }));

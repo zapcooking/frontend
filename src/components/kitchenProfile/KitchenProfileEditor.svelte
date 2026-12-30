@@ -150,7 +150,7 @@
 
 <div class="flex flex-col gap-6" data-testid="kitchen-profile-editor">
   <!-- Saved values, scopes and Forget live in "What Cheffy remembers" above. -->
-  <h2 class="text-xs font-semibold uppercase tracking-wide" style="color: var(--color-caption);">
+  <h2 class="text-base font-semibold" style="color: var(--color-text-primary);">
     Edit preferences
   </h2>
   <form class="flex flex-col gap-4" id="kitchen-profile-form" on:submit|preventDefault={save}>
