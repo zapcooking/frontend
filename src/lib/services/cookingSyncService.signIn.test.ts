@@ -66,7 +66,7 @@ it('its question was ignored, then signed out and in with it again, without a re
   const manager = createAuthManager(app);
   await vi.waitFor(() => expect(ignored).toHaveBeenCalled());
   await manager.logout();
-  (globalThis as any).nostr = { getPublicKey: async () => ME };
+  (globalThis as any).nostr = { getPublicKey: async () => ME, signEvent: async () => ({}) };
   await manager.authenticateWithNIP07();
   (ndk as any).set(app);
   (userPublickey as any).set(ME);
