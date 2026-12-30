@@ -46,11 +46,11 @@
   {:else if $userPublickey}
     <WhatCheffyRemembers on:editswap={(e) => swapsEditor?.edit(e.detail)} />
     <KitchenProfileEditor />
-    {#if $usualSwapsFlag}<UsualSwapsEditor bind:this={swapsEditor} />{/if}
     {#if $cookingSyncFlag}
       {#await import('../../../components/kitchenProfile/CookingSyncSettings.svelte') then settings}
         <svelte:component this={settings.default} />
       {/await}
     {/if}
+    {#if $usualSwapsFlag}<UsualSwapsEditor bind:this={swapsEditor} />{/if}
   {/if}
 </div>

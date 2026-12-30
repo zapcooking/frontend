@@ -50,7 +50,7 @@ vi.mock('$lib/keepers/find', () => ({
 }));
 
 import { NDKEvent } from '@nostr-dev-kit/ndk';
-import { cookingSyncFlag, cookingSyncOn } from '$lib/cookingSync/flag';
+import { cookingSyncFlag, cookingSyncOn, cookingSyncProblem } from '$lib/cookingSync/flag';
 import { COOKING_SYNC_KIND } from '$lib/cookingSync/record';
 import { decrypt, encrypt } from '$lib/encryptionService';
 import { ndk, userPublickey } from '$lib/nostr';
@@ -131,7 +131,16 @@ const idle = async () => {
 const text = () => document.body.textContent!.replace(/\s+/g, ' ');
 const part = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 const button = (name: string) =>
-  [...document.querySelectorAll('button')].find((b) => b.textContent!.trim() === name);
+  [...document.querySelectorAll('button')].find(
+    (b) => (b.querySelector('strong') ?? b).textContent!.trim() === name
+  );
+const heading = () => document.querySelector('#sync-title')!.textContent!.trim();
+/** In the order they're read. */
+const inOrder = (...what: string[]) => {
+  const at = what.map((w) => part('cooking-sync')!.textContent!.replace(/\s+/g, ' ').indexOf(w));
+  expect(at).not.toContain(-1);
+  expect(at).toEqual([...at].sort((x, y) => x - y));
+};
 async function tap(name: string) {
   const found = button(name);
   if (!found) throw new Error(`No "${name}" in: ${text()}`);
@@ -456,9 +465,7 @@ describe('Forget everything', () => {
     const before = sent.length;
     expect(get(keepers)).toEqual([]);
     await tap('Forget everything');
-    expect(part('forget-confirm-synced')!.textContent).toContain(
-      'every other device that has synced'
-    );
+    expect(text()).toContain('every other device that has synced');
     expect(button('On this device')).toBeUndefined();
     await tap('Cancel');
     await idle();
@@ -650,5 +657,199 @@ describe('the synced copy makes no sense, on a device where sync is off', () => 
     expect(text()).toContain('Something changed since');
     expect(part('sync-adds-here')!.textContent).toContain('soup');
     nothingChanged();
+  });
+});
+
+describe('how it looks', () => {
+  const many = (n: number, name = 'dish') =>
+    Array.from({ length: n }, (_, i) => `30023:${'ab'.repeat(32)}:${name}-${i + 1}`);
+  const put = (change: object) => {
+    const content = nip44.v2.encrypt(JSON.stringify({ ...inRecord(), ...change }), key);
+    const { kind, tags } = newest();
+    onRelays.push(finalizeEvent({ kind, tags, content, created_at: clock }, alice));
+  };
+  const rows = (id: string) => [...part(id)!.querySelectorAll('label')].map((l) => l.textContent);
+
+  it('says "Synced across your devices" only after a sync that fully worked', async () => {
+    await openOn('one');
+    expect(heading()).toBe('Use these on your other devices?');
+    await tap('Set up sync');
+    await vi.waitFor(() => expect(part('sync-preview')).not.toBeNull());
+    expect(heading()).toBe('Use these on your other devices?');
+    await tap('Turn on sync');
+    await vi.waitFor(() => expect(part('sync-preview')).toBeNull());
+    expect(heading()).toBe('Synced across your devices');
+    expect(document.activeElement!.id).toBe('sync-title');
+
+    await openOn('one', { settle: false });
+    expect(heading()).toBe('Sync across your devices');
+    await idle();
+    expect(heading()).toBe('Synced across your devices');
+
+    reachable = false;
+    save(SOUP);
+    window.dispatchEvent(new Event('online'));
+    // It stays as it was while it checks.
+    await new Promise((r) => setTimeout(r, 0));
+    await idle();
+    expect(heading()).toBe('Sync across your devices');
+    let checking = () => {};
+    vi.mocked(readOwnRecords).mockImplementationOnce(
+      () => new Promise((_, no) => (checking = () => no(new Error('offline'))))
+    );
+    await tap('Try again');
+    expect([get(cookingSync).busy, heading()]).toEqual([true, 'Sync across your devices']);
+    await vi.waitFor(() => expect(readOwnRecords).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    checking();
+    await idle();
+
+    await tap('Turn off sync');
+    expect(document.activeElement!.id).toBe('sync-off-question');
+    await tap('On this device');
+    expect(heading()).toBe('Use these on your other devices?');
+  });
+
+  it('keeps "Synced" while it checks again', async () => {
+    await openOn('one');
+    await turnOn();
+    window.dispatchEvent(new Event('online'));
+    await Promise.resolve();
+    expect([get(cookingSync).busy, heading()]).toEqual([true, 'Synced across your devices']);
+    await idle();
+  });
+
+  it('puts a problem first, and the other parts of the site point to it', async () => {
+    await openOn('one');
+    vi.mocked(readOwnRecords).mockRejectedValueOnce(new Error('offline'));
+    await tap('Set up sync');
+    await vi.waitFor(() => expect(button('Try again')).toBeDefined());
+    inOrder('Couldn’t reach enough relays', 'Try again', 'Off. If you turn it on');
+    expect(document.activeElement).toBe(button('Try again'));
+    expect(part('memory-sync-problem')).toBeNull();
+    await tap('Try again');
+    await vi.waitFor(() => expect(part('sync-preview')).not.toBeNull());
+    await tap('Cancel');
+    expect(document.activeElement).toBe(button('Set up sync'));
+    await turnOn();
+    expect([part('memory-sync-problem'), get(cookingSyncProblem)]).toEqual([null, false]);
+    reachable = false;
+    await openOn('one');
+    expect(get(cookingSyncProblem)).toBe(true);
+    expect(text()).toMatch(/Sync needs your attention\. Kept for this account and synced/);
+    expect(part('memory-sync-problem')!.querySelector('a')!.getAttribute('href')).toBe(
+      '#cooking-sync'
+    );
+    expect(part('cooking-sync')!.id).toBe('cooking-sync');
+    reachable = true;
+    await tap('Try again');
+    await idle();
+    expect(get(cookingSyncProblem)).toBe(false);
+  });
+
+  it('shows five of a long list, then all of it', async () => {
+    await openOn('one');
+    for (const a of many(7)) save(a);
+    await tap('Set up sync');
+    await vi.waitFor(() => expect(part('sync-preview')).not.toBeNull());
+    expect(part('sync-adds-there')!.textContent).toContain('Will be added to your synced copy (7)');
+    expect(rows('sync-adds-there')).toHaveLength(5);
+    await tap('Show all 7');
+    expect(rows('sync-adds-there')).toHaveLength(7);
+    expect(button('Show all 7')).toBeUndefined();
+    const boxes = part('sync-adds-there')!.querySelectorAll('input');
+    expect(document.activeElement).toBe(boxes[5]);
+    boxes[6].click();
+    await tap('Turn on sync');
+    await vi.waitFor(() => expect(part('sync-preview')).toBeNull());
+    await idle();
+    expect(Object.keys(inRecord().favorites)).toHaveLength(6);
+  });
+
+  it('shows five things to add without a button', async () => {
+    await openOn('one');
+    for (const a of many(5)) save(a);
+    await tap('Set up sync');
+    await vi.waitFor(() => expect(part('sync-preview')).not.toBeNull());
+    expect(rows('sync-adds-there')).toHaveLength(5);
+    expect(text()).not.toContain('Show all');
+  });
+
+  it('always shows every Keeper that "remove the rest" could delete', async () => {
+    await openOn('one');
+    for (const a of many(12)) save(a);
+    await turnOn();
+    later();
+    put({ favorites: {}, markersSince: clock });
+    await openOn('one');
+    expect(rows('sync-ask')).toHaveLength(12);
+    expect(text()).not.toContain('Show all');
+    expect(part('sync-ask')!.querySelector('[class*=overflow], [class*=max-h]')).toBeNull();
+    expect(part('sync-ask')!.classList).toContain('pref-danger');
+    expect(button('Keep the ticked ones, remove the rest')!.classList).toContain('deletes');
+    expect(heading()).toBe('Sync across your devices');
+    const last = [...part('sync-ask')!.querySelectorAll('label')].at(-1)!;
+    const kept = last.textContent!.trim();
+    last.querySelector('input')!.click();
+    later();
+    await tap('Keep the ticked ones, remove the rest');
+    await idle();
+    expect(has().favorites).toEqual([many(12).find((a) => a.endsWith(`:${kept}`))]);
+    expect(heading()).toBe('Synced across your devices');
+  });
+
+  it('after a forget elsewhere, turning it on is in the red panel', async () => {
+    await openOn('one');
+    save(STEW);
+    await turnOn();
+    later();
+    await openOn('two');
+    await turnOn();
+    later();
+    await tap('Turn off sync');
+    await tap('On all my devices');
+    await idle();
+    later();
+    await openOn('one');
+    expect(get(cookingSync).mode).toBe('stopped');
+    later();
+    await openOn('two');
+    await tap('Forget everything');
+    await tap('On all my devices');
+    await idle();
+    later();
+    // It opens offline, or it would be cleared by itself.
+    reachable = false;
+    await openOn('one');
+    reachable = true;
+    await tap('Set up sync');
+    await vi.waitFor(() => expect(part('sync-preview')).not.toBeNull());
+    const panel = part('sync-forgotten')!.closest('.pref-danger')!;
+    expect(panel.contains(button('Turn on sync')!)).toBe(true);
+    expect(button('Turn on sync')!.className).toMatch(/deletes/);
+    expect(button('Turn on sync')!.className).not.toMatch(/main/);
+  });
+
+  it('a normal start is not red, and says right above the buttons what unticking does', async () => {
+    await openOn('one');
+    save(SOUP);
+    await tap('Set up sync');
+    await vi.waitFor(() => expect(part('sync-preview')).not.toBeNull());
+    expect(document.querySelector('.pref-danger')).toBeNull();
+    expect(button('Turn on sync')!.className).toMatch(/main/);
+    expect(part('sync-untick')!.nextElementSibling!.contains(button('Turn on sync')!)).toBe(true);
+  });
+
+  it('asks in a red panel before it deletes Keepers, also with the switch off', async () => {
+    cookingSyncFlag.set(false);
+    await openOn('one');
+    save(SOUP);
+    await new Promise((r) => setTimeout(r, 0));
+    await tap('Forget everything');
+    expect(part('forget-confirm')!.classList).toContain('pref-danger');
+    expect(button('Yes, forget everything')!.classList).toContain('deletes');
+    expect(document.activeElement).toBe(button('Cancel'));
+    await tap('Cancel');
+    expect(document.activeElement).toBe(button('Forget everything'));
   });
 });

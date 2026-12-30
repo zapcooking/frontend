@@ -9,3 +9,6 @@ export const cookingSyncFlag = writable(false);
 
 /** This device syncs this account now: "only on this device" would be wrong. */
 export const cookingSyncOn = writable(false);
+
+/** Sync is on here, and the last try didn't work. */
+export const cookingSyncProblem = writable(false);

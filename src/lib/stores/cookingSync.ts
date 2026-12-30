@@ -8,7 +8,7 @@
 import { browser } from '$app/environment';
 import { derived, get, writable, type Readable } from 'svelte/store';
 import { askAgain } from '$lib/askAgain';
-import { cookingSyncFlag, cookingSyncOn } from '$lib/cookingSync/flag';
+import { cookingSyncFlag, cookingSyncOn, cookingSyncProblem } from '$lib/cookingSync/flag';
 import { readLocalItems, writeLocalItems } from '$lib/cookingSync/local';
 import { cookingSyncStorageKey, readSync, type SyncStorage } from '$lib/cookingSync/storage';
 import { userPublickey } from '$lib/nostr';
@@ -143,6 +143,10 @@ userPublickey.subscribe(() => view.set(fresh(account())));
 derived([view, cookingSyncFlag], ([$view, $flag]) => $flag && $view.mode === 'on').subscribe((on) =>
   cookingSyncOn.set(on)
 );
+derived(
+  [view, cookingSyncFlag],
+  ([$view, $flag]) => $flag && $view.mode === 'on' && !!$view.result?.problem
+).subscribe((wrong) => cookingSyncProblem.set(wrong));
 
 function refresh(pubkey: string, more: Partial<CookingSyncView> = {}): void {
   // An answer for an account that has since signed out is dropped.

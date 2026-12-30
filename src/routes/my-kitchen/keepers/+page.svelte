@@ -11,7 +11,7 @@
     loadKeeperList,
     type FoundRecipe
   } from '$lib/keepers/find';
-  import { cookingSyncOn } from '$lib/cookingSync/flag';
+  import { cookingSyncOn, cookingSyncProblem } from '$lib/cookingSync/flag';
   import { minutesText } from '$lib/keepers/time';
   import type { Keeper } from '$lib/keepers/keepers';
   import { keepers, keepersFlag, removeAllKeepers, removeKeeper } from '$lib/stores/keepers';
@@ -79,6 +79,15 @@
 <div class="flex flex-col gap-5" data-testid="keepers-page">
   <div>
     <h1 class="text-2xl font-bold" style="color: var(--color-text-primary)">Keepers</h1>
+    {#if $cookingSyncProblem}
+      <p class="text-sm" data-testid="keepers-sync-problem">
+        <a
+          class="font-medium underline"
+          style="color: var(--color-primary)"
+          href="/my-kitchen/preferences#cooking-sync">Sync needs your attention.</a
+        >
+      </p>
+    {/if}
     <p class="text-sm text-caption">
       {$cookingSyncOn
         ? 'Synced with your other devices, encrypted.'

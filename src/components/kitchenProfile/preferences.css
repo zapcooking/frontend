@@ -67,16 +67,48 @@
 .pref-button:disabled {
   opacity: 0.6;
 }
+/* The one step to take. */
+.pref-button.main {
+  border-color: var(--color-action);
+  background-color: var(--color-action);
+  color: var(--color-on-action);
+}
+.pref-button.main:not(:disabled):hover {
+  background-color: var(--color-action-hover);
+}
+/* The way out, or not what most cooks come for. */
+.pref-button.plain {
+  padding-inline: 0.75rem;
+  border-color: transparent;
+  color: var(--color-caption);
+}
+/* Its text lines up with what's above it. */
+.pref-button.plain:first-child,
+.pref-button.plain:only-of-type {
+  margin-left: -0.75rem;
+}
+.pref-button.plain:hover {
+  text-decoration: underline;
+}
 /* Something is deleted, and it can't be undone. A little of the text color
    keeps the red readable in every theme. */
 .pref-danger,
-.pref-button.deletes {
+.pref-button.deletes,
+.pref-button.deletes-too {
   --pref-red: color-mix(in srgb, var(--color-danger) 85%, var(--color-text-primary));
 }
 .pref-button.deletes {
   border-color: var(--pref-red);
   background-color: var(--pref-red);
   color: var(--color-bg-primary);
+}
+/* Two answers that both delete: neither looks like the one to pick. */
+.pref-button.deletes-too {
+  border-color: var(--pref-red);
+  color: var(--pref-red);
+}
+.pref-button.wide {
+  width: 100%;
 }
 .pref-danger {
   display: flex;
@@ -94,4 +126,37 @@
 }
 .pref-danger strong {
   font-weight: 600;
+}
+
+.pref-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  font-size: 0.875rem;
+  color: var(--color-text-primary);
+}
+.pref-note.quiet {
+  color: var(--color-caption);
+}
+.pref-note svg {
+  flex-shrink: 0;
+}
+.pref-note.done svg,
+.pref-note .done svg {
+  color: var(--color-success);
+}
+.pref-note.warns {
+  padding: 0.875rem;
+  border-radius: 0.75rem;
+  background-color: color-mix(in srgb, var(--color-warning) 10%, var(--color-bg-primary));
+}
+.pref-note.warns svg,
+.pref-note.warning svg {
+  color: var(--color-warning);
+}
+
+.pref-link {
+  font-weight: 500;
+  color: var(--color-primary);
+  text-decoration: underline;
 }

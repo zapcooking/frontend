@@ -31,7 +31,7 @@
   import { formatSwap, type UsualSwap } from '$lib/kitchenProfile/swaps';
   import { keepers, keepersFlag, removeAllKeepers } from '$lib/stores/keepers';
   import { CARB_LINE_SCOPE, KITCHEN_PROFILE_SCOPES, learnedFrom } from '$lib/kitchenProfile/memory';
-  import { cookingSyncFlag, cookingSyncOn } from '$lib/cookingSync/flag';
+  import { cookingSyncFlag, cookingSyncOn, cookingSyncProblem } from '$lib/cookingSync/flag';
   import { cookingSync, everSynced, forgetEverywhere } from '$lib/stores/cookingSync';
   import WeeknightLimitSuggestion from './WeeknightLimitSuggestion.svelte';
   import './preferences.css';
@@ -128,6 +128,11 @@
     <h2 id="wcr-title" class="text-base font-semibold" style="color: var(--color-text-primary);">
       What Cheffy remembers
     </h2>
+    {#if $cookingSyncProblem}
+      <p class="text-sm" data-testid="memory-sync-problem">
+        <a class="pref-link" href="#cooking-sync">Sync needs your attention.</a>
+      </p>
+    {/if}
     <p class="text-xs text-caption">
       {#if $cookingSyncOn}
         Kept for this account and synced with your other devices. Your dietary goal and swaps stay
@@ -252,39 +257,44 @@
   {#if hasAnything || synced}
     <div>
       {#if confirming && synced}
-        <div role="group" aria-labelledby="forget-question" data-testid="forget-confirm-synced">
-          <p id="forget-question" class="text-sm" style="color: var(--color-text-primary)">
+        <div
+          role="group"
+          aria-labelledby="forget-question"
+          class="pref-danger"
+          data-testid="forget-confirm-synced"
+        >
+          <p id="forget-question">
             {#if syncing}
-              Forget everything? This clears this device now, and every other device that has synced
-              when it next opens, Keepers included. This can’t be undone.
+              <strong>Forget everything?</strong> This clears this device now, and every other device
+              that has synced when it next opens, Keepers included.
             {:else}
-              Forget everything where? “On all my devices” also clears every other device that has
-              synced when it next opens, Keepers included. This can’t be undone.
+              <strong>Forget everything where?</strong> “On all my devices” also clears every other device
+              that has synced when it next opens, Keepers included.
             {/if}
-            Only a device where you turned sync off with “On this device” keeps what it has.
+            <strong>This can’t be undone.</strong> Only a device where you turned sync off with “On this
+            device” keeps what it has.
           </p>
-          <div class="flex flex-wrap gap-4">
+          <div class="flex flex-wrap gap-3">
             {#if syncing}
-              <button
-                type="button"
-                class="min-h-11 text-sm font-medium text-caption hover:underline"
-                on:click={() => forgetOn('all')}>Yes, forget everything</button
+              <button type="button" class="pref-button deletes" on:click={() => forgetOn('all')}
+                >Yes, forget everything</button
               >
             {:else}
               <button
                 type="button"
-                class="min-h-11 text-sm font-medium text-caption hover:underline"
+                class="pref-button deletes-too wide"
                 on:click={() => forgetOn('device')}>On this device</button
               >
               <button
                 type="button"
-                class="min-h-11 text-sm font-medium text-caption hover:underline"
+                class="pref-button deletes-too wide"
                 on:click={() => forgetOn('all')}>On all my devices</button
               >
             {/if}
             <button
               type="button"
-              class="min-h-11 text-sm font-medium text-caption hover:underline"
+              class="pref-button cancel"
+              class:wide={!syncing}
               aria-describedby="forget-question"
               bind:this={cancelButton}
               on:click={cancelForget}>Cancel</button

@@ -18,7 +18,8 @@ const nip44 = require('nostr-tools/nip44');
 const hex = (b) => Buffer.from(b).toString('hex');
 
 const OUT = process.argv[2] ?? '.';
-mkdirSync(OUT, { recursive: true });
+mkdirSync(OUT + '/text-200', { recursive: true });
+mkdirSync(OUT + '/themes', { recursive: true });
 const BASE = process.env.COOKING_SYNC_QA_URL || 'http://127.0.0.1:4173';
 const PAGE = BASE + '/my-kitchen/preferences';
 const KIND = 30078;
@@ -45,6 +46,25 @@ const recipes = [
   recipe('tomato-soup', 'Tomato Soup'),
   recipe('apple-pie', 'Apple Pie'),
   recipe('beef-stew', 'Beef Stew')
+];
+/** Not on the relay: these show the name in their address. */
+const MANY = Array.from({ length: 8 }, (_, i) => `30023:${'ab'.repeat(32)}:made-up-dish-${i + 1}`);
+const THEMES = [
+  'original',
+  'warm-kitchen',
+  'after-hours',
+  'recipe-club',
+  'recipe-box',
+  'corner-diner',
+  'sunday-market',
+  'copper-bazaar',
+  'izakaya',
+  'sakura',
+  'provence',
+  'spice-route',
+  'espresso-bar',
+  'cast-iron',
+  'bbq'
 ];
 const [SOUP, PIE, STEW] = recipes.map((e) => `30023:${e.pubkey}:${e.tags[0][1]}`);
 
@@ -141,13 +161,28 @@ async function walk(browser, name, options, theme) {
   }
 
   let at = 0;
+  // Nothing sticks out sideways, of the page or of its own part.
+  const wideNow = (page, { partsOnly = false } = {}) =>
+    page.evaluate((partsOnly) => {
+      const { scrollWidth, clientWidth } = document.documentElement;
+      const over = partsOnly ? [0] : [scrollWidth - clientWidth];
+      for (const id of ['cooking-sync', 'what-cheffy-remembers']) {
+        const part = document.querySelector(`[data-testid=${id}]`);
+        if (!part) continue;
+        const edge = part.getBoundingClientRect().right;
+        for (const e of part.querySelectorAll('*'))
+          over.push(e.getBoundingClientRect().right - edge);
+      }
+      return Math.round(Math.max(...over));
+    }, partsOnly);
   const shot = async (part, what) => {
     const path = `${OUT}/${name}-${String(++at).padStart(2, '0')}-${what}.png`;
-    await part.screenshot({ path });
     const page = part.page?.() ?? part;
-    const wide = await page.evaluate(
-      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
-    );
+    // Tall enough for the whole part, so the site's own bars aren't in front of it.
+    const size = page.viewportSize();
+    if (part !== page) await page.setViewportSize({ ...size, height: 3000 });
+    await part.screenshot({ path });
+    const wide = await wideNow(page);
     if (wide > 0) {
       failed++;
       log.push(`FAIL ${name}: ${what} is ${wide}px too wide`);
@@ -162,6 +197,34 @@ async function walk(browser, name, options, theme) {
       failed++;
       log.push(`FAIL ${name}: ${what}, too low to tap: ${low.join(', ')}`);
     }
+    // The same with text at 200%.
+    await page.evaluate(() => (document.documentElement.style.fontSize = '200%'));
+    await page.waitForTimeout(300);
+    await part.screenshot({ path: path.replace(OUT, `${OUT}/text-200`) });
+    // The site's own bars don't fit then, on any page.
+    const wide200 = await wideNow(page, { partsOnly: true });
+    if (wide200 > 0) {
+      failed++;
+      log.push(`FAIL ${name}: ${what} is ${wide200}px too wide with text at 200%`);
+    }
+    await page.evaluate(() => (document.documentElement.style.fontSize = ''));
+    await page.waitForTimeout(300);
+    if (part !== page) await page.setViewportSize(size);
+  };
+
+  /** Every color theme, in this mode. */
+  const themes = async (part, what) => {
+    if (!process.env.COOKING_SYNC_THEMES?.split(',').includes(name)) return;
+    const set = (theme) =>
+      part.evaluate((_, theme) => {
+        if (theme) document.documentElement.dataset.exploreTheme = theme;
+        else delete document.documentElement.dataset.exploreTheme;
+      }, theme);
+    for (const theme of THEMES) {
+      await set(theme);
+      await part.screenshot({ path: `${OUT}/themes/${name}-${what}-${theme}.png` });
+    }
+    await set('');
   };
 
   let page;
@@ -180,6 +243,7 @@ async function walk(browser, name, options, theme) {
 
   const one = await device('one', { servings: 4, keepers: [SOUP, PIE] });
   const two = await device('two', { servings: 2, keepers: [STEW] });
+  const three = await device('three', { servings: 2, keepers: MANY });
   try {
     page = one.page;
     await step('off, nothing sent', async () => {
@@ -188,6 +252,11 @@ async function walk(browser, name, options, theme) {
       await shot(one.page, 'page');
       await shot(one.sync, 'off');
       if (newest()) throw new Error('a record was saved');
+      for (const button of ['New post', 'Back to top']) {
+        if (await one.page.getByLabel(button).filter({ visible: true }).count()) {
+          throw new Error(`the ${button} button covers this page`);
+        }
+      }
     });
     await step('turned on', async () => {
       await one.tap('Set up sync');
@@ -206,6 +275,7 @@ async function walk(browser, name, options, theme) {
       await two.says('Beef Stew');
       await two.says('Apple Pie');
       await shot(two.sync, 'second-device');
+      await themes(two.sync, 'boxes');
       await two.sync.getByText(/^\s*This device:/).click();
       await two.tap('Turn on sync');
       await two.says('On. Synced with your other devices.');
@@ -230,6 +300,7 @@ async function walk(browser, name, options, theme) {
       await two.tap('Forget everything', two.memory);
       await two.says('Forget everything where?', two.memory);
       await shot(two.memory, 'forget-sync-off');
+      await themes(two.memory, 'forget');
       await two.tap('Cancel', two.memory);
     });
     await step('relay copy that cannot be unlocked: only Try again', async () => {
@@ -296,16 +367,19 @@ async function walk(browser, name, options, theme) {
       await two.memory.getByRole('checkbox').first().click();
       await two.says('clock is ahead');
       await shot(two.sync, 'clock');
-      await two.ctx.unroute('**/api/time');
     });
     await step('lines that change while syncing', async () => {
       await two.page.getByText('encrypted so only you can read them. Your dietary').waitFor();
       if (await two.page.getByText('servers don').count()) throw new Error('says no server copy');
       await shot(two.page, 'page-syncing');
+      await two.says('Sync needs your attention.', two.memory);
       await two.page.goto(BASE + '/my-kitchen/keepers', { waitUntil: 'domcontentloaded' });
       await two.page.getByText('Synced with your other devices, encrypted.').waitFor();
       await two.page.getByText('Beef Stew').first().waitFor();
       await shot(two.page, 'keepers');
+      await two.page.getByRole('link', { name: 'Sync needs your attention.' }).click();
+      await two.page.locator('#sync-title:focus').waitFor();
+      await two.ctx.unroute('**/api/time');
     });
     await step('forgotten everywhere', async () => {
       await two.open();
@@ -320,6 +394,66 @@ async function walk(browser, name, options, theme) {
       await two.tap('On all my devices');
       await two.says('We’ve asked relays to delete your synced copy.');
       await shot(two.sync, 'turned-off-everywhere');
+    });
+    page = three.page;
+    await step('a long list: five, then all of it', async () => {
+      await three.open();
+      await three.tap('Set up sync');
+      await three.says('made-up-dish-4');
+      await shot(three.sync, 'long-list');
+      await three.tap('Show all 9');
+      await shot(three.sync, 'long-list-all');
+      await three.tap('Turn on sync');
+      await three.says('On. Synced with your other devices.');
+    });
+    await step('not synced for a long time: tick the ones to keep', async () => {
+      const record = JSON.parse(nip44.decrypt(newest().content, key));
+      const markersSince = newest().created_at + 1;
+      put(nip44.encrypt(JSON.stringify({ ...record, favorites: {}, markersSince }), key));
+      await three.page.waitForTimeout(2000);
+      await three.open();
+      await three.says('Tick the ones to keep');
+      await shot(three.sync, 'keep-the-ticked-ones');
+      const all = await three.page.getByTestId('sync-ask').getByRole('checkbox').count();
+      if (all !== MANY.length) throw new Error(`shows ${all} of ${MANY.length}`);
+      await three.page.getByTestId('sync-ask').getByRole('checkbox').first().click();
+      await three.tap('Keep the ticked ones, remove the rest');
+      await three.says('On. Synced with your other devices.');
+    });
+    await step('forgotten elsewhere: turning it on deletes', async () => {
+      await three.tap('Turn off sync');
+      await three.tap('On all my devices');
+      await three.says('We’ve asked relays to delete your synced copy.');
+      await three.ctx.close();
+      await one.open();
+      await one.tap('Forget everything', one.memory);
+      await one.tap('On all my devices', one.memory);
+      await one.says('We’ve asked relays to delete the old copy.', one.memory);
+      page = two.page;
+      // Its page has been open since sync was turned off, so it hasn't looked by itself.
+      await two.tap('Set up sync');
+      await two.says('Turning sync on clears this device first');
+      await shot(two.sync, 'forgotten-elsewhere');
+      await two.tap('Cancel');
+    });
+    await step('the switch off', async () => {
+      const off = await device('off', { servings: 4, keepers: [SOUP] });
+      page = off.page;
+      await off.ctx.route(PAGE, async (route) => {
+        const answer = await route.fetch();
+        const body = await answer.text();
+        const without = body.replace(/cookingSyncEnabled:"true"/, 'cookingSyncEnabled:"false"');
+        if (without === body) throw new Error('the switch is not in the page');
+        await route.fulfill({ response: answer, body: without });
+      });
+      await off.page.goto(PAGE, { waitUntil: 'domcontentloaded' });
+      await off.says('Forget everything', off.memory, 45000);
+      await off.tap('Forget everything', off.memory);
+      await off.says('including your 1', off.memory);
+      if (await off.sync.count()) throw new Error('sync is shown');
+      await shot(off.page, 'switch-off-page');
+      await shot(off.memory, 'switch-off-forget');
+      await off.ctx.close();
     });
   } catch {
     // Logged. The later steps need this one.
