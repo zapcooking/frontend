@@ -404,6 +404,134 @@ describe('a reply made a quote, and back', () => {
   });
 });
 
+describe('what else is going on with the draft', () => {
+  const quoting = async (target: Post) => {
+    openMonoWithQuote(eventRef(ndkEvent(target)), ndkEvent(target));
+    await shows('Reply instead');
+  };
+  const quoteOf = (target: Post) => ({ quote: `nostr:${eventRef(ndkEvent(target))}` });
+  const attachVideo = async () => {
+    const input = $<HTMLInputElement>('input[type=file]')!;
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['x'], 'c.mp4', { type: 'video/mp4' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => expect(h.uploads).toHaveLength(1));
+  };
+
+  it('leaves words a stopped reply gave back since', async () => {
+    const target = post();
+    openMonoReply({ parentEvent: ndkEvent(target) });
+    await shows('Quote instead');
+    saveReplyDraft(target.id, h.pubkey, { text: 'Given back', media: [], poll: null });
+    await press('Reply instead');
+    expect(replies().map((r) => r.text)).toEqual(['Given back']);
+    await press('Quote instead');
+    expect(editor().textContent).toBe('Given back');
+  });
+
+  it('shows what another tab changed before it moves anything', async () => {
+    const target = post();
+    h.relays.set(target.id, target);
+    store(saved('n1', 'Old words', { media: [quoteOf(target)] }));
+    openMonoNoteDraft('n1');
+    await shows('Reply instead');
+    store(saved('n1', 'Newer words', { media: [quoteOf(target)], updatedAt: 2000 }));
+    link()!.click();
+    await vi.waitFor(() => expect(editor().textContent).toBe('Newer words'));
+    expect(h.toasts[0][1]).toContain('changed on another device or tab');
+    expect([drafts().length, replies().length]).toEqual([1, 0]);
+    await shows('Reply instead');
+    await press('Quote instead');
+    expect(replies().map((r) => r.text)).toEqual(['Newer words']);
+  });
+
+  it('stays a note when another tab made it Pantry only', async () => {
+    const target = post();
+    h.relays.set(target.id, target);
+    store(saved('n1', 'Same words', { media: [quoteOf(target)] }));
+    openMonoNoteDraft('n1');
+    await shows('Reply instead');
+    store(saved('n1', 'Same words', { media: [quoteOf(target)], send: { pantryOnly: true, audienceAt: 9 } }));
+    link()!.click();
+    await vi.waitFor(() => expect(link()).toBeNull());
+    expect(replies()).toEqual([]);
+    expect(drafts()[0].send).toMatchObject({ pantryOnly: true });
+  });
+
+  it('waits for an upload started before the composer was closed', async () => {
+    const target = post();
+    openMonoReply({ parentEvent: ndkEvent(target) });
+    await shows('Quote instead');
+    type('With a video');
+    await attachVideo();
+    closeMonoComposer();
+    await settle();
+    openMonoReply({ parentEvent: ndkEvent(target) });
+    await vi.waitFor(() => expect(editor()?.textContent).toBe('With a video'));
+    await settle();
+    expect(link()).toBeNull();
+    h.uploads[0]('https://cdn.example/c.mp4');
+    await vi.waitFor(() => expect(link()).not.toBeNull(), 9000);
+    await press('Reply instead');
+    expect(drafts()[0].media[0].url).toBe('https://cdn.example/c.mp4');
+  }, 15000);
+
+  it('does not set aside a saved reply whose upload is on its way', async () => {
+    const target = post();
+    openMonoReply({ parentEvent: ndkEvent(target) });
+    await shows('Quote instead');
+    type('With a video');
+    await attachVideo();
+    closeMonoComposer();
+    await settle();
+    h.toasts.length = 0;
+    await quoting(target);
+    type('A quote');
+    link()!.click();
+    await vi.waitFor(() => expect(h.toasts[0]?.[1]).toContain('still uploading'));
+    expect(replies().map((r) => r.text)).toEqual(['With a video']);
+    h.uploads[0]('https://cdn.example/c.mp4');
+    await vi.waitFor(() => expect(replies()[0].media[0]?.url).toBe('https://cdn.example/c.mp4'), 9000);
+  }, 15000);
+
+  it('loses its link at once when a relay is taken out, and has it again', async () => {
+    await quoting(post());
+    type('Hi');
+    $('[title="Where this posts"]')!.click();
+    const last = () => $('.mono-relay-item:last-child input')!;
+    last().click();
+    expect(link()).toBeNull();
+    last().click();
+    expect(link()).not.toBeNull();
+  });
+
+  it("puts another account's saved reply to the post in that account's Saved drafts", async () => {
+    const target = post();
+    const them = hex('7');
+    saveReplyDraft(target.id, them, { text: 'Theirs', media: [], poll: null });
+    await quoting(target);
+    type('Mine');
+    await press('Quote instead');
+    expect(replies().map((r) => [r.pubkey, r.text])).toEqual([[h.pubkey, 'Mine']]);
+    expect(Object.values(loadDrafts(them)).map((d) => d.text)).toEqual(['Theirs']);
+    expect([drafts().length, h.toasts.length]).toEqual([0, 0]);
+  });
+
+  it('keeps the proof of work chosen for this post', async () => {
+    openMonoReply({ parentEvent: ndkEvent(post()) });
+    await shows('Quote instead');
+    type('Hi');
+    const chip = () => $('.mono-opt-chips')!.textContent;
+    expect(chip()).not.toContain('PoW');
+    $('.mono-more-btn')!.click();
+    $('[data-mono="more-pow"]')!.click();
+    expect(chip()).toContain('PoW 16b');
+    await press('Reply instead');
+    expect(chip()).toContain('PoW 16b');
+    await press('Quote instead');
+    expect(chip()).toContain('PoW 16b');
+  });
+});
+
 describe('what goes out', () => {
   const e = (tags: string[][]) => tags.filter((t) => t[0] === 'e').map((t) => [t[1], t[3]]);
 

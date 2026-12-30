@@ -75,15 +75,17 @@ export const monoRelayMode = writable<ScheduleRelayMode | null>(null);
 export const monoReplyContext = writable<MonoReplyContext | null>(null);
 
 /** Where the composer goes when a reply is made a quote, or a quote a reply. The draft has
- *  already moved; `send` is what was chosen when there was nothing to move. */
+ *  already moved; `send` is what was chosen when there was nothing to move, and `pow` the
+ *  proof of work chosen for this post alone. */
 export type MonoSwitch =
-  | { reply: MonoReplyContext; send?: SendChoices }
+  | { reply: MonoReplyContext; send?: SendChoices; pow?: number | null }
   | {
       quote: { nevent: string; event: NDKEvent };
       draftId: string | null;
       /** The reply it was, to go back to. */
       from: MonoReplyContext;
       send?: SendChoices;
+      pow?: number | null;
     };
 
 /** The switch that opened what is on screen, until the composer closes. */

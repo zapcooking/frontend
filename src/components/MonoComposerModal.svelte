@@ -180,6 +180,7 @@
         initialRecipeDraftId: initialRecipeDraftReq,
         initialComposerDraftId: initialComposerDraftReq,
         initialSend: switched?.send,
+        initialPow: switched?.pow,
         quoteWasReply: switched && 'from' in switched ? switched.from : null,
         onSwitch: switchMonoReplyQuote,
         expanded: get(composerExpanded),

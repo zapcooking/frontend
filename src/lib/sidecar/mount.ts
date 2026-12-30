@@ -206,6 +206,7 @@ import {
   endReplyPublish,
   getReplyDraft,
   replyDraftResumeTarget,
+  replyDraftRevision,
   replyDraftsStore,
   replyPublishingStore,
   saveReplyDraft,
@@ -239,6 +240,7 @@ import {
   type SendChoices,
   type UploadedMediaPatch,
   unopenedText,
+  hasUnopenedRemote,
   loadSeen,
   restoredSince,
   stillWithoutMedia,
@@ -323,8 +325,12 @@ interface OpenEditor {
   owner: string;
   holds(from: object, key: string | null): boolean;
   change(edit: (draft: EditableDraft) => void): void;
+  /** An upload into this draft started or ended, here or in another composer. */
+  uploadsChanged(): void;
 }
 const openEditors = new Set<OpenEditor>();
+/** Uploads on their way, and the draft each is for. They outlive their composer. */
+const draftUploadsNow = new Set<{ owner: string; key(): string | null }>();
 
 interface EditorApi {
   wrap: HTMLElement;
@@ -427,6 +433,8 @@ export interface MountOptions {
   replyContext?: MonoReplyContext | null;
   /** How the post was to be sent, when a switch had no draft to keep that with. */
   initialSend?: SendChoices;
+  /** Proof of work chosen for the post alone, before a switch. */
+  initialPow?: number | null;
   /** The reply that was made the quote handed in: "Reply instead" goes back to it. */
   quoteWasReply?: MonoReplyContext | null;
   /** Mount again on what a reply or a quote became. Left out, neither can be switched. */
@@ -2683,7 +2691,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // rewritten in place (replaceMedia).
   const media: DraftMedia[] = [];
   let uploadsInFlight = 0; // files on their way up; Post waits for them
-  let picturesGoingUp = 0; // and pictures sent up ahead of Post, from their own button
   let recipeForm: RecipeEditorState = createEmptyRecipeState();
   let recipeDuplicateHref: string | null = null;
   let recipePublished: { naddr: string; title: string } | null = null;
@@ -2920,6 +2927,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return session;
   }
   const replyIsSaved = () => !!getReplyDraft(replyDraftKey, mountOwner);
+  /** The saved reply on screen, as it was loaded or last saved here. Another one there now
+   *  isn't this one: a mined reply that was stopped puts its words back. */
+  let replyRevision: number | null = null;
   const sessionKey = (of: EditorSession) =>
     isReplyMode ? `reply:${replyDraftKey}` : of.id && `draft:${of.id}`;
   const openEditor: OpenEditor = {
@@ -2933,9 +2943,26 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       else saveEditor();
       paintCount();
       refreshPostState();
-    }
+    },
+    uploadsChanged: () => paintSwitch()
   };
   openEditors.add(openEditor);
+
+  /** An upload for this draft is on its way, until the returned function is called. */
+  function uploadStarted(from: EditorSession): () => void {
+    const upload = { owner: mountOwner, key: () => sessionKey(from) || null };
+    const tell = () => {
+      for (const editor of openEditors) editor.uploadsChanged();
+    };
+    draftUploadsNow.add(upload);
+    tell();
+    return () => {
+      draftUploadsNow.delete(upload);
+      tell();
+    };
+  }
+  const uploadsGoingTo = (key: string | null | undefined) =>
+    !!key && [...draftUploadsNow].some((u) => u.owner === mountOwner && u.key() === key);
 
   /** Change the draft an upload was started in, wherever it is now. False if it is gone. */
   function patchEditorDraft(from: EditorSession, edit: (draft: EditableDraft) => void): boolean {
@@ -3116,6 +3143,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     shown = { audience, sensitive: isSensitive };
     session.send = sendChoices();
     if (currentTab === editorTab && draftHasContent(noteFields())) draftSaveSoon();
+    paintSwitch();
   }
 
   const recipeHasContent = () => recipeStateHasContent(recipeForm);
@@ -3342,6 +3370,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         send: sendChoices()
       });
       session.savedReply = replyIsSaved();
+      replyRevision = replyDraftRevision(replyDraftKey);
       return true;
     }
     const storedAll = loadDrafts(mountOwner);
@@ -4453,6 +4482,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         const rec = getReplyDraft(replyDraftKey, me());
         if (rec) {
           applySend(rec.send);
+          replyRevision = rec.savedAt;
           const content = replyDraftContent(rec);
           editorApi.setText(content.text);
           media.push(...content.media);
@@ -4634,8 +4664,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const from = startUploadHere();
     const stagedLocalId = m.localId || '';
     errEl.textContent = '';
-    picturesGoingUp++;
-    paintSwitch();
+    const uploadEnded = uploadStarted(from);
     try {
       await composer.uploadStagedNow(m, mountOwner || me());
       if (m.url) delete m.sourceUrl;
@@ -4644,14 +4673,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       showToast('error', (e as Error)?.message || 'Could not upload the picture.');
       throw e;
     } finally {
-      picturesGoingUp--;
-      if (!destroyed) paintSwitch();
       if (stagedLocalId && m.url) {
         landUploaded(from, [{ localId: stagedLocalId, media: m }]);
         // At once: the picture itself is no longer kept in this browser.
         const here = session === from && currentTab === editorTab;
         if (here && !destroyed && !closedByPost && (!mountOwner || me() === mountOwner)) saveNow();
       }
+      uploadEnded();
     }
     if (destroyed) return;
     paintCount();
@@ -5283,6 +5311,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
     };
     uploadsInFlight++;
+    const uploadEnded = uploadStarted(from);
     refreshPostState();
     try {
       for (const rawFile of files) {
@@ -5324,6 +5353,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       showToast('error', (e as Error)?.message || 'Could not attach that file.');
     } finally {
       uploadsInFlight--;
+      uploadEnded();
       if (!destroyed) {
         renderThumbs();
         refreshPostState();
@@ -5597,7 +5627,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** Whether the post on screen can be switched as it is now. */
   function canSwitch(): boolean {
     if (!opts.onSwitch || !mountOwner || me() !== mountOwner || currentTab !== 'notes') return false;
-    if (isSending() || uploadsInFlight > 0 || picturesGoingUp > 0 || rescheduling || replacesUnsent) return false;
+    if (isSending() || rescheduling || replacesUnsent) return false;
+    if (uploadsInFlight > 0 || uploadsGoingTo(sessionKey(session))) return false;
     // A note has one quote block: the post answered would take the pasted one's place.
     if (isReplyMode) return replyCanBeQuote && !media.some((m) => m?.quote);
     // A reply goes to every relay, now. A note meant for fewer, or for later, stays a note.
@@ -5619,20 +5650,20 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   /** A new draft of a note. Its id, or null when it could not be saved. */
-  function addNoteDraft(text: string, items: DraftMedia[], send: SendChoices | undefined): string | null {
+  function addNoteDraft(text: string, items: DraftMedia[], send: SendChoices | undefined, owner = mountOwner): string | null {
     const r = writeDraft(
-      loadDrafts(mountOwner),
-      loadBlanks(mountOwner),
+      loadDrafts(owner),
+      loadBlanks(owner),
       null,
       { kind: 'note', text, media: items, poll: null, send },
       Date.now()
     );
-    return storeDrafts(r.all, r.blanks, mountOwner) ? r.id : null;
+    return storeDrafts(r.all, r.blanks, owner) ? r.id : null;
   }
 
-  function dropNoteDraft(id: string): void {
-    const r = removeDraft(loadDrafts(mountOwner), loadBlanks(mountOwner), id);
-    storeDrafts(r.all, r.blanks, mountOwner);
+  function dropNoteDraft(id: string, owner = mountOwner): void {
+    const r = removeDraft(loadDrafts(owner), loadBlanks(owner), id);
+    storeDrafts(r.all, r.blanks, owner);
   }
 
   function leaveFor(to: MonoSwitch) {
@@ -5642,6 +5673,26 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     switchedAway = true;
     opts.onSwitch?.(to);
+  }
+
+  /** Proof of work chosen for this post alone, not the setting. */
+  const ownPow = () => (powBits !== powSettingSeen ? powBits : undefined);
+
+  /** The stored note isn't what is on screen: another tab or device changed it, or part of
+   *  it couldn't be read yet. Moving what is on screen would lose that. */
+  function noteChangedElsewhere(): boolean {
+    const stored = activeId ? loadDrafts(mountOwner)[activeId] : undefined;
+    if (!stored) return false;
+    const seen = loadSeen(mountOwner);
+    if (hasUnopenedRemote(stored, seen) || stillWithoutMedia(stored, seen)) {
+      showToast('info', 'A newer copy of this draft has not been read yet. Sync your drafts, then try again.');
+      return true;
+    }
+    if (tabDirty || draftTimer) return false; // saving brings the two together
+    if (wordsSum(stored) === activeLoadedSum && sendKey(stored.send) === sendKey(sendChoices())) return false;
+    loadEditor(stored);
+    showToast('info', 'This draft was changed on another device or tab. Check it, then try again.');
+    return true;
   }
 
   const switchNotSaved = () => showToast('error', 'Could not save the draft, so nothing was changed.');
@@ -5658,8 +5709,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       draftId = addNoteDraft(text, [...kept, { quote: `nostr:${nevent}` }], send);
       if (!draftId) return switchNotSaved();
     }
-    if (replyIsSaved()) deleteReplyDraft(replyDraftKey);
-    leaveFor({ quote: { nevent, event: replyTargetEvent }, draftId, from: replyContext, send });
+    if (replyRevision !== null && replyDraftRevision(replyDraftKey) === replyRevision) deleteReplyDraft(replyDraftKey);
+    leaveFor({ quote: { nevent, event: replyTargetEvent }, draftId, from: replyContext, send, pow: ownPow() });
   }
 
   /** What a reply to this post needs: the post, and the start of its thread where the post
@@ -5691,7 +5742,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return;
     }
     if (replyStillSending(post.id)) return;
+    if (uploadsGoingTo(`reply:${post.id}`)) {
+      showToast('info', 'A file in your saved reply to this post is still uploading. Try again in a moment.');
+      return;
+    }
     closeAltEditor();
+    if (noteChangedElsewhere()) return;
     // Saved first: what another device chose or added comes along.
     if ((tabDirty || draftTimer) && !saveNow()) return switchNotSaved();
     if (!stillHere()) return;
@@ -5700,23 +5756,24 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const kept = media.filter((m) => m && !m.quote);
     const send = sendChoices();
     let shelved: string | null = null;
+    // One saved reply to a post is kept, whichever account wrote it.
+    const old = get(replyDraftsStore).find((d) => d.targetId === post.id);
     if (draftHasContent({ text, media: kept, poll: null })) {
-      const old = getReplyDraft(post.id, mountOwner);
       if (old) {
         const was = replyDraftContent(old);
-        shelved = addNoteDraft(was.text, [...was.media, { quote: ref }], old.send);
+        shelved = addNoteDraft(was.text, [...was.media, { quote: ref }], old.send, old.pubkey);
         if (!shelved) return switchNotSaved();
       }
       if (!saveReplyDraft(post.id, mountOwner, { text, media: toReplyMediaAttachments(kept), poll: null, send })) {
-        if (old) saveReplyDraft(post.id, mountOwner, old);
+        if (old) saveReplyDraft(post.id, old.pubkey, old);
         else deleteReplyDraft(post.id);
-        if (shelved) dropNoteDraft(shelved);
+        if (shelved) dropNoteDraft(shelved, old?.pubkey);
         return switchNotSaved();
       }
     }
     if (activeId) dropNoteDraft(activeId);
-    if (shelved) showToast('info', 'Your draft is in Saved drafts.');
-    leaveFor({ reply, send });
+    if (shelved && old?.pubkey === mountOwner) showToast('info', 'Your draft is in Saved drafts.');
+    leaveFor({ reply, send, pow: ownPow() });
   }
 
   function paintReplySlot() {
@@ -6112,6 +6169,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     refreshPostState();
     errEl.textContent = '';
     let ok = true;
+    const uploadEnded = uploadStarted(from);
     try {
       await composer.finalizeMedia(media, mountOwner || me());
       for (const m of media) if (m && m.url) delete m.sourceUrl;
@@ -6137,6 +6195,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       } else {
         landUploaded(from, tracked.filter((t) => Boolean(t.media.url)));
       }
+      uploadEnded();
       setPosting(false);
       if (!destroyed) {
         renderThumbs();
@@ -8139,7 +8198,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const fromSettings = isPowBits(t.powBits) ? t.powBits : null;
     if (fromSettings !== powSettingSeen) {
       powSettingSeen = fromSettings;
-      powBits = fromSettings;
+      powBits = opts.initialPow !== undefined ? opts.initialPow : fromSettings;
     }
     paintOptionChips();
     if (!moreLayer.hidden && moreView !== 'schedule') renderMoreOptions();
