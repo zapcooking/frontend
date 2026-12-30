@@ -387,6 +387,7 @@ async function walk(browser, name, options, theme) {
       await two.tap('Forget everything', two.memory);
       await two.tap('Yes, forget everything', two.memory);
       await two.says('We’ve asked relays to delete the old copy.', two.memory);
+      await two.page.locator('#wcr-title:focus').waitFor();
       await shot(two.memory, 'forgotten');
     });
     await step('turned off everywhere', async () => {
@@ -453,6 +454,10 @@ async function walk(browser, name, options, theme) {
       if (await off.sync.count()) throw new Error('sync is shown');
       await shot(off.page, 'switch-off-page');
       await shot(off.memory, 'switch-off-forget');
+      await off.tap('Yes, forget everything', off.memory);
+      await off.says('including your Keepers', off.memory);
+      await off.page.locator('#wcr-title:focus').waitFor();
+      await shot(off.memory, 'switch-off-forgotten');
       await off.ctx.close();
     });
   } catch {

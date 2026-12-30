@@ -8,6 +8,8 @@
    * place to change values.
    */
   import { createEventDispatcher, tick } from 'svelte';
+  import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
+  import WarningIcon from 'phosphor-svelte/lib/Warning';
   import { userPublickey } from '$lib/nostr';
   import {
     autoMemorySetting,
@@ -38,9 +40,11 @@
 
   const dispatch = createEventDispatcher<{ editswap: UsualSwap }>();
 
+  const FAILED = "Couldn't update this device.";
   let status: string | null = null;
   let confirming = false;
   let forgotEverywhere = false;
+  let heading: HTMLElement;
   let forgetButton: HTMLButtonElement;
   let cancelButton: HTMLButtonElement;
 
@@ -60,13 +64,11 @@
   function forget(field: KitchenProfileField) {
     status = clearKitchenProfileFieldValue(field)
       ? `Cheffy forgot ${KITCHEN_PROFILE_LABELS[field]}.`
-      : "Couldn't update this device.";
+      : FAILED;
   }
 
   function forgetSwap(swap: UsualSwap) {
-    status = forgetUsualSwap(swap)
-      ? `Cheffy forgot ${formatSwap(swap)}.`
-      : "Couldn't update this device.";
+    status = forgetUsualSwap(swap) ? `Cheffy forgot ${formatSwap(swap)}.` : FAILED;
   }
 
   // The question is about the Keepers of the account that asked it.
@@ -93,11 +95,18 @@
     forgetButton?.focus();
   }
 
+  /** The pressed button is gone, so the heading gets the focus. */
+  async function focusHeading() {
+    await tick();
+    // The list is still there after a failure, and the message is below it.
+    heading?.focus({ preventScroll: status === FAILED });
+  }
+
   /** On a device that has ever synced. */
   function forgetOn(where: 'device' | 'all') {
     confirming = false;
     forgotEverywhere = false;
-    if (!forgetEverywhere(where)) status = "Couldn't update this device.";
+    if (!forgetEverywhere(where)) status = FAILED;
     else if (where === 'device') {
       status = 'Cheffy forgot everything on this device. Your synced copy stays.';
     } else {
@@ -105,6 +114,7 @@
       status =
         'Cheffy forgot everything on this device. Every other device that has synced will clear when it next opens, unless you turned sync off there with “On this device”.';
     }
+    void focusHeading();
   }
 
   function forgetAll() {
@@ -115,7 +125,8 @@
     status =
       forgetKitchenMemory() && keepersGone
         ? `Cheffy forgot everything it remembered on this device${withKeepers ? ', including your Keepers' : ''}.`
-        : "Couldn't update this device.";
+        : FAILED;
+    void focusHeading();
   }
 </script>
 
@@ -125,7 +136,13 @@
   aria-labelledby="wcr-title"
 >
   <div>
-    <h2 id="wcr-title" class="text-base font-semibold" style="color: var(--color-text-primary);">
+    <h2
+      id="wcr-title"
+      class="text-base font-semibold scroll-mt-24"
+      style="color: var(--color-text-primary);"
+      tabindex="-1"
+      bind:this={heading}
+    >
       What Cheffy remembers
     </h2>
     {#if $cookingSyncProblem}
@@ -254,6 +271,26 @@
     </p>
   {/if}
 
+  {#if status}
+    <div
+      class="pref-note"
+      class:done={status !== FAILED}
+      class:warns={status === FAILED}
+      data-testid="forget-result"
+    >
+      <svelte:component
+        this={status === FAILED ? WarningIcon : CheckCircleIcon}
+        size="1.25rem"
+        aria-hidden="true"
+      />
+      <p role="status">
+        {status}
+        {#if forgotEverywhere && synced && !$cookingSync.busy && !$cookingSync.idsWaiting}
+          We’ve asked relays to delete the old copy. Some may keep an encrypted copy.
+        {/if}
+      </p>
+    </div>
+  {/if}
   {#if hasAnything || synced}
     <div>
       {#if confirming && synced}
@@ -342,12 +379,11 @@
       {/if}
     </div>
   {/if}
-  {#if status}
-    <p class="text-sm text-caption" role="status">
-      {status}
-      {#if forgotEverywhere && synced && !$cookingSync.busy && !$cookingSync.idsWaiting}
-        We’ve asked relays to delete the old copy. Some may keep an encrypted copy.
-      {/if}
-    </p>
-  {/if}
 </section>
+
+<style>
+  /* Focused by the page, not by the keyboard. */
+  h2:focus {
+    outline: none;
+  }
+</style>

@@ -538,6 +538,85 @@ describe('Forget everything', () => {
     expect(text()).not.toContain('Cheffy forgot everything on this device');
   });
 
+  describe('afterwards, the result is where the question was and the heading has the focus', () => {
+    const settled = () => new Promise((r) => setTimeout(r, 0));
+    const expectResult = (look: 'done' | 'warns', says: string) => {
+      const result = part('forget-result')!;
+      expect(result.textContent).toContain(says);
+      expect(['done', 'warns'].filter((c) => result.classList.contains(c))).toEqual([look]);
+      expect(result.querySelector('svg')).not.toBeNull();
+      expect(result.querySelector('[role="status"]')).not.toBeNull();
+      expect(document.activeElement?.id).toBe('wcr-title');
+      const forget = button('Forget everything');
+      if (forget) {
+        const order = result.compareDocumentPosition(forget);
+        expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      }
+    };
+    const press = async (name: string) => {
+      button(name)!.focus();
+      await tap(name);
+    };
+    const neverSynced = async () => {
+      cookingSyncFlag.set(false);
+      await openOn('three');
+      saveKitchenProfileField('householdServings', 4);
+      await settled();
+    };
+
+    it('sync on', async () => {
+      await press('Forget everything');
+      await press('Yes, forget everything');
+      expectResult('done', 'Every other device that has synced will clear');
+    });
+
+    for (const [where, says] of [
+      ['On this device', 'Your synced copy stays.'],
+      ['On all my devices', 'Every other device that has synced will clear']
+    ] as const) {
+      it(`sync off: ${where}`, async () => {
+        await tap('Turn off sync');
+        await tap('On this device');
+        await press('Forget everything');
+        await press(where);
+        expectResult('done', says);
+      });
+    }
+
+    it('only Keepers are mentioned', async () => {
+      await neverSynced();
+      save(SOUP);
+      await settled();
+      await press('Forget everything');
+      expect(part('forget-confirm')).not.toBeNull();
+      await press('Yes, forget everything');
+      expectResult('done', 'including your Keepers.');
+    });
+
+    it('nothing is asked', async () => {
+      await neverSynced();
+      await press('Forget everything');
+      expectResult('done', 'Cheffy forgot everything it remembered on this device.');
+    });
+
+    it('it failed', async () => {
+      await neverSynced();
+      const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('full');
+      });
+      const gone = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+        throw new Error('blocked');
+      });
+      try {
+        await press('Forget everything');
+        expectResult('warns', "Couldn't update this device.");
+      } finally {
+        full.mockRestore();
+        gone.mockRestore();
+      }
+    });
+  });
+
   it('with the switch off, it works as it did before sync', async () => {
     cookingSyncFlag.set(false);
     await new Promise((r) => setTimeout(r, 0));
