@@ -401,6 +401,13 @@ a.nostr-mention:hover {
     margin: 0;
   }
 
+  #print-recipe .print-logo {
+    display: block;
+    height: 12pt;
+    width: auto;
+    margin-bottom: 14pt;
+  }
+
   #print-recipe .print-title {
     font-size: 24pt;
     font-weight: 700;

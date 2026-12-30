@@ -179,6 +179,7 @@ import {
 } from '$lib/draftStore';
 import { convertedNotes, deleteConvertedNotes, turnIntoNotes } from '$lib/convertedNotes';
 import { getMissingFields } from '$lib/recipeValidation';
+import { draftPreviewPath } from '$lib/recipeDraftPreview';
 import { validateMarkdownTemplate } from '$lib/recipeValidator';
 import { recipeAddress } from '$lib/recipeAddress';
 import { formatCoordinate } from '$lib/coordinate';
@@ -1911,6 +1912,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       max-height: 300px;
       object-fit: cover;
       border-radius: 12px;
+    }
+    .mono-rcp-full-preview {
+      align-self: flex-start;
     }
     .mono-read-preview-title {
       font-family: var(--font-display, Georgia, serif);
@@ -9558,10 +9562,34 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return pane;
   }
 
+  /** The draft on the real recipe page. Changes to a published recipe aren't a draft, so have none. */
+  function openFullRecipePreview() {
+    if (stillPosting() || recipeForm.isFork) return;
+    if (uploadsInFlight > 0) {
+      errEl.textContent = 'Wait for your upload to finish first.';
+      return;
+    }
+    if (!saveRecipeNow(false) || !recipeForm.draftId) {
+      errEl.textContent = 'Could not save this draft to preview it.';
+      return;
+    }
+    const path = draftPreviewPath(recipeForm.draftId);
+    opts.onClose?.();
+    void goto(path);
+  }
+
   function renderRecipePreview(preview: HTMLElement) {
     preview.replaceChildren();
     const wrap = document.createElement('article');
     wrap.className = 'mono-read-preview';
+    if (!recipeForm.isFork && mountOwner && recipeHasContent()) {
+      const full = document.createElement('button');
+      full.type = 'button';
+      full.className = 'mono-rcp-published-secondary mono-rcp-full-preview';
+      full.textContent = 'View as finished recipe';
+      full.addEventListener('click', openFullRecipePreview);
+      wrap.appendChild(full);
+    }
     const coverUrl = recipeForm.images[0]?.trim() || '';
     if (coverUrl) {
       const cover = recipeMediaEl(coverUrl, recipeForm.imageAlts[coverUrl] || recipeForm.title || 'Recipe cover');
