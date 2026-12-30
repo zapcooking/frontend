@@ -11,6 +11,7 @@
  * Crypto runs for real (rows are encrypted with the shared helper);
  * relays never do — the publisher is injected and keeps a call log.
  */
+import { openList, saveList } from '../../src/lib/blogImport/list.server';
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import {
   sweepDueEvents,
@@ -25,6 +26,7 @@ import {
   SWEEP_PUBLISH_OPTIONS
 } from './sweep';
 import {
+  cleanBlogLists,
   cleanRateCounts,
   dispatchScheduled,
   runSweepTick,
@@ -635,6 +637,9 @@ describe('cron trigger routing', () => {
         rateCounts: async () => {
           calls.push('rateCounts');
         },
+        blogLists: async () => {
+          calls.push('blogLists');
+        },
         membership: async () => {
           calls.push('membership');
         },
@@ -648,10 +653,10 @@ describe('cron trigger routing', () => {
     };
   }
 
-  it('the minutely trigger runs both sweeps and the count cleanup, never the daily jobs', async () => {
+  it('the minutely trigger runs both sweeps and the cleanups, never the daily jobs', async () => {
     const { calls, impl } = spies();
     await dispatchScheduled({ cron: MINUTELY_CRON }, {}, impl);
-    expect(calls).toEqual(['sweep', 'liveSweep', 'rateCounts']);
+    expect(calls).toEqual(['sweep', 'liveSweep', 'rateCounts', 'blogLists']);
   });
 
   it('a failing scheduled-posts sweep does not stop the live sweep, and the reverse', async () => {
@@ -661,14 +666,14 @@ describe('cron trigger routing', () => {
       throw new Error('boom');
     };
     await expect(dispatchScheduled({ cron: MINUTELY_CRON }, {}, a.impl)).resolves.toBeUndefined();
-    expect(a.calls).toEqual(['liveSweep', 'rateCounts']);
+    expect(a.calls).toEqual(['liveSweep', 'rateCounts', 'blogLists']);
 
     const b = spies();
     b.impl.liveSweep = async () => {
       throw new Error('boom');
     };
     await expect(dispatchScheduled({ cron: MINUTELY_CRON }, {}, b.impl)).resolves.toBeUndefined();
-    expect(b.calls).toEqual(['sweep', 'rateCounts']);
+    expect(b.calls).toEqual(['sweep', 'rateCounts', 'blogLists']);
     expect(quiet).toHaveBeenCalledTimes(2);
     quiet.mockRestore();
   });
@@ -684,8 +689,11 @@ describe('cron trigger routing', () => {
     impl.membership = async () => {
       throw new Error('boom');
     };
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
     await dispatchScheduled({ cron: DAILY_CRON }, {}, impl);
     expect(calls).toEqual(['deletionDigest', 'reportDigest']);
+    expect(quiet).toHaveBeenCalledWith('[Reminders] failed:', 'boom');
+    quiet.mockRestore();
   });
 
   it('a failing report digest is logged', async () => {
@@ -732,5 +740,65 @@ describe('old request counts', () => {
     const at = (time: string) => ({ cron: MINUTELY_CRON, scheduledTime: Date.parse(time) });
     await cleanRateCounts(at('2026-12-20T00:01:00Z'), {});
     await expect(cleanRateCounts(at('2026-12-20T01:00:00Z'), {})).rejects.toThrow('SCHEDULER_DB');
+  });
+});
+
+describe('blog recipe lists', () => {
+  const recipe = {
+    url: 'https://made-up.blog/soup/',
+    title: 'Soup',
+    image: '',
+    publishedAt: null,
+    reasons: []
+  };
+
+  it('go 30 days after they were last shown, with their recipes, and others stay', async () => {
+    const db = createRateDatabase();
+    const env = { SCHEDULER_DB: db };
+    const at = (time: string) => {
+      vi.setSystemTime(Date.parse(time));
+      return { cron: MINUTELY_CRON, scheduledTime: Date.now() };
+    };
+    const left = () =>
+      (['blog_lists', 'blog_list_recipes'] as const).map((t) =>
+        db
+          .rows(t)
+          .map((r) => r.pubkey)
+          .sort()
+      );
+    // The other jobs aren't what this is about.
+    const run = (event: ReturnType<typeof at>) =>
+      dispatchScheduled(event, env, {
+        sweep: async () => {},
+        liveSweep: async () => {},
+        rateCounts: async () => {},
+        blogLists: cleanBlogLists
+      });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      at('2027-01-01T10:00:00Z');
+      for (const cook of ['opened', 'unopened'])
+        await saveList(db, cook, 'made-up.blog', [recipe, recipe]);
+      at('2027-01-11T10:00:00Z');
+      await openList(db, 'opened', 'www.made-up.blog');
+      await run(at('2027-01-31T09:00:00Z'));
+      expect(left()).toEqual([
+        ['opened', 'unopened'],
+        ['opened', 'opened', 'unopened', 'unopened']
+      ]);
+      await run(at('2027-01-31T10:01:00Z'));
+      expect(left()[0]).toEqual(['opened', 'unopened']);
+      await run(at('2027-01-31T11:00:00Z'));
+      expect(left()).toEqual([['opened'], ['opened', 'opened']]);
+      await run(at('2027-02-10T10:00:00Z'));
+      expect(left()).toEqual([[], []]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails loudly without a database', async () => {
+    const event = { cron: MINUTELY_CRON, scheduledTime: Date.parse('2027-01-01T01:00:00Z') };
+    await expect(cleanBlogLists(event, {})).rejects.toThrow('SCHEDULER_DB');
   });
 });

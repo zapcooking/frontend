@@ -54,6 +54,12 @@
 
   function handleTouchStart(e: TouchEvent) {
     if (disabled || isRefreshing) return;
+    if (e.touches.length > 1) {
+      // A pinch, not a pull.
+      isPulling = false;
+      resetPull();
+      return;
+    }
     if (!isAtTop()) return;
 
     startY = e.touches[0].clientY;
@@ -253,8 +259,8 @@
   .pull-to-refresh-container {
     position: relative;
     min-height: 100%;
-    /* Allow vertical scrolling but prevent horizontal and zoom */
-    touch-action: pan-y;
+    /* No sideways scrolling. Zoom has to work: iOS can zoom in by itself, and this is most of the page. */
+    touch-action: pan-y pinch-zoom;
     /* Improve scrolling on iOS */
     -webkit-overflow-scrolling: touch;
     /* Prevent iOS bounce when at top */

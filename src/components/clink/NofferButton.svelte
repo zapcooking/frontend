@@ -20,7 +20,7 @@
       label) but uses the gradient to distinguish.
 -->
 <script lang="ts">
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../icons/ZapIcon.svelte';
   import NofferPayModal from './NofferPayModal.svelte';
 
   export let noffer: string;
@@ -46,7 +46,7 @@
   on:click|stopPropagation|preventDefault={() => (open = true)}
   title="Pay this CLINK offer"
 >
-  <LightningIcon weight="fill" size={iconSize} />
+  <ZapIcon weight="fill" size={iconSize} />
   <span>{resolvedLabel}</span>
 </button>
 

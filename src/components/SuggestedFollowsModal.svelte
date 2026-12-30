@@ -262,23 +262,8 @@
                 >
                   {user.displayName}
                 </span>
-                {#if user.nip05}
-                  <span class="nip05-badge">
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      viewBox="0 0 20 20"
-                      fill="currentColor"
-                      class="w-3.5 h-3.5"
-                    >
-                      <path
-                        fill-rule="evenodd"
-                        d="M16.403 12.652a3 3 0 000-5.304 3 3 0 00-3.75-3.751 3 3 0 00-5.305 0 3 3 0 00-3.751 3.75 3 3 0 000 5.305 3 3 0 003.75 3.751 3 3 0 005.305 0 3 3 0 003.751-3.75zm-2.546-4.46a.75.75 0 00-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 10-1.06 1.061l2.5 2.5a.75.75 0 001.137-.089l4-5.5z"
-                        clip-rule="evenodd"
-                      />
-                    </svg>
-                  </span>
-                {/if}
               </div>
+              <!-- No check mark: nothing here has confirmed the address is theirs. -->
               {#if user.nip05}
                 <p
                   class="text-xs truncate leading-snug mt-0.5"
@@ -383,12 +368,6 @@
   .check-off {
     border-color: var(--color-input-border, #d1d5db);
     background-color: transparent;
-  }
-
-  .nip05-badge {
-    color: var(--color-primary, #f97316);
-    display: inline-flex;
-    flex-shrink: 0;
   }
 
   .action-link {

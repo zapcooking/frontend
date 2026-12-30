@@ -12,7 +12,7 @@
   import { userPublickey } from '$lib/nostr';
   import { requireAuth, isSignedIn } from '$lib/auth/requireAuth';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
-  import BookmarkIcon from 'phosphor-svelte/lib/BookmarkSimple';
+  import BookmarkIcon from './icons/BookmarkIcon.svelte';
   import CheckIcon from 'phosphor-svelte/lib/Check';
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
@@ -230,7 +230,7 @@
       {:else if isSaved}
         <CheckIcon size={iconSize} weight="bold" />
       {:else}
-        <BookmarkIcon size={iconSize} weight="fill" />
+        <BookmarkIcon size={iconSize} />
       {/if}
       {#if showText}
         <span class="text-sm font-medium whitespace-nowrap">{isSaved ? savedText : text}</span>

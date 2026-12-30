@@ -18,11 +18,11 @@
   import LiveBadge from '../../../../components/streams/LiveBadge.svelte';
   import CustomName from '../../../../components/CustomName.svelte';
   import Button from '../../../../components/Button.svelte';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../../../../components/icons/ZapIcon.svelte';
   import CopyIcon from 'phosphor-svelte/lib/Copy';
   import CheckIcon from 'phosphor-svelte/lib/Check';
   import UserPlusIcon from 'phosphor-svelte/lib/UserPlus';
-  import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
+  import CommentIcon from '../../../../components/icons/CommentIcon.svelte';
   import SpeakerSlashIcon from 'phosphor-svelte/lib/SpeakerSlash';
   import SpeakerSimpleSlashIcon from 'phosphor-svelte/lib/SpeakerSimpleSlash';
   import UsersIcon from 'phosphor-svelte/lib/Users';
@@ -1701,7 +1701,7 @@
                 disabled={isZapping}
                 aria-label="Zap user"
               >
-                <LightningIcon size={20} weight="fill" class="text-white" />
+                <ZapIcon size={20} weight="fill" class="text-white" />
               </button>
             {/if}
 
@@ -1713,7 +1713,7 @@
                 style="color: var(--color-text-primary)"
                 aria-label="Send message"
               >
-                <ChatCircleIcon size={20} weight="bold" />
+                <CommentIcon size={20} weight="bold" />
               </a>
             {/if}
 

@@ -26,7 +26,7 @@
   import type { SimplePool } from 'nostr-tools/pool';
   import type { Filter } from 'nostr-tools/filter';
   import { verifyEvent } from 'nostr-tools/pure';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../icons/ZapIcon.svelte';
   import Avatar from '../Avatar.svelte';
   import PaperPlaneTiltIcon from 'phosphor-svelte/lib/PaperPlaneTilt';
   import { ndk } from '$lib/nostr';
@@ -891,7 +891,7 @@
         <!-- Inline zap receipt, the way Sidecar interleaves them. -->
         <article class="my-1 rounded-lg bg-amber-500/10 px-2 py-1.5">
           <p class="flex items-center gap-1 text-xs">
-            <LightningIcon class="shrink-0 text-amber-500" size={12} weight="fill" />
+            <ZapIcon class="shrink-0 text-amber-500" size={12} weight="fill" />
             <span class="font-semibold" title={row.sender ? displayName(row.sender) : undefined}>
               {row.sender ? displayName(row.sender) : 'Someone'}
             </span>

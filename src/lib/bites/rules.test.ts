@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getPublicKey } from 'nostr-tools';
+import { BLOCKED_PUBKEYS, isBlockedPubkey } from '$lib/blockedAccounts';
 import { HIDDEN_BITES } from './hidden';
 import { isDeletedBy, clipKey, fillsFrame, tooLong, whyNotABite, withoutRepeats } from './rules';
 import { NOW, ana, ben, clip, sign, type ClipOptions } from './testClip';
@@ -62,16 +63,23 @@ describe('which clips qualify', () => {
     expect(whyNotABite(e, NOW, { ...none, ids: [e.id] })).toBe('hidden');
     expect(whyNotABite(e, NOW, { ...none, addresses: [`34236:${e.pubkey}:bad`] })).toBe('hidden');
   });
-  it('hides clips by the three blocked spam accounts', () => {
+  it('hides clips by the three blocked accounts and the two hidden from Bites only', () => {
     const blocked = [
       '3c0102537468870c595b65aac0e15869d18e268c055ad044c0aa40db5222b903',
       '22cdf49c0c0b39ab4d7eafb500e1ca69efa7a0c91edf418d9a848b6f18997a67',
       'e859f7912433cf3d3551e07dc31f9c964d4b464e3ff1449ddf0c2fbf8abc8d7f'
     ];
-    for (const pubkey of blocked) {
+    const bitesOnly = [
+      'ddc82ccd725f6af3576f5e236c3ae9fc07519a9caee8c4369030d75a52b7e377',
+      '162cea5879eac84cd9054afb298a89503863ce7676e315ef328f9c58605d9499'
+    ];
+    for (const pubkey of [...blocked, ...bitesOnly]) {
       expect(whyNotABite({ ...clip({}), pubkey }, NOW)).toBe('hidden');
     }
-    expect([...HIDDEN_BITES.pubkeys].sort()).toEqual([...blocked].sort());
+    expect([...HIDDEN_BITES.pubkeys].sort()).toEqual([...blocked, ...bitesOnly].sort());
+    // The rest of the site still shows them.
+    expect([...BLOCKED_PUBKEYS].sort()).toEqual([...blocked].sort());
+    for (const pubkey of bitesOnly) expect(isBlockedPubkey(pubkey)).toBe(false);
   });
   it('a length found only on loading is held to the same limit', () => {
     expect(tooLong(90)).toBe(true);

@@ -9,7 +9,7 @@
   import { targetsEvent } from '$lib/engagementTarget';
   import EmojiReactionPicker from './EmojiReactionPicker.svelte';
   import FullEmojiPicker from './FullEmojiPicker.svelte';
-  import HeartIcon from 'phosphor-svelte/lib/Heart';
+  import HeartIcon from '../icons/HeartIcon.svelte';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
 
   export let event: NDKEvent;

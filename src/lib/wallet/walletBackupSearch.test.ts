@@ -10,8 +10,10 @@ import { askAgain } from '$lib/askAgain';
 // events, or how it fails.
 
 const h = vi.hoisted(() => ({
-  relays: {} as Record<string, unknown[] | 'silent' | 'refuses'>,
-  own: { status: 'known', write: [] } as { status: string; write?: string[] },
+  /** A list of events, given at once or after `ms`, or how it fails. `unopened` never connects. */
+  relays: {} as Record<string, unknown[] | { ms: number; has: unknown[] } | 'silent' | 'refuses' | 'unopened'>,
+  closed: [] as string[],
+  own: { status: 'known', write: [] } as { status: string; write?: string[]; withoutPurplepages?: true },
   asked: [] as string[],
   method: 'nip07',
   bunker: (): Promise<string> => Promise.reject(new Error('unused')),
@@ -33,13 +35,19 @@ vi.mock('$lib/nip46Rpc', () => ({
   nip44DecryptViaNip46: () => h.bunker()
 }));
 
-import { clearDecryptCache } from '$lib/encryptionService';
+import { clearDecryptCache, decrypt } from '$lib/encryptionService';
+import { forgetBackupSearch } from './walletBackupSearch';
+const publish = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('./walletBackupPublish', () => ({ saveBackup: publish }));
+
 import {
   hasNwcBackupInNostr,
   isNwcConnectionBackedUp,
   restoreNwcFromAnyApp,
-  restoreNwcFromNostr
+  restoreNwcFromNostr,
+  type RestoredNwc
 } from './nwcBackup';
+import { findSparkBackups, hasSparkBackupInNostr } from '$lib/spark';
 
 class Socket {
   static OPEN = 1;
@@ -51,22 +59,30 @@ class Socket {
   constructor(address: string) {
     this.name = address.replace(/\/$/, '');
     queueMicrotask(() => {
+      if (h.relays[this.name] === 'unopened') return;
       this.readyState = 1;
       this.onopen?.();
     });
   }
   send(text: string) {
-    const [type, id, filter] = JSON.parse(text);
+    const [type, id, ...filters] = JSON.parse(text);
     if (type !== 'REQ') return;
     h.asked.push(this.name);
     const say = (...m: unknown[]) => this.onmessage?.({ data: JSON.stringify(m) });
     const has = h.relays[this.name] ?? [];
     if (has === 'silent') return;
     if (has === 'refuses') return say('CLOSED', id, 'auth-required: sign in first');
-    for (const e of has as Ev[]) if (filter['#d'].includes(e.tags[0][1])) say('EVENT', id, e);
-    say('EOSE', id);
+    const answer = (events: unknown[]) => {
+      const wanted = (e: Ev) =>
+        filters.some((f: { '#d'?: string[] }) => !f['#d'] || f['#d'].includes(e.tags[0][1]));
+      for (const e of events as Ev[]) if (wanted(e)) say('EVENT', id, e);
+      say('EOSE', id);
+    };
+    if (Array.isArray(has)) answer(has);
+    else setTimeout(() => answer(has.has), has.ms);
   }
   close() {
+    h.closed.push(this.name);
     this.readyState = 3;
   }
 }
@@ -99,6 +115,8 @@ const restore = () => restoreNwcFromAnyApp(ME, askAgain());
 beforeEach(() => {
   vi.useRealTimers();
   clearDecryptCache();
+  forgetBackupSearch(ME);
+  h.closed.length = 0;
   extension.mockReset();
   extension.mockImplementation(async (_: string, ct: string) => nip44.v2.decrypt(ct, key));
   h.asked.length = 0;
@@ -198,10 +216,12 @@ describe('restoring a wallet backup', () => {
   });
 
   it('the restore at sign-in asks for our own backup only', async () => {
-    const fetchEvents = vi.fn(async (_: { '#d': string[] }) => new Set());
-    h.ndk.fetchEvents = fetchEvents;
+    h.relays['wss://app.example'] = [saved(SIDECAR, url('theirs'), 9)];
     expect(await restoreNwcFromNostr(ME)).toBeNull();
-    expect(fetchEvents.mock.calls[0][0]['#d']).toEqual([OURS]);
+    expect(extension).not.toHaveBeenCalled();
+    forgetBackupSearch(ME);
+    h.relays['wss://app.example'] = [saved(SIDECAR, url('theirs'), 9), saved(OURS, url('ours'), 1)];
+    expect(await restoreNwcFromNostr(ME)).toBe(url('ours'));
   });
 });
 
@@ -241,10 +261,14 @@ describe('when some relays do not answer', () => {
     await asked(1);
     await vi.advanceTimersByTimeAsync(1100);
     expect(await hint).toBe(true);
-    const restored = restore();
-    await asked(2);
+    // The search goes on, and Restore joins it: nobody is asked twice.
+    const joined = restore();
+    await vi.advanceTimersByTimeAsync(10);
+    const restored = await joined;
+    expect(restored).toMatchObject({ app: 'Sidecar', complete: false });
+    await asked(1);
     await vi.advanceTimersByTimeAsync(6100);
-    expect((await restored)?.app).toBe('Sidecar');
+    expect(await restored?.later).toBe('unsure');
   });
 
   it('a deleted backup can come back then, so it says that not every relay answered', async () => {
@@ -264,7 +288,7 @@ describe('when some relays do not answer', () => {
     const encrypt = async (_: string, text: string) => nip44.v2.encrypt(text, key);
     vi.stubGlobal('window', { nostr: { nip44: { encrypt, decrypt: extension } } });
     vi.spyOn(NDKEvent.prototype, 'sign').mockResolvedValue('signature');
-    const publish = vi.spyOn(NDKEvent.prototype, 'publish').mockResolvedValue(new Set());
+    publish.mockClear();
     const tags = [
       ['d', OURS],
       ['encryption', 'nip44']
@@ -280,10 +304,11 @@ describe('when some relays do not answer', () => {
     const restored = await restore();
     expect(restored).toMatchObject({ connection: url('gone'), complete: true });
     expect(publish).not.toHaveBeenCalled();
+    await restored?.saveAgain?.(() => false); // the wallet was removed again
+    expect(publish).not.toHaveBeenCalled();
     await restored?.saveAgain?.();
     expect(publish).toHaveBeenCalledTimes(1);
     // The restore at sign-in has nobody to ask, and saves it at once.
-    h.ndk.fetchEvents = async () => new Set(h.relays['wss://app.example']);
     expect(await restoreNwcFromNostr(ME)).toBe(url('gone'));
     expect(publish).toHaveBeenCalledTimes(2);
   });
@@ -291,9 +316,149 @@ describe('when some relays do not answer', () => {
   it("an unreadable relay list isn't proof either", async () => {
     h.own = { status: 'unknown' };
     expect(await hasNwcBackupInNostr(ME)).toBeNull();
+    // "None", but not from the relay that would know.
+    h.own = { status: 'known', write: [], withoutPurplepages: true };
+    expect(await hasNwcBackupInNostr(ME)).toBeNull();
     h.own = { status: 'known', write: [] };
     expect(await hasNwcBackupInNostr(ME)).toBe(false);
     expect(extension).not.toHaveBeenCalled();
+  });
+});
+
+describe('slow relays', () => {
+  const slow = (ms: number, ...has: Ev[]) => {
+    h.own = { status: 'known', write: ['wss://slow.example'] };
+    h.relays['wss://slow.example'] = { ms, has };
+  };
+  /** Lets `ms` pass, and says how a promise stands. */
+  const after = async <T>(ms: number, p: Promise<T>) => {
+    let value: T | 'waiting' = 'waiting';
+    void p.then((v) => (value = v));
+    await vi.advanceTimersByTimeAsync(ms);
+    return value as T | 'waiting';
+  };
+  beforeEach(() => void vi.useFakeTimers());
+
+  it('one that answers in time settles it without a question', async () => {
+    h.relays['wss://app.example'] = [saved(SIDECAR, url('w'))];
+    slow(500);
+    const restored = restore();
+    expect(await after(600, restored)).toMatchObject({ connection: url('w'), complete: true });
+  });
+
+  it('a backup is offered a second after it is found, and confirmed once they answer', async () => {
+    h.relays['wss://app.example'] = [saved(SIDECAR, url('w'))];
+    slow(3000);
+    const restored = (await after(1200, restore())) as RestoredNwc;
+    expect(restored).toMatchObject({ connection: url('w'), complete: false });
+    expect(await after(1000, restored.later!)).toBe('waiting');
+    expect(await after(1000, restored.later!)).toBe('there');
+  });
+
+  it('a deletion that comes later is told, and the backup is not saved again', async () => {
+    h.relays['wss://app.example'] = [saved(SIDECAR, url('gone'), 1)];
+    slow(3000, saved(SIDECAR, '', 2));
+    const restored = (await after(1200, restore())) as RestoredNwc;
+    expect(restored.complete).toBe(false);
+    expect(await after(2000, restored.later!)).toBe('deleted');
+  });
+
+  it('a newer copy that comes later is not called a deletion, and is the one restored', async () => {
+    h.relays['wss://app.example'] = [saved(SIDECAR, url('old'), 1)];
+    slow(3000, saved(SIDECAR, url('new'), 2));
+    const restored = (await after(1200, restore())) as RestoredNwc;
+    expect(restored).toMatchObject({ connection: url('old'), complete: false });
+    expect(await after(2000, restored.later!)).toBe('replaced');
+    const newest = await after(0, restored.newest!());
+    expect(newest).toMatchObject({ connection: url('new'), complete: true });
+    expect((newest as RestoredNwc).later).toBeUndefined();
+  });
+
+  it('a deletion that comes while the signer is asked ends it', async () => {
+    h.relays['wss://app.example'] = [saved(SIDECAR, url('gone'), 1)];
+    slow(2000, saved(SIDECAR, '', 2));
+    extension.mockImplementation(
+      (_: string, ct: string) =>
+        new Promise((r) => setTimeout(() => r(nip44.v2.decrypt(ct, key)), 3000))
+    );
+    expect(await after(5000, restore())).toBeNull();
+  });
+
+  it('the restore at sign-in hears of a deletion within two seconds', async () => {
+    h.relays['wss://app.example'] = [saved(OURS, url('gone'), 1)];
+    slow(1500, saved(OURS, '', 2));
+    expect(await after(2100, restoreNwcFromNostr(ME))).toBeNull();
+  });
+
+  it('a socket that never opens is closed, so the next try is not behind it', async () => {
+    h.relays['wss://app.example'] = 'unopened';
+    const tried = expect(restore()).rejects.toThrow("some relays didn't answer");
+    await vi.advanceTimersByTimeAsync(6100);
+    await tried;
+    expect(h.closed).toContain('wss://app.example');
+    h.relays['wss://app.example'] = [saved(SIDECAR, url('w'))];
+    expect(await after(100, restore())).toMatchObject({ connection: url('w'), complete: true });
+  });
+
+  it('the check, Restore and the warning ask each relay once between them', async () => {
+    h.relays['wss://app.example'] = [saved(SIDECAR, url('w'))];
+    slow(2500);
+    const check = hasNwcBackupInNostr(ME);
+    expect(await after(1100, check)).toBe(true);
+    const restored = (await after(100, restore())) as RestoredNwc;
+    expect(await after(1500, restored.later!)).toBe('there');
+    await isNwcConnectionBackedUp(ME, url('w'));
+    expect(h.asked.sort()).toEqual(['wss://app.example', 'wss://slow.example']);
+  });
+
+  it('the time to approve starts when the signer is asked, not while others are ahead', async () => {
+    h.relays['wss://app.example'] = [saved(SIDECAR, url('w'))];
+    const answer = (_: string, ct: string) =>
+      new Promise<string>((r) => setTimeout(() => r(nip44.v2.decrypt(ct, key)), 12_000));
+    extension.mockImplementation(answer);
+    void decrypt(ME, nip44.v2.encrypt('another', key), 'nip44');
+    expect(await after(25_000, restore())).toMatchObject({ connection: url('w') });
+  });
+});
+
+describe('Spark backups', () => {
+  const PHRASE = 'spark-wallet-backup:0123456789abcdef';
+  const listed = async () => (await findSparkBackups(ME)).backups.map((b) => b.walletId);
+
+  it('finds each wallet, among the other app data', async () => {
+    const other = 'spark-wallet-backup:fedcba9876543210';
+    h.relays['wss://app.example'] = [
+      saved('drafts', 'x', 9),
+      saved(PHRASE, 'words', 1),
+      saved(other, 'words', 2)
+    ];
+    expect(await listed()).toEqual(['fedcba9876543210', '0123456789abcdef']);
+  });
+
+  it('a deleted one stays deleted, whatever an older relay kept', async () => {
+    h.own = { status: 'known', write: ['wss://mine.example'] };
+    h.relays['wss://app.example'] = [saved(PHRASE, 'words', 1)];
+    h.relays['wss://mine.example'] = [saved(PHRASE, '', 2, [['deleted', 'true']])];
+    expect(await listed()).toEqual([]);
+    expect(await hasSparkBackupInNostr(ME)).toBe(false);
+  });
+
+  it('other app data that comes first does not cut the search short', async () => {
+    vi.useFakeTimers();
+    h.own = { status: 'known', write: ['wss://slow.example'] };
+    h.relays['wss://app.example'] = [saved('drafts', 'x', 9)];
+    h.relays['wss://slow.example'] = { ms: 1500, has: [saved(PHRASE, 'words', 1)] };
+    const found = listed();
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(await found).toEqual(['0123456789abcdef']);
+  });
+
+  it('"none" is said as soon as every relay has, and only then', async () => {
+    expect(await findSparkBackups(ME)).toEqual({ backups: [], complete: true });
+    expect(await hasSparkBackupInNostr(ME)).toBe(false);
+    h.relays['wss://app.example'] = 'refuses';
+    expect(await findSparkBackups(ME)).toEqual({ backups: [], complete: false });
+    expect(await hasSparkBackupInNostr(ME)).toBeNull();
   });
 });
 

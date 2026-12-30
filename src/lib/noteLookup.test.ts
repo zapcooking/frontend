@@ -3,6 +3,7 @@ import { NDKEvent } from '@nostr-dev-kit/ndk';
 import type NDK from '@nostr-dev-kit/ndk';
 
 const mocks = vi.hoisted(() => ({
+  freshConnect: vi.fn(),
   freshNote: vi.fn(),
   freshClose: vi.fn(),
   viaRepost: vi.fn(),
@@ -14,6 +15,7 @@ vi.mock('$app/navigation', () => ({ goto: mocks.goto }));
 vi.mock('$lib/relayListCache', () => ({ getOutboxRelays: mocks.outbox }));
 vi.mock('$lib/freshFeed/relay', () => ({
   FreshClient: class {
+    connection = mocks.freshConnect;
     note = mocks.freshNote;
     close = mocks.freshClose;
   }
@@ -50,7 +52,10 @@ class Sub {
   stopped = false;
   closeOnEose = false;
   private heard: ((e: NDKEvent) => void)[] = [];
-  constructor(public urls: string[]) {
+  constructor(
+    public urls: string[],
+    public named = true
+  ) {
     for (const url of urls) this.relayFilters.set(url, []);
   }
   on(name: string, fn: (e: NDKEvent) => void) {
@@ -71,10 +76,15 @@ let subs: Sub[];
 let found: ReturnType<typeof vi.fn>;
 let missing: ReturnType<typeof vi.fn>;
 const POOL = ['wss://one.example', 'wss://two.example'];
+/** NDK's numbers for a relay that is down, and one that is connected. */
+const DOWN = 1;
+const UP = 5;
+const relays = new Map(POOL.map((u) => [u, { status: UP }]));
+const setAll = (status: number) => relays.forEach((relay) => (relay.status = status));
 const ndk = {
-  pool: { relays: new Map(POOL.map((u) => [u, {}])) },
+  pool: { relays },
   subscribe: (_f: unknown, _o: unknown, set?: { urls: string[] }) => {
-    const sub = new Sub(set?.urls ?? POOL);
+    const sub = new Sub(set?.urls ?? POOL, !!set);
     subs.push(sub);
     return sub;
   }
@@ -87,6 +97,8 @@ beforeEach(() => {
   subs = [];
   found = vi.fn();
   missing = vi.fn();
+  setAll(UP);
+  mocks.freshConnect.mockResolvedValue({});
   mocks.freshNote.mockResolvedValue(null);
   mocks.viaRepost.mockResolvedValue(null);
   mocks.outbox.mockResolvedValue([]);
@@ -159,15 +171,39 @@ describe('findNote', () => {
     await vi.advanceTimersByTimeAsync(300);
     subs[1].answerAll();
     await vi.advanceTimersByTimeAsync(300);
-    expect(missing.mock.calls).toEqual([[true]]);
+    expect(missing.mock.calls).toEqual([['nowhere']]);
   });
 
   it('gives up on silent relays, but still takes a late answer', async () => {
     start();
     await vi.advanceTimersByTimeAsync(GIVE_UP_MS);
-    expect(missing.mock.calls).toEqual([[false]]);
+    expect(missing.mock.calls).toEqual([['unsure']]);
     subs[0].send(note());
     expect(found).toHaveBeenCalledOnce();
+  });
+
+  it("says no relay could be reached, instead of blaming them for not answering", async () => {
+    setAll(DOWN);
+    mocks.freshConnect.mockRejectedValue(new Error('no socket'));
+    start();
+    await vi.advanceTimersByTimeAsync(GIVE_UP_MS);
+    expect(missing.mock.calls).toEqual([['unreached']]);
+  });
+
+  it("doesn't say that when only the Fresh feed's relay could be reached", async () => {
+    setAll(DOWN);
+    start();
+    await vi.advanceTimersByTimeAsync(GIVE_UP_MS);
+    expect(missing.mock.calls).toEqual([['unsure']]);
+  });
+
+  it("names the app's relays while none is connected, so they're reopened and asked", () => {
+    start();
+    expect(subs[0].named).toBe(false);
+    setAll(DOWN);
+    start();
+    expect(subs[1].named).toBe(true);
+    expect(subs[1].urls).toEqual(POOL);
   });
 
   it('ignores answers after it is stopped, and posts with another id', async () => {

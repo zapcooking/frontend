@@ -9,11 +9,11 @@
   import AvatarStack from './notifications/AvatarStack.svelte';
   import CustomName from './CustomName.svelte';
   import { onMount } from 'svelte';
-  import HeartIcon from 'phosphor-svelte/lib/Heart';
-  import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
-  import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
-  import AtIcon from 'phosphor-svelte/lib/At';
+  import HeartIcon from './icons/HeartIcon.svelte';
+  import CommentIcon from './icons/CommentIcon.svelte';
+  import RepostIcon from './icons/RepostIcon.svelte';
+  import ZapIcon from './icons/ZapIcon.svelte';
+  import MentionIcon from './icons/MentionIcon.svelte';
 
   export let onClose: () => void;
 
@@ -155,13 +155,13 @@
             {#if type === 'reaction'}
               <HeartIcon size={16} weight="fill" color="#ef4444" />
             {:else if type === 'comment'}
-              <ChatCircleIcon size={16} weight="fill" color="#3b82f6" />
+              <CommentIcon size={16} weight="fill" color="#3b82f6" />
             {:else if type === 'repost'}
-              <ArrowsClockwiseIcon size={16} weight="bold" color="#22c55e" />
+              <RepostIcon size={16} weight="bold" color="#22c55e" />
             {:else if type === 'zap'}
-              <LightningIcon size={16} weight="fill" color="#f59e0b" />
+              <ZapIcon size={16} weight="fill" color="#f59e0b" />
             {:else if type === 'mention'}
-              <AtIcon size={16} weight="bold" color="#a855f7" />
+              <MentionIcon size={16} weight="bold" color="#a855f7" />
             {/if}
           </div>
 

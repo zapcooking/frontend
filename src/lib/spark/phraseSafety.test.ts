@@ -45,7 +45,6 @@ vi.mock('$lib/encryptionService', () => ({
   }
 }));
 vi.mock('$lib/wallet/legacyBackupNotice', () => ({ settleLegacySparkBackup: vi.fn() }));
-vi.mock('./backupEventFetch', () => ({ fetchSparkBackupEvents: vi.fn() }));
 vi.mock('./validateMnemonic', () => ({ validateMnemonic: (p: string) => p !== h.bad }));
 vi.mock('@breeztech/breez-sdk-spark/web', () => ({
   default: async () => {},

@@ -30,7 +30,7 @@
   import { DISCOVERY_RELAYS } from '$lib/streams/relays';
   import { pickThumb } from '$lib/streams/thumb';
   import ImageBrokenIcon from 'phosphor-svelte/lib/ImageBroken';
-  import BookmarkIcon from 'phosphor-svelte/lib/BookmarkSimple';
+  import BookmarkIcon from '../../components/icons/BookmarkIcon.svelte';
   import TrashIcon from 'phosphor-svelte/lib/Trash';
   import type { NostrEventLike, StreamBookmark, StreamItem } from '$lib/streams/types';
   import { get } from 'svelte/store';
