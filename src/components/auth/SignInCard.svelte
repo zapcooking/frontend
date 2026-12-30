@@ -48,7 +48,8 @@
   import { nip19 } from 'nostr-tools';
   import { forgetText } from '$lib/signOutCopy';
   import { kitchenLeft } from '$lib/signOutWarning';
-  import { watchExtensionName } from '$lib/auth/extensionName';
+  import { canSignIn, watchExtensionName } from '$lib/auth/extensionName';
+  import SignerApps from './SignerApps.svelte';
 
   /**
    * The sign-in card and its method sheets (nsec, bunker, QR pairing,
@@ -118,6 +119,9 @@
   // Known as soon as the card opens, and no login saved here: it goes first.
   // One that loads later only gets its name, so no button moves under a finger.
   let extensionFirst = false;
+  // Decided as the card opens, for the same reason: nobody with a signer or a
+  // login saved here needs one suggested.
+  let suggestSigners = false;
   $: extensionLabel = authState.isLoading
     ? 'Connecting…'
     : extensionName
@@ -317,6 +321,7 @@
       showMissingSignerNotice = false;
     });
     extensionFirst = !!extensionName && !vaultRecord;
+    suggestSigners = !vaultRecord && !canSignIn((window as any).nostr);
     if (vaultRecord || PASSKEY_SYNC_ENABLED || PASSKEY_SIGNUP_ENABLED) {
       detectSupport().then((s) => {
         vaultSupported = s !== 'none';
@@ -1074,12 +1079,7 @@
 
     {#if showMissingSignerNotice}
       <div class="signin-notice" role="alert">
-        No browser extension detected. Install
-        <a href="https://sidecar.top" target="_blank" rel="noopener noreferrer">Sidecar</a>,
-        <a href="https://sidecar.top/coaster" target="_blank" rel="noopener noreferrer">Coaster</a>
-        or
-        <a href="https://getalby.com" target="_blank" rel="noopener noreferrer">Alby</a>,
-        or use one of the options below.
+        No browser extension found. Sign in another way, or get a signer below.
       </div>
     {/if}
 
@@ -1156,6 +1156,10 @@
         class="signin-join-link">Join free</button
       >
     </p>
+
+    {#if suggestSigners || showMissingSignerNotice}
+      <SignerApps />
+    {/if}
 
     <footer class="signin-footer">
       <span class="signin-footer-tag">Your identity · Your data · Your money</span>
@@ -1452,11 +1456,9 @@
   .signin-cta-secondary:focus-visible { outline: 2px solid var(--signin-flame); outline-offset: 2px; }
 
   /* The shared accent is paired with both page and raised surfaces. */
-  .signin-notice a, .signin-footer a { color: var(--color-auth-link); text-decoration: none; }
+  .signin-footer a { color: var(--color-auth-link); text-decoration: none; }
   :global(.dark) .signin-footer a { color: var(--color-auth-link); }
-  /* The notice shares the same contrast-tested link role. */
-  :global(.dark) .signin-notice a { color: var(--color-auth-link); }
-  .signin-notice a:hover, .signin-footer a:hover { text-decoration: underline; }
+  .signin-footer a:hover { text-decoration: underline; }
 
   .signin-notice {
     margin-top: 0.625rem;
