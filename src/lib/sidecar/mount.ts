@@ -5688,8 +5688,21 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       showToast('info', 'A newer copy of this draft has not been read yet. Sync your drafts, then try again.');
       return true;
     }
-    if (tabDirty || draftTimer) return false; // saving brings the two together
-    if (wordsSum(stored) === activeLoadedSum && sendKey(stored.send) === sendKey(sendChoices())) return false;
+    const unsaved = !!draftTimer || wordsSum(noteFields()) !== activeLoadedSum;
+    const changed =
+      wordsSum(stored) !== activeLoadedSum || (stored.send?.publishAt ?? null) !== scheduledAt;
+    if (unsaved) {
+      // Two versions, both wanted: the stored one stays a draft, and the one on screen moves.
+      // How it is sent is brought together by saving.
+      if (changed) {
+        takeSend(stored.send);
+        activeId = null;
+        session = { id: null, send: sendChoices() };
+        tabDirty = true;
+      }
+      return false;
+    }
+    if (!changed && sendKey(stored.send) === sendKey(sendChoices())) return false;
     loadEditor(stored);
     showToast('info', 'This draft was changed on another device or tab. Check it, then try again.');
     return true;

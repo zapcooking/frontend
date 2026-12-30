@@ -444,6 +444,47 @@ describe('what else is going on with the draft', () => {
     expect(replies().map((r) => r.text)).toEqual(['Newer words']);
   });
 
+  it('shows them too after something was typed and saved here', async () => {
+    const target = post();
+    h.relays.set(target.id, target);
+    store(saved('n1', 'Old words', { media: [quoteOf(target)] }));
+    openMonoNoteDraft('n1');
+    await shows('Reply instead');
+    type('Typed here');
+    await vi.waitFor(() => expect(drafts()[0].text).toBe('Typed here'), 3000);
+    store({ ...drafts()[0], text: 'Typed here, and more there' });
+    link()!.click();
+    await vi.waitFor(() => expect(editor().textContent).toBe('Typed here, and more there'));
+    expect([drafts().length, replies().length]).toEqual([1, 0]);
+  });
+
+  it('keeps both versions when what is on screen is not saved yet', async () => {
+    const target = post();
+    h.relays.set(target.id, target);
+    store(saved('n1', 'Old words', { media: [quoteOf(target)] }));
+    openMonoNoteDraft('n1');
+    await shows('Reply instead');
+    type('Typed here');
+    store(saved('n1', 'Typed there', { media: [quoteOf(target)], updatedAt: 2000 }));
+    await press('Quote instead');
+    expect(editor().textContent).toBe('Typed here');
+    expect(drafts().map((d) => d.text)).toEqual(['Typed there']);
+    expect(replies().map((r) => r.text)).toEqual(['Typed here']);
+  });
+
+  it('stays a note when another tab gave it a time to post', async () => {
+    const target = post();
+    h.relays.set(target.id, target);
+    store(saved('n1', 'Same words', { media: [quoteOf(target)] }));
+    openMonoNoteDraft('n1');
+    await shows('Reply instead');
+    const publishAt = Math.floor(Date.now() / 1000) + 9000;
+    store(saved('n1', 'Same words', { media: [quoteOf(target)], send: { publishAt } }));
+    link()!.click();
+    await vi.waitFor(() => expect(link()).toBeNull());
+    expect([drafts()[0].send?.publishAt, replies().length]).toEqual([publishAt, 0]);
+  });
+
   it('stays a note when another tab made it Pantry only', async () => {
     const target = post();
     h.relays.set(target.id, target);
