@@ -8,7 +8,7 @@
   import ZappersListModal from './ZappersListModal.svelte';
   import { canOneTapZap, sendOneTapZap, getOneTapAmount } from '$lib/oneTapZap';
   import { showToast } from '$lib/toast';
-  import { PENDING_MESSAGE } from '$lib/wallet/paymentOutcome';
+  import { zapMayStillGoThrough } from '$lib/zapPending';
   import CustomAvatar from './CustomAvatar.svelte';
   import { profileFor } from '$lib/profileStore';
   import { canOfferZapToProfile, isSelfZap } from '$lib/zapOffer';
@@ -269,10 +269,8 @@
         // to get accurate counts.
         fetchEngagement($ndk, event, $userPublickey);
 
-        if (result.status === 'pending') {
-          // May still go through: never offer another way to pay.
-          showToast('info', `${PENDING_MESSAGE}.`, 8000);
-        } else if (result.status === 'unavailable' || result.status === 'failed') {
+        if (zapMayStillGoThrough(result)) return;
+        if (result.status === 'unavailable' || result.status === 'failed') {
           showToast('error', result.error || 'Zap failed', 8000);
         } else if (onZapClick) {
           // Failed before any payment (no Lightning address, LNURL down):

@@ -2,6 +2,7 @@
   import { updateFollows, followErrorMessage } from '$lib/followUpdate';
   import { requireAuth, isSignedIn } from '$lib/auth/requireAuth';
   import { showToast } from '$lib/toast';
+  import { zapMayStillGoThrough } from '$lib/zapPending';
   import { ndk, userPublickey, userProfilePictureOverride } from '$lib/nostr';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import type { NDKFilter, NDKUser, NDKUserProfile } from '@nostr-dev-kit/ndk';
@@ -1345,7 +1346,7 @@
       isZapping = true;
       const result = await sendOneTapZap(user);
       isZapping = false;
-      if (!result.success) {
+      if (!result.success && !zapMayStillGoThrough(result)) {
         // Fallback to modal on failure
         zapModal = true;
       }

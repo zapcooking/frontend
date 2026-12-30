@@ -69,6 +69,7 @@
   import ZapModal from '../ZapModal.svelte';
   import { requestProvider } from 'webln';
   import { canOneTapZap, sendOneTapZap } from '$lib/oneTapZap';
+  import { zapMayStillGoThrough } from '$lib/zapPending';
   import { nip19 } from 'nostr-tools';
   import Modal from '../Modal.svelte';
   import AuthorProfile from '../AuthorProfile.svelte';
@@ -366,7 +367,7 @@
             zapSuccess = false;
             handleZapComplete();
           }, 1500);
-        } else {
+        } else if (!zapMayStillGoThrough(result)) {
           console.log('[Recipe] One-tap zap failed, opening modal. Error:', result.error);
           zapModal = true;
         }
