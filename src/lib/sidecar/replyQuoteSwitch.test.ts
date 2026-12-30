@@ -485,6 +485,40 @@ describe('what else is going on with the draft', () => {
     expect([drafts()[0].send?.publishAt, replies().length]).toEqual([publishAt, 0]);
   });
 
+  it('keeps words that could not be saved', async () => {
+    const target = post();
+    h.relays.set(target.id, target);
+    store(saved('n1', 'Old words', { media: [quoteOf(target)] }));
+    openMonoNoteDraft('n1');
+    await shows('Reply instead');
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('full');
+    });
+    type('Never saved');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Could not save'), 3000);
+    link()!.click();
+    await vi.waitFor(() => expect(h.toasts.at(-1)?.[1]).toContain('nothing was changed'));
+    full.mockRestore();
+    expect(editor().textContent).toBe('Never saved');
+    expect([drafts().map((d) => d.text), replies()]).toEqual([['Old words'], []]);
+    await press('Quote instead');
+    expect(replies().map((r) => r.text)).toEqual(['Never saved']);
+  });
+
+  it('stays Pantry only when the editor shows the words a little differently', async () => {
+    const target = post();
+    h.relays.set(target.id, target);
+    const text = 'Two\u00a0words';
+    store(saved('n1', text, { media: [quoteOf(target)] }));
+    openMonoNoteDraft('n1');
+    await shows('Reply instead');
+    store(saved('n1', text, { media: [quoteOf(target)], send: { pantryOnly: true, audienceAt: 9 } }));
+    link()!.click();
+    await vi.waitFor(() => expect(link()).toBeNull());
+    expect(replies()).toEqual([]);
+    expect(drafts().map((d) => d.send?.pantryOnly)).toEqual([true]);
+  });
+
   it('stays a note when another tab made it Pantry only', async () => {
     const target = post();
     h.relays.set(target.id, target);

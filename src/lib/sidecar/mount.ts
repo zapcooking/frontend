@@ -3409,8 +3409,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     session.id = r.id;
     activeLoadedRelayAt = activeId ? r.all[activeId]?.relay?.at ?? 0 : 0;
     const saved = activeId ? r.all[activeId] : undefined;
-    activeLoadedSum = saved ? wordsSum({ ...saved, media: saved.media.filter((m) => !waiting.includes(m)) }) : '';
-    return storeDrafts(r.all, r.blanks, mountOwner);
+    const ok = storeDrafts(r.all, r.blanks, mountOwner);
+    // Not stored: what is on screen is still not what was loaded.
+    if (ok) activeLoadedSum = saved ? wordsSum({ ...saved, media: saved.media.filter((m) => !waiting.includes(m)) }) : '';
+    return ok;
   }
 
   /** Record a dirty parked draft before leaving the current tab or draft. */
@@ -5693,13 +5695,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       wordsSum(stored) !== activeLoadedSum || (stored.send?.publishAt ?? null) !== scheduledAt;
     if (unsaved) {
       // Two versions, both wanted: the stored one stays a draft, and the one on screen moves.
-      // How it is sent is brought together by saving.
       if (changed) {
         takeSend(stored.send);
         activeId = null;
         session = { id: null, send: sendChoices() };
-        tabDirty = true;
       }
+      // Saved before it moves, which brings along who it is for.
+      tabDirty = true;
       return false;
     }
     if (!changed && sendKey(stored.send) === sendKey(sendChoices())) return false;
