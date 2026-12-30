@@ -86,7 +86,8 @@
     oneTapIsEnough({
       signedIn: !!$userPublickey,
       mutes: $muteListStore,
-      reported: reported || $reportedPosts.size > 0
+      reported: reported || $reportedPosts.size > 0,
+      ownerOnly: wanted.some((b) => b.ownerOnly)
     });
   $: void show(wanted);
   $: if (feed && !state.loading && !state.done && shown.length - index < AHEAD) feed.more(AHEAD);

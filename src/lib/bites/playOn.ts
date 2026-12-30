@@ -5,18 +5,20 @@ export interface Viewer {
   mutes: MuteListState;
   /** They reported something. */
   reported: boolean;
+  /** A clip in the feed is shown to its creator only. */
+  ownerOnly: boolean;
 }
 
 /**
  * In /bites, does one tap start the next clips too? Only for a viewer with
- * nothing muted and nothing reported. A mute list that isn't here, or not all
- * of it, counts as having something in it. For everyone else each clip waits
- * for its own tap.
+ * nothing muted, nothing reported and no `ownerOnly` clip in the feed. A mute
+ * list that isn't here, or not all of it, counts as having something in it. For
+ * everyone else each clip waits for its own tap.
  *
  * This is the only place that decides it: `return true` is one tap for everyone.
  */
-export function oneTapIsEnough({ signedIn, mutes, reported }: Viewer): boolean {
-  return !reported && (!signedIn || nothingMuted(mutes));
+export function oneTapIsEnough({ signedIn, mutes, reported, ownerOnly }: Viewer): boolean {
+  return !reported && !ownerOnly && (!signedIn || nothingMuted(mutes));
 }
 
 function nothingMuted({ muteList, loading, error, lastFetched }: MuteListState): boolean {

@@ -29,8 +29,13 @@ const list = (tags: string[][], content = '') => ({
   status: 'found',
   event: { pubkey: ME, tags, content }
 });
-const allowed = (reported = false) =>
-  oneTapIsEnough({ signedIn: !!get(userPublickey), mutes: get(muteListStore), reported });
+const allowed = (reported = false, ownerOnly = false) =>
+  oneTapIsEnough({
+    signedIn: !!get(userPublickey),
+    mutes: get(muteListStore),
+    reported,
+    ownerOnly
+  });
 async function signIn(answer: unknown, plain: string | null = null) {
   relays.answer = async () => answer;
   relays.decrypt = async () => plain;
@@ -63,6 +68,7 @@ describe('signed in', () => {
     await signIn({ status: 'absent' });
     expect(allowed()).toBe(true);
     expect(allowed(true)).toBe(false);
+    expect(allowed(false, true)).toBe(false);
     await signIn(list([]));
     expect(allowed()).toBe(true);
     await signIn(list([], 'sealed'), '[]');
@@ -122,7 +128,9 @@ describe('signed in', () => {
   it('is not enough with an error, whatever else the list says', async () => {
     await signIn({ status: 'absent' });
     const mutes = { ...get(muteListStore), error: 'no' };
-    expect(oneTapIsEnough({ signedIn: true, mutes, reported: false })).toBe(false);
+    expect(oneTapIsEnough({ signedIn: true, mutes, reported: false, ownerOnly: false })).toBe(
+      false
+    );
   });
 
   it("is not enough when the private part can't be decrypted or read", async () => {

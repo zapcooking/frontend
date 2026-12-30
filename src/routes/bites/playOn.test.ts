@@ -72,11 +72,14 @@ vi.mock('$lib/bites/feed', () => ({
       this.options.onChange({ bites: h.bites, loading: false, done: true, answered: true });
     }
     stop() {}
-    recheck() {}
+    recheck() {
+      void this.more();
+    }
   }
 }));
 
 import { userPublickey } from '$lib/nostr';
+import { hiddenListChanges } from '$lib/blockedAccounts';
 import { muteListStore } from '$lib/muteListStore';
 import type { MuteListState } from '$lib/muteListStore';
 import type { MuteList } from '$lib/muteFilter';
@@ -106,7 +109,8 @@ let hidden = false;
 let component: Page | null = null;
 
 const author = (i: number) => String(i).repeat(64);
-const bite = (i: number) => ({
+const bite = (i: number, ownerOnly = false) => ({
+  ownerOnly,
   key: `clip-${i}`,
   relays: [],
   event: {
@@ -162,7 +166,7 @@ const reportSent = async () => {
 };
 
 beforeEach(() => {
-  h.bites = [1, 2, 3, 4, 5].map(bite);
+  h.bites = [1, 2, 3, 4, 5].map((i) => bite(i));
   h.load = vi.fn();
   h.reported.set(new Set());
   userPublickey.set('');
@@ -370,6 +374,26 @@ describe('something changes along the way', () => {
     await settle();
     expect(slide().textContent).toContain('caption 4');
     expect(waits()).toBe(true);
+  });
+
+  it('counts from the next clip on in the other cases, and goes back when they end', async () => {
+    const feedNow = async (ownerOnly: boolean) => {
+      h.bites = [1, 2, 3, 4, 5].map((i) => bite(i, ownerOnly && i === 5));
+      hiddenListChanges.update((n) => n + 1);
+      await settle();
+    };
+    userPublickey.set(ME);
+    mutes.set(loaded());
+    await open();
+    await tap();
+    await feedNow(true);
+    expect(nowPlaying()).toBe('1');
+    await swipeTo(1);
+    expect(waits()).toBe(true);
+    await feedNow(false);
+    expect(waits()).toBe(true);
+    await swipeTo(2);
+    expect(nowPlaying()).toBe('3');
   });
 
   it('waits after a report that is only known to this visit', async () => {
