@@ -3,7 +3,7 @@ import type { NDKEvent } from '@nostr-dev-kit/ndk';
 import type { MonoTab } from '$lib/sidecar/mount';
 import type { ComposerRestore } from './scheduledList';
 import type { ScheduleRelayMode } from './scheduleClient';
-import { composerDraftCount } from '$lib/composerDrafts';
+import { composerDraftCount, type SendChoices } from '$lib/composerDrafts';
 import { isConvertedNote } from '$lib/draftContent';
 import { onDraftOwnerChange } from '$lib/draftOwner';
 import type { RecipeDraft } from '$lib/draftStore';
@@ -74,6 +74,23 @@ export const monoRelayMode = writable<ScheduleRelayMode | null>(null);
 /** Active reply / comment / Plate It context when replying through Monocomposer. */
 export const monoReplyContext = writable<MonoReplyContext | null>(null);
 
+/** Where the composer goes when a reply is made a quote, or a quote a reply. The draft has
+ *  already moved; `send` is what was chosen when there was nothing to move, and `pow` the
+ *  proof of work chosen for this post alone. */
+export type MonoSwitch =
+  | { reply: MonoReplyContext; send?: SendChoices; pow?: number | null }
+  | {
+      quote: { nevent: string; event: NDKEvent };
+      draftId: string | null;
+      /** The reply it was, to go back to. */
+      from: MonoReplyContext;
+      send?: SendChoices;
+      pow?: number | null;
+    };
+
+/** The switch that opened what is on screen, until the composer closes. */
+export const monoSwitch = writable<MonoSwitch | null>(null);
+
 /** Specific recipe draft id requested when opening the Recipes tab (`'__new__'` for a blank recipe). */
 export const monoRecipeDraftId = writable<string | null>(null);
 
@@ -87,6 +104,7 @@ export function openMonoComposer(tab: MonoTab = 'notes') {
 
 export function closeMonoComposer() {
   monoComposerTab.set(null);
+  monoSwitch.set(null);
   monoQuotedNote.set(null);
   monoReplyContext.set(null);
   monoRecipeDraftId.set(null);
@@ -131,6 +149,19 @@ export function openMonoReply(ctx: MonoReplyContext) {
   monoRecipeDraftId.set(null);
   monoComposerDraftId.set(null);
   monoReplyContext.set(ctx);
+  monoComposerTab.set('notes');
+}
+
+/** The open composer again, on the quote its reply became or the reply its quote became. */
+export function switchMonoReplyQuote(to: MonoSwitch) {
+  monoSwitch.set(to);
+  if ('reply' in to) {
+    openMonoReply(to.reply);
+    return;
+  }
+  monoQuotedNote.set(to.quote);
+  monoComposerDraftId.set(to.draftId);
+  monoReplyContext.set(null);
   monoComposerTab.set('notes');
 }
 
@@ -205,6 +236,7 @@ export function openMonoComposerDrafts() {
 onDraftOwnerChange((from) => {
   if (!from) return;
   monoComposerTab.set(null);
+  monoSwitch.set(null);
   monoQuotedNote.set(null);
   monoPrefillText.set(null);
   monoRestore.set(null);

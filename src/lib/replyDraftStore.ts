@@ -83,15 +83,18 @@ function loadRecords(): Map<string, ReplyDraftRecord> {
   return map;
 }
 
-function persist(map: Map<string, ReplyDraftRecord>): void {
-  if (!hasLocalStorage()) return;
+/** False when it could not be written: the storage is full, or blocked. */
+function persist(map: Map<string, ReplyDraftRecord>): boolean {
+  if (!hasLocalStorage()) return false;
   try {
     const obj: Record<string, ReplyDraftRecord> = {};
     for (const [id, rec] of map) obj[id] = rec;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(obj));
     replyDraftsStore.set([...map.values()].sort((a, b) => b.savedAt - a.savedAt));
+    return true;
   } catch (error) {
     console.warn('[ReplyDrafts] Failed to save drafts:', error);
+    return false;
   }
 }
 
@@ -130,7 +133,7 @@ export function hasReplyDraftContent(
   return Boolean(text.trim() || media.length > 0 || poll);
 }
 
-/** Upsert a draft for `targetId`. An empty draft deletes the record. */
+/** Upsert a draft for `targetId`. An empty draft deletes the record. False when it could not be kept. */
 export function saveReplyDraft(
   targetId: string,
   pubkey: string,
@@ -142,11 +145,11 @@ export function saveReplyDraft(
     tab?: 'notes' | 'polls';
     send?: SendChoices;
   }
-): void {
-  if (!targetId || !pubkey) return;
+): boolean {
+  if (!targetId || !pubkey) return false;
   if (!hasReplyDraftContent(draft.text, draft.media, draft.poll)) {
     deleteReplyDraft(targetId);
-    return;
+    return true;
   }
   const rec: ReplyDraftRecord = {
     targetId,
@@ -163,7 +166,7 @@ export function saveReplyDraft(
     savedAt: Math.max(Date.now(), (records.get(targetId)?.savedAt ?? 0) + 1)
   };
   records.set(targetId, rec);
-  persist(records);
+  return persist(records);
 }
 
 /** The draft for `targetId` when it belongs to `pubkey`, else null. */
