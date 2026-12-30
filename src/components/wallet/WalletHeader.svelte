@@ -17,7 +17,6 @@
   import XIcon from 'phosphor-svelte/lib/X';
   import CopyIcon from 'phosphor-svelte/lib/Copy';
   import CheckIcon from 'phosphor-svelte/lib/Check';
-  import UserIcon from 'phosphor-svelte/lib/User';
   import ArrowDownLeftIcon from 'phosphor-svelte/lib/ArrowDownLeft';
   import ArrowUpRightIcon from 'phosphor-svelte/lib/ArrowUpRight';
 
@@ -208,8 +207,10 @@
           aria-label={copied ? 'Lightning address copied' : `Copy Lightning address ${address}${fromProfile ? ', from your profile' : ''}`}
           title={fromProfile ? `From your profile: ${address}` : address}
         >
-          {#if fromProfile}<UserIcon size={16} class="flex-shrink-0" />{/if}
-          <span class="address-text">{address}</span>
+          <span class="address-lines">
+            <span class="address-text">{address}</span>
+            {#if fromProfile}<span class="address-from">From your profile</span>{/if}
+          </span>
           {#if copied}<CheckIcon size={16} class="flex-shrink-0" />{:else}<CopyIcon size={16} class="flex-shrink-0" />{/if}
         </button>
       {/if}
@@ -315,6 +316,17 @@
   }
   .address:hover {
     color: var(--color-text-primary);
+  }
+  .address-lines {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.3;
+    text-align: left;
+  }
+  .address-from {
+    font-size: 0.75rem;
+    white-space: nowrap;
   }
   .address-text {
     min-width: 0;
