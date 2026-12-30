@@ -1,7 +1,7 @@
 /**
- * Which browser extension signs here (NIP-07), by name. For display only: any
- * script on the page can fake it. Nothing here calls the extension, so nothing
- * here can make it ask the user for anything.
+ * Which browser extension, or app with its own browser, signs here (NIP-07), by
+ * name. For display only: any script on the page can fake it. Nothing here
+ * calls the extension, so nothing here can make it ask the user for anything.
  */
 
 /** Extensions built on nos2x's provider set no marker, but the source of their
@@ -41,6 +41,10 @@ export function detectExtensionName(win: any = globalThis.window): string | null
     if (win.alby && typeof nostr.signSchnorr === 'function' && typeof nostr.on === 'function') {
       return 'Alby';
     }
+
+    // Not an extension: Amethyst's own browser, which signs with the account
+    // signed in to the app.
+    if (win.__amethystBrowserExtras) return 'Amethyst';
 
     // Older versions of Sidecar and Coaster marked only their WebLN provider.
     if (win.webln?.isSidecar === true) return 'Sidecar';
