@@ -53,6 +53,7 @@
   // green connection dot.
   import { ndk } from '$lib/nostr';
   import type { AuthState } from '$lib/authManager';
+  import { detectExtensionName } from '$lib/auth/extensionName';
   let authMethod: AuthState['authMethod'] | null = null;
   let connectionLine: string | null = null;
   let connectedRelays = 0;
@@ -71,6 +72,8 @@
     const am = getAuthManager();
     authMethod = am?.getState().authMethod ?? null;
     connectionLine = (authMethod && methodLines[authMethod]) || null;
+    const extension = authMethod === 'nip07' && detectExtensionName();
+    if (extension) connectionLine = `${extension} connected`;
     const relays = $ndk?.pool?.relays;
     connectedRelays = relays
       ? [...relays.values()].filter((r) => r.status >= NDKRelayStatus.CONNECTED).length
