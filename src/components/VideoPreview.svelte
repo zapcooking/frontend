@@ -80,10 +80,12 @@
     if (video && !tapped && !hasPicture) video.currentTime = 0.1;
   }
 
-  function setInViewport(inViewport: boolean) {
-    if (inViewport === isInViewport) return;
+  /** Pause once it's less than half visible, or gone if it was tapped while less than that. */
+  function seen({ isIntersecting, intersectionRatio }: IntersectionObserverEntry) {
+    if (isIntersecting) isVisible = true;
+    const inViewport = isIntersecting && intersectionRatio >= 0.5;
+    if (!isIntersecting || (isInViewport && !inViewport)) video?.pause();
     isInViewport = inViewport;
-    if (!inViewport) video?.pause();
   }
 
   onMount(() => {
@@ -91,19 +93,11 @@
       isVisible = true;
       return;
     }
-    observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) isVisible = true;
-          setInViewport(entry.isIntersecting && entry.intersectionRatio >= 0.5);
-        }
-      },
-      {
-        // The app's scroll container (from the layout)
-        root: document.getElementById('app-scroll'),
-        threshold: [0, 0.25, 0.5, 0.75, 1.0]
-      }
-    );
+    observer = new IntersectionObserver((entries) => entries.forEach(seen), {
+      // The app's scroll container (from the layout)
+      root: document.getElementById('app-scroll'),
+      threshold: [0, 0.25, 0.5, 0.75, 1.0]
+    });
     observer.observe(containerEl);
   });
 
@@ -123,7 +117,9 @@
     {#if isVisible}
       <!-- One element for the picture and for playing. In fill mode the player
            is letterboxed (contain) so the native controls stay visible inside
-           the tile. -->
+           the tile. A tap on it is for the player: in a feed it would also
+           open the post. -->
+      <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
       <video
         bind:this={video}
         src={url}
@@ -136,6 +132,7 @@
             ? 'w-full h-full object-contain bg-black'
             : 'max-w-full rounded-lg max-h-96 w-full'}
         class:opacity-0={!tapped && !frameReady}
+        on:click|stopPropagation
         on:loadedmetadata={showFirstFrame}
         on:seeked={() => (frameReady = true)}
         on:error={() => (hasError = true)}

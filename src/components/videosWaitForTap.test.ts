@@ -60,8 +60,8 @@ describe('a video in a post', () => {
     return {
       component,
       target,
-      scroll: async (inView: boolean) => {
-        boxes.get(box)!([{ isIntersecting: inView, intersectionRatio: inView ? 1 : 0 }]);
+      scroll: async (inView: boolean, share = 1) => {
+        boxes.get(box)!([{ isIntersecting: inView, intersectionRatio: inView ? share : 0 }]);
         await settle();
         // The browser has loaded it.
         for (const video of target.querySelectorAll('video')) {
@@ -128,6 +128,28 @@ describe('a video in a post', () => {
     nothingPlays();
   });
 
+  it('pauses when it scrolls away after a tap while less than half of it showed', async () => {
+    const one = post('https://media.example/1.mp4');
+    await one.scroll(true, 0.3);
+    one.press();
+    await settle();
+    await one.scroll(true, 0.25);
+    expect(playing.size).toBe(1);
+    await one.scroll(false);
+    expect(playing.size).toBe(0);
+  });
+
+  it('keeps a tap on the playing video away from the post, which would open', async () => {
+    const one = post('https://media.example/1.mp4');
+    await one.scroll(true);
+    one.press();
+    await settle();
+    const opened = vi.fn();
+    one.target.addEventListener('click', opened);
+    one.target.querySelector('video')!.click();
+    expect(opened).not.toHaveBeenCalled();
+  });
+
   it('does not carry a tap over to another video in its place', async () => {
     const one = post('https://media.example/1.mp4');
     await one.scroll(true);
@@ -153,11 +175,12 @@ describe('a video in a post', () => {
 });
 
 describe('a Bite', () => {
-  const bite = (name: string, active: boolean, poster = true) => {
+  const bite = (name: string, active: boolean, poster = true, more: string[][] = []) => {
     const target = document.body.appendChild(document.createElement('div'));
     const imeta = ['imeta', `url https://media.example/${name}.mp4`, 'm video/mp4'];
     if (poster) imeta.push(`image https://media.example/${name}.jpg`);
-    const event = { kind: 34236, content: '', tags: [['d', name], imeta] } as unknown as NDKEvent;
+    const tags = [['d', name], imeta, ...more];
+    const event = { kind: 34236, content: '', tags } as unknown as NDKEvent;
     const component = new VideoPlayer({ target, props: { event, feed: true, active } });
     mounted.push(component);
     return {
@@ -203,6 +226,18 @@ describe('a Bite', () => {
     await settle();
     playing.clear();
     await online();
+    expect(playing.size).toBe(0);
+    expect(one.icon()).not.toBeNull();
+  });
+
+  it('starts nothing when its first address fails and the second one loads', async () => {
+    const second = ['imeta', 'url https://media.example/backup.mp4', 'm video/mp4'];
+    const one = bite('1', true, true, [second]);
+    await settle();
+    playing.clear();
+    one.video.dispatchEvent(new Event('error'));
+    await settle();
+    expect(one.video.src).toBe('https://media.example/backup.mp4');
     expect(playing.size).toBe(0);
     expect(one.icon()).not.toBeNull();
   });
