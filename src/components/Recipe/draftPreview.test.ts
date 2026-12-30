@@ -5,11 +5,26 @@
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({
-  asked: [] as string[],
-  signed: vi.fn(),
-  translate: vi.fn()
-}));
+const h = vi.hoisted(() => {
+  const asked: string[] = [];
+  // Some parts connect to relays by themselves, with a library that takes WebSocket when it
+  // loads. No connection is ever opened here; what would have been sent is kept.
+  globalThis.WebSocket = class {
+    readyState = 1;
+    onopen: (() => void) | null = null;
+    constructor(url: string) {
+      asked.push(`socket ${url}`);
+      setTimeout(() => this.onopen?.());
+    }
+    send(message: string) {
+      asked.push(message);
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    close() {}
+  } as unknown as typeof WebSocket;
+  return { asked, signed: vi.fn(), translate: vi.fn() };
+});
 vi.mock('$app/environment', () => ({ browser: true, dev: false, building: false }));
 vi.mock('$app/navigation', () => ({ goto() {}, afterNavigate() {}, beforeNavigate() {} }));
 vi.mock('$lib/nostr', async () => {
@@ -27,6 +42,7 @@ vi.mock('$lib/nostr', async () => {
     getNdkInstance: () => ndk,
     userPublickey: writable('a'.repeat(64)),
     ndkReady: Promise.resolve(),
+    ensureNdkConnected: async () => {},
     getCurrentRelays: () => [],
     ndkConnected: writable(false)
   };
@@ -70,7 +86,7 @@ const controls = () =>
   );
 
 beforeEach(() => {
-  h.asked = [];
+  h.asked.length = 0;
   h.signed.mockReset();
   h.translate.mockReset().mockResolvedValue('');
   HTMLCanvasElement.prototype.toDataURL = () => '';
