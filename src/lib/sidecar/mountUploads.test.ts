@@ -30,6 +30,10 @@ const h = vi.hoisted(() => ({
   posted: [] as Array<{ content: string; tags: string[][]; mode: string }>,
   /** Set: each post is saved at once, then waits for one of these before it's sent. */
   queueWaits: [] as Promise<unknown>[],
+  /** Mining, until the test lets it finish. */
+  mined: Promise.resolve() as Promise<unknown>,
+  /** What a relay says to a mined post. */
+  relay: (async () => 'ok') as () => Promise<unknown>,
   /** How each post handed to the scheduler is to be sent. */
   scheduled: [] as object[],
   /** And the last one's tags. */
@@ -104,6 +108,13 @@ vi.mock('$lib/publishQueue', () => ({
   },
   unsentItems: writable([])
 }));
+vi.mock('$lib/powMiner', async () => ({
+  ...((await vi.importActual('$lib/powMiner')) as object),
+  minePow: async (event: { tags: string[][] }) => {
+    await h.mined;
+    return { event: { ...event, tags: [...event.tags, ['nonce', '1', '16']] } };
+  }
+}));
 vi.mock('$lib/relayListCache', () => ({
   getOutboxRelays: async () => [],
   getOutboxRelaysMany: async () => new Map(),
@@ -160,7 +171,7 @@ vi.mock('./host', () => ({
   applyAvatar: vi.fn(),
   dryRunRequested: () => false,
   routeGifSearchThroughApp: () => () => {},
-  composerPool: () => ({ querySync: async () => [], publish: () => [], close: vi.fn() }),
+  composerPool: () => ({ querySync: async () => [], publish: (relays: string[]) => relays.map(() => h.relay()), close: vi.fn() }),
   buildSidecarDeps: () => ({
     activePubkey: () => h.pubkey,
     NT: { nip19: { npubEncode: (pk: string) => `npub1${pk.slice(0, 8)}`, decode: vi.fn() } },
@@ -206,6 +217,7 @@ import {
 } from '$lib/composerDrafts';
 import { deleteReplyDraft, getReplyDraft, saveReplyDraft } from '$lib/replyDraftStore';
 import { revealPost } from '$lib/contentWarning';
+import { forgetSent, sendingPosts } from '$lib/stores/sendingPosts';
 
 (window as unknown as Record<string, unknown>).SidecarI18n = {
   t: (k: string) => k, tn: (k: string) => k, fill: (s: string) => [s]
@@ -2073,6 +2085,96 @@ describe('what Post sends', () => {
     await vi.waitFor(() => expect(h.posted).toHaveLength(1));
     expect(h.posted[0]).toMatchObject({ content: 'For members', mode: 'pantry' });
     expect(h.posted[0].tags).toContainEqual(['content-warning', '']);
+  });
+
+  describe('its preview in the feed', () => {
+    /** Something the test lets happen, or fail, when it's ready. */
+    const later = <T>() => {
+      let done!: (value: T) => void;
+      let fail!: (e: Error) => void;
+      const promise = new Promise<T>((yes, no) => ((done = yes), (fail = no)));
+      return { promise, done, fail };
+    };
+    const previews = () => get(sendingPosts).map((p) => [p.content, p.state, p.pantryOnly]);
+    beforeEach(() => forgetSent(() => true));
+    afterEach(() => {
+      h.sent = { success: true };
+      h.queueWaits.length = 0;
+      h.mined = Promise.resolve();
+      h.relay = async () => 'ok';
+      forgetSent(() => true);
+    });
+    async function post(text: string, pantry: boolean, pow: number | null) {
+      await mount({ tab: 'notes', live: true, initialPow: pow });
+      countdown(false);
+      type(text);
+      if (pantry) {
+        tool('[title="Where this posts"]');
+        el('relay-mode-pantry').click();
+      }
+      el('post').click();
+    }
+
+    for (const pantry of [false, true])
+      it(`says sent only once a relay took it${pantry ? ', and that it is Pantry only' : ''}`, async () => {
+        const relay = later<void>();
+        h.queueWaits.push(relay.promise);
+        await post('Soup', pantry, null);
+        await vi.waitFor(() => expect(previews()).toEqual([['Soup', 'sending', pantry]]));
+        await settle();
+        expect(previews()).toEqual([['Soup', 'sending', pantry]]);
+        relay.done();
+        await vi.waitFor(() => expect(previews()).toEqual([['Soup', 'sent', pantry]]));
+      });
+
+    for (const pantry of [false, true])
+      it(`the same after proof of work${pantry ? ', Pantry only' : ''}`, async () => {
+        const mine = later<void>();
+        const relay = later<string>();
+        h.mined = mine.promise;
+        h.relay = () => relay.promise;
+        await post('Slow soup', pantry, 16);
+        await vi.waitFor(() => expect(previews()).toEqual([['Slow soup', 'mining', pantry]]));
+        mine.done();
+        await vi.waitFor(() => expect(previews()).toEqual([['Slow soup', 'sending', pantry]]));
+        await settle();
+        expect(previews()).toEqual([['Slow soup', 'sending', pantry]]);
+        relay.done('ok');
+        await vi.waitFor(() => expect(previews()).toEqual([['Slow soup', 'sent', pantry]]));
+      });
+
+    it('goes away when the post is refused, or kept for later', async () => {
+      for (const sent of [{ success: false, error: 'No' }, { success: false, queued: true }]) {
+        const relay = later<void>();
+        h.queueWaits.push(relay.promise);
+        h.sent = sent;
+        await post(`Soup ${JSON.stringify(sent)}`, false, null);
+        await vi.waitFor(() => expect(previews()).toHaveLength(1));
+        relay.done();
+        await vi.waitFor(() => expect(previews()).toEqual([]));
+        mounted.splice(0).forEach((handle) => handle.destroy());
+        localStorage.clear();
+      }
+    });
+
+    it('goes away when the mining is stopped, or no relay takes it', async () => {
+      const mine = later<void>();
+      h.mined = mine.promise;
+      await post('Stopped', false, 16);
+      await vi.waitFor(() => expect(previews()).toHaveLength(1));
+      mine.fail(new Error('pow-canceled'));
+      await vi.waitFor(() => expect(previews()).toEqual([]));
+      mounted.splice(0).forEach((handle) => handle.destroy());
+      localStorage.clear();
+
+      const relay = later<string>();
+      h.mined = Promise.resolve();
+      h.relay = () => relay.promise;
+      await post('Refused', false, 16);
+      await vi.waitFor(() => expect(previews()).toEqual([['Refused', 'sending', false]]));
+      relay.fail(new Error('blocked'));
+      await vi.waitFor(() => expect(previews()).toEqual([]));
+    });
   });
 
   it('keeps the time and the relays picked, and gives a new note the usual ones', async () => {

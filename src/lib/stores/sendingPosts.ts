@@ -17,6 +17,8 @@ export interface SendingPost {
   content: string;
   tags: string[][];
   createdAt: number;
+  /** Goes to the Pantry relay alone. */
+  pantryOnly: boolean;
   state: 'mining' | 'sending' | 'sent';
 }
 
@@ -32,10 +34,16 @@ export const sendingPosts = { subscribe: store.subscribe };
 
 /** @param post.createdAt the event's own time, when it has one already. */
 export function addSendingPost(
-  post: Omit<SendingPost, 'id' | 'createdAt'> & { createdAt?: number }
+  post: Omit<SendingPost, 'id' | 'createdAt' | 'pantryOnly'> & {
+    createdAt?: number;
+    pantryOnly?: boolean;
+  }
 ): string {
   const id = `sending-${++counter}`;
-  store.update((all) => [...all, { createdAt: Math.floor(Date.now() / 1000), ...post, id }]);
+  store.update((all) => [
+    ...all,
+    { createdAt: Math.floor(Date.now() / 1000), pantryOnly: false, ...post, id }
+  ]);
   return id;
 }
 

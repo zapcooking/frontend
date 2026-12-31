@@ -7341,7 +7341,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         ev.created_at = template.created_at;
 
         postLabel.textContent = 'Posting…';
-        sendingId = showSending(template, mountOwner || me(), 'sending');
+        sendingId = showSending(template, mountOwner || me(), 'sending', activeRelayMode);
         const result = await publishQueue.publishWithRetry(
           ev,
           activeRelayMode,
@@ -7393,7 +7393,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // event as built). The draft goes only once the relays have the note: a
   // stopped mine or a failed publish leaves it to open again.
   /** The post, dimmed, in the feed behind the composer. A reply written as a note isn't one. */
-  function showSending(template: Record<string, unknown>, pubkey: string, state: 'mining' | 'sending') {
+  function showSending(
+    template: Record<string, unknown>,
+    pubkey: string,
+    state: 'mining' | 'sending',
+    mode: ScheduleRelayMode
+  ) {
     const tags = template.tags as string[][];
     if (tags.some((t) => t[0] === 'e')) return null;
     return addSendingPost({
@@ -7403,6 +7408,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       content: template.content as string,
       tags,
       createdAt: template.created_at as number,
+      pantryOnly: mode === 'pantry',
       state
     });
   }
@@ -7450,7 +7456,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     postLabel.textContent = postLabelText();
     refreshPostState();
     paintDraftsCount();
-    const sendingId = dry ? null : showSending(template, postingOwner, 'mining');
+    const sendingId = dry ? null : showSending(template, postingOwner, 'mining', mode);
     void mineAndPost(
       template, bits, draftId, wasPoll, fingerprint, mode, unsentId, postingOwner, dry, relays, sendingId
     ).finally(() => {

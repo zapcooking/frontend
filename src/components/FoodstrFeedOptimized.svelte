@@ -5533,7 +5533,7 @@
     {/if}
 
     {#if !authorPubkey && filterMode !== 'replies'}
-      <SendingPosts arrived={events} />
+      <SendingPosts arrived={events} pantry={filterMode === 'members'} />
     {/if}
 
     {#if loading}

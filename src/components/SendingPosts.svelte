@@ -19,14 +19,16 @@
 
   export let targets: string[] | null = null;
   export let arrived: { pubkey: string; content: string; created_at?: number }[] = [];
+  /** The Pantry feed: only posts that go to the Pantry alone. Any other feed: only the rest. */
+  export let pantry = false;
   /** Under a reply, on its rail. */
   export let nested = false;
 
-  const isHere = (p: SendingPost, ids: string[] | null) =>
-    ids ? !!p.targetId && ids.includes(p.targetId) : !p.targetId;
+  const isHere = (p: SendingPost, ids: string[] | null, inPantry: boolean) =>
+    ids ? !!p.targetId && ids.includes(p.targetId) : !p.targetId && p.pantryOnly === inPantry;
 
   $: settleSent($sendingPosts, arrived);
-  $: posts = $sendingPosts.filter((p) => p.pubkey === $userPublickey && isHere(p, targets));
+  $: posts = $sendingPosts.filter((p) => p.pubkey === $userPublickey && isHere(p, targets, pantry));
 
   /** A poll's choices, which are in its tags. */
   const options = (p: SendingPost) =>
@@ -34,7 +36,7 @@
       ? []
       : p.tags.filter((t) => t[0] === 'option' || t[0] === 'poll_option').map((t) => t[2]);
 
-  onDestroy(() => forgetSent((p) => isHere(p, targets)));
+  onDestroy(() => forgetSent((p) => isHere(p, targets, pantry)));
 </script>
 
 {#each posts as post (post.id)}
@@ -57,7 +59,8 @@
     </div>
     <div class="leading-normal {nested ? 'text-[14px]' : 'text-[15px]'}">
       <SensitiveCover event={{ tags: post.tags }}>
-        <NoteContent content={post.content} />
+        <!-- Nothing it links to is looked up until it is out: it may still be stopped. -->
+        <NoteContent content={post.content} quiet={post.state !== 'sent'} />
         {#each options(post) as option}
           <div class="sending-option">{option}</div>
         {/each}
