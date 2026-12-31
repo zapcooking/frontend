@@ -1,6 +1,6 @@
 <script lang="ts">
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
-  import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
+  import ZapIcon from './icons/ZapIcon.svelte';
+  import RefreshIcon from './icons/RefreshIcon.svelte';
   import EyeIcon from 'phosphor-svelte/lib/Eye';
   import EyeClosedIcon from 'phosphor-svelte/lib/EyeClosed';
   import DenominatedBalance from './DenominatedBalance.svelte';
@@ -143,7 +143,7 @@
            from the user's backup). -->
       <div class="flex items-center gap-2.5 px-3 py-2.5" aria-live="polite">
         <div class="wallet-orb">
-          <LightningIcon size={13} weight="fill" class="text-white" />
+          <ZapIcon size={13} weight="fill" class="text-white" />
         </div>
         <span
           class="t-shimmer text-sm font-medium"
@@ -156,7 +156,7 @@
       <div class="flex items-center gap-2 px-2.5 py-2">
         <div class="flex items-center gap-2.5 min-w-0 flex-1">
           <div class="wallet-orb flex-shrink-0">
-            <LightningIcon size={13} weight="fill" class="text-white" />
+            <ZapIcon size={13} weight="fill" class="text-white" />
           </div>
           <div class="min-w-0 leading-tight">
             {#if showStableBalance}
@@ -187,7 +187,7 @@
     {:else}
       <div class="flex items-center gap-2.5 px-3 py-2.5">
         <div class="wallet-orb flex-shrink-0">
-          <LightningIcon size={13} weight="fill" class="text-white" />
+          <ZapIcon size={13} weight="fill" class="text-white" />
         </div>
         <span class="text-sm font-medium truncate">Set up a Wallet</span>
       </div>
@@ -218,7 +218,7 @@
         on:click={handleRefresh}
       >
         <span class:animate-spin={balanceLoading}>
-          <ArrowClockwiseIcon size={14} weight="bold" />
+          <RefreshIcon size={14} weight="bold" />
         </span>
       </button>
     </div>
@@ -280,7 +280,7 @@
     width: 26px;
     height: 26px;
     border-radius: 999px;
-    background: linear-gradient(135deg, #ec4700, #f59e0b);
+    background: linear-gradient(135deg, #d43f00, #ea580c);
     flex-shrink: 0;
   }
 

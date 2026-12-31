@@ -62,6 +62,8 @@ const makeFeed = new Function(
   // Signatures and missing notes are repostedNote.test.ts; here every copy is good.
   const signedCopy = (e) => (e.content ? JSON.parse(e.content) : null);
   const repostOriginals = { get: () => null, clear() {} };
+  const olderReposts = new Set();
+  let listOpenedAt = 0;
   const debouncedBatchProcess = () => { events = [...pendingEvents, ...events]; pendingEvents = []; settle(); };
   const passesFeedFilters = (e) => !isMuted(e);
   const settle = () => { if ($muteListStore.muteList || $hiddenPosts.size) events = withoutHidden(events); };

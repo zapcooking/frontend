@@ -12,6 +12,12 @@ describe('GET /api/bites/hidden', () => {
     expect(await res.json()).toEqual({ version: 1, ...HIDDEN_BITES });
   });
 
+  it('lists the two accounts hidden from Bites only', async () => {
+    const { pubkeys } = await (await get()).json();
+    expect(pubkeys).toContain('ddc82ccd725f6af3576f5e236c3ae9fc07519a9caee8c4369030d75a52b7e377');
+    expect(pubkeys).toContain('162cea5879eac84cd9054afb298a89503863ce7676e315ef328f9c58605d9499');
+  });
+
   it('carries entries of all three kinds', async () => {
     const list = {
       pubkeys: ['a'.repeat(64)],

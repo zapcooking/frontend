@@ -97,6 +97,8 @@ const makeFeed = new Function(
   `const $ndk = undefined, isDestroyed = false, events = [], pendingEvents = [];
   let filterMode = 'following', authorPubkey, authorScope = 'all';
   let followedPubkeysForRealtime = [], muted = [];
+  // Where a repost goes is olderReposts.test.ts.
+  const listOpenedAt = 0, olderReposts = new Set();
   const seenEventIds = new Set(), includeEventCache = new Map(), noteCopies = new NoteCopies();
   const debouncedBatchProcess = () => events.push(...pendingEvents.splice(0));
   const isReply = (e) => e.kind === 1 && e.tags.some((t) => t[0] === 'e');

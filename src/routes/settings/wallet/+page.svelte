@@ -6,7 +6,7 @@
   import { lightningAddress, walletInitialized } from '$lib/spark';
   import { userPublickey } from '$lib/nostr';
   import Button from '../../../components/Button.svelte';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../../../components/icons/ZapIcon.svelte';
   import WalletIcon from 'phosphor-svelte/lib/Wallet';
   import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRight';
 
@@ -35,7 +35,7 @@
       style="background-color: var(--color-input-bg); border: 1px solid var(--color-input-border);"
     >
       <div class="flex items-center gap-3 mb-2">
-        <LightningIcon size={24} weight="fill" class="text-amber-500" />
+        <ZapIcon size={24} weight="fill" class="text-amber-500" />
         <span class="font-medium" style="color: var(--color-text-primary)">Connected Wallet</span>
       </div>
       <div class="ml-9 space-y-1">

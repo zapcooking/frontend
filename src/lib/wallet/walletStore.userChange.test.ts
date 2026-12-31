@@ -46,6 +46,8 @@ vi.mock('$lib/encryptionService', () => ({
   encrypt: vi.fn(async () => ({ ciphertext: 'ciphertext', method: 'nip44' })),
   canCreateNostrBackup: vi.fn(() => false),
   getNostrBackupBlocker: vi.fn(() => null),
+  hasEncryptionSupport: vi.fn(() => false),
+  getBestEncryptionMethod: vi.fn(() => null),
   noteLegacyMigration: vi.fn()
 }));
 
@@ -171,5 +173,24 @@ describe('wallet state on a user change', () => {
 
     expect(get(storeMod.wallets)).toEqual([]);
     expect(storeMod.hasPersistedWallets()).toBe(false);
+  });
+
+  it("the previous account's unsettled rows are not saved again with the next payment", async () => {
+    seedSwitchedAccount();
+    (globalThis as any).window = { addEventListener() {}, location: { hostname: 'made.up' } };
+    const row = { type: 'outgoing' as const, amount: 1, timestamp: 1, walletId: 1 };
+    store.set(
+      'zapcooking_pending_transactions',
+      JSON.stringify([{ ...row, id: 'old', unsettled: true }])
+    );
+    const manager = await import('./walletManager');
+    const cleanup = await import('$lib/sessionCleanup');
+    expect(get(manager.pendingTransactions)).toHaveLength(1);
+
+    expect(cleanup.clearAccountDataForUserChange(NEW)).toBe(true);
+    expect(get(manager.pendingTransactions)).toEqual([]);
+    manager.addPendingTransaction({ ...row, id: 'new' });
+    const saved = JSON.parse(store.get('zapcooking_pending_transactions')!);
+    expect(saved.map((tx: { id: string }) => tx.id)).toEqual(['new']);
   });
 });

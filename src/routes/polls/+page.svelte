@@ -11,8 +11,7 @@
   import CommentThread from '../../components/comments/CommentThread.svelte';
   import { formatDistanceToNow } from 'date-fns';
   import { nip19 } from 'nostr-tools';
-  import { goto } from '$app/navigation';
-  import { eventPath } from '$lib/utils/eventUrl';
+  import { openNote } from '$lib/shownNotes';
   import { hiddenPosts } from '$lib/deletedPosts';
   import PostActionsMenu from '../../components/PostActionsMenu.svelte';
 
@@ -53,7 +52,7 @@
 
   function navigateToNote(event: NDKEvent) {
     try {
-      goto(eventPath(event));
+      void openNote(event);
     } catch {}
   }
 
@@ -287,7 +286,7 @@
   .zap-poll-badge {
     font-size: 0.6875rem;
     font-weight: 600;
-    color: #facc15;
+    color: var(--color-warning);
     background: rgba(250, 204, 21, 0.1);
     padding: 0.0625rem 0.375rem;
     border-radius: 9999px;

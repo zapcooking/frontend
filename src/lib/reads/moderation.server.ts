@@ -27,6 +27,7 @@ import {
 	mergeReadsLists,
 	normalizeForScan
 } from './moderation';
+import { readReportApp, type ReportApp } from './reportApp';
 
 const HIT_EVENT_KINDS = new Set([30023, 35000]);
 const MAX_HIT_EVENT_BYTES = 512 * 1024;
@@ -63,6 +64,8 @@ export interface ReadsReviewLog {
 	naddr: string;
 	/** The address is known to be this post's ($lib/reads/reportedAddress). */
 	addressChecked?: boolean;
+	/** Which of our apps it came from, when it said so. */
+	app?: ReportApp;
 	matchedTerm?: string;
 	field?: string;
 	reason?: string;
@@ -266,6 +269,7 @@ function sanitizeLog(input: Partial<ReadsReviewLog>, ipHash: string): ReadsRevie
 		pubkey,
 		naddr,
 		...(naddr && input.addressChecked ? { addressChecked: true } : {}),
+		app: readReportApp(input.app),
 		matchedTerm: typeof input.matchedTerm === 'string' ? input.matchedTerm.slice(0, 64) : undefined,
 		field: typeof input.field === 'string' ? input.field.slice(0, 32) : undefined,
 		reason: typeof input.reason === 'string' ? input.reason.slice(0, 32) : undefined,
@@ -278,20 +282,21 @@ function sanitizeLog(input: Partial<ReadsReviewLog>, ipHash: string): ReadsRevie
 /** What a row's key carries, so the queue can be put together without reading every row. */
 export type ReadsReviewSummary = Pick<
 	ReadsReviewLog,
-	'kind' | 'eventId' | 'pubkey' | 'naddr' | 'addressChecked' | 'reason'
+	'kind' | 'eventId' | 'pubkey' | 'naddr' | 'addressChecked' | 'app' | 'reason'
 > & { note: boolean };
 
 /** KV refuses more than this, and then the report would be lost. */
 const MAX_SUMMARY_BYTES = 1024;
 
 export function summarizeReview(log: ReadsReviewLog): ReadsReviewSummary {
-	const { kind, eventId, pubkey, naddr, addressChecked, reason } = log;
+	const { kind, eventId, pubkey, naddr, addressChecked, app, reason } = log;
 	return {
 		kind,
 		eventId,
 		pubkey,
 		naddr,
 		...(addressChecked && { addressChecked }),
+		...(app && { app }),
 		reason,
 		note: !!log.details
 	};
@@ -303,8 +308,8 @@ export function summarizeReview(log: ReadsReviewLog): ReadsReviewSummary {
  * Every report is its own row, so reports that arrive together can't overwrite each other
  * and none is dropped as a repeat: reportQueue.server.ts counts them.
  *
- * An urgent report keeps only the post's id, its author, the reason, the note and the
- * time. It has no expiry: how long to keep one is for Seth and a lawyer to decide.
+ * An urgent report keeps only the post's id, its author, the reason, the note, the
+ * app it came from and the time. It has no expiry: how long to keep one is for Seth and a lawyer to decide.
  */
 export async function recordReadsReview(
 	kv: ReadsModerationKV,

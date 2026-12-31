@@ -2,20 +2,19 @@
   import { onMount, onDestroy, createEventDispatcher } from 'svelte';
   import { ndk, userPublickey } from '$lib/nostr';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
-  import { goto } from '$app/navigation';
-  import { eventPath } from '$lib/utils/eventUrl';
+  import { openNote } from '$lib/shownNotes';
   import { formatAmount } from '$lib/utils';
   import { getEngagementStore, fetchEngagement, loadOwnReactions } from '$lib/engagementCache';
   import { publishReaction, canPublishReaction } from '$lib/reactions/publishReaction';
   import { requireAuth } from '$lib/auth/requireAuth';
   import EmojiReactionPicker from './Reactions/EmojiReactionPicker.svelte';
   import FullEmojiPicker from './Reactions/FullEmojiPicker.svelte';
-  import HeartIcon from 'phosphor-svelte/lib/Heart';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
-  import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
+  import HeartIcon from './icons/HeartIcon.svelte';
+  import ZapIcon from './icons/ZapIcon.svelte';
+  import CommentIcon from './icons/CommentIcon.svelte';
   import ZapModal from './ZapModal.svelte';
   import { profileFor } from '$lib/profileStore';
-  import { canOfferZapToProfile } from '$lib/zapOffer';
+  import { canOfferZapToProfile, isSelfZap } from '$lib/zapOffer';
 
   export let event: NDKEvent;
   export let compact: boolean = false;
@@ -37,6 +36,7 @@
   // address — the zap would fail at send (same gate as note cards).
   $: authorProfileState = event.pubkey ? profileFor(event.pubkey) : null;
   $: zapOffered = canOfferZapToProfile($authorProfileState);
+  $: isOwn = isSelfZap(event.pubkey, $userPublickey);
 
   onMount(() => {
     fetchEngagement($ndk, event, $userPublickey);
@@ -129,7 +129,7 @@
 
   function handleReplyClick() {
     // Navigate to the note's thread page
-    goto(eventPath(event));
+    void openNote(event);
   }
 </script>
 
@@ -154,8 +154,15 @@
 
   <!-- Zap Button -->
   {#if zapOffered}
-    <button type="button" class="action-btn" on:click={openZapModal} title="Send zap">
-      <LightningIcon
+    <button
+      type="button"
+      class="action-btn"
+      class:opacity-50={isOwn && !($store.zaps.totalAmount > 0)}
+      on:click={openZapModal}
+      disabled={isOwn}
+      title={isOwn ? "You can't zap your own comment" : 'Send zap'}
+    >
+      <ZapIcon
         size={compact ? 16 : 18}
         weight={$store.zaps.userZapped ? 'fill' : 'regular'}
         class="icon {$store.zaps.totalAmount > 0 ? 'text-yellow-500' : ''}"
@@ -171,7 +178,7 @@
   <!-- Reply Button -->
   {#if showReplyButton}
     <button type="button" class="action-btn" on:click={handleReplyClick} title="Reply to this note">
-      <ChatCircleIcon size={compact ? 16 : 18} weight="regular" class="icon" />
+      <CommentIcon size={compact ? 16 : 18} weight="regular" class="icon" />
       <span class="count">
         {#if $store.loading}<span class="opacity-0">0</span>{:else}{$store.comments.count}{/if}
       </span>
@@ -232,7 +239,7 @@
     color: var(--color-caption);
   }
 
-  .action-btn:hover {
+  .action-btn:hover:not(:disabled) {
     background-color: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
     color: var(--color-text-primary);
   }
@@ -245,7 +252,11 @@
     color: var(--color-text-secondary);
   }
 
-  .action-btn:hover :global(.icon) {
+  .action-btn:disabled {
+    cursor: default;
+  }
+
+  .action-btn:hover:not(:disabled) :global(.icon) {
     color: var(--color-text-primary);
   }
 

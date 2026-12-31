@@ -2,6 +2,7 @@
   import { updateFollows, followErrorMessage } from '$lib/followUpdate';
   import { requireAuth, isSignedIn } from '$lib/auth/requireAuth';
   import { showToast } from '$lib/toast';
+  import { zapMayStillGoThrough } from '$lib/zapPending';
   import { ndk, userPublickey, userProfilePictureOverride } from '$lib/nostr';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import type { NDKFilter, NDKUser, NDKUserProfile } from '@nostr-dev-kit/ndk';
@@ -18,11 +19,11 @@
   import LiveBadge from '../../../../components/streams/LiveBadge.svelte';
   import CustomName from '../../../../components/CustomName.svelte';
   import Button from '../../../../components/Button.svelte';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../../../../components/icons/ZapIcon.svelte';
   import CopyIcon from 'phosphor-svelte/lib/Copy';
   import CheckIcon from 'phosphor-svelte/lib/Check';
   import UserPlusIcon from 'phosphor-svelte/lib/UserPlus';
-  import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
+  import CommentIcon from '../../../../components/icons/CommentIcon.svelte';
   import SpeakerSlashIcon from 'phosphor-svelte/lib/SpeakerSlash';
   import SpeakerSimpleSlashIcon from 'phosphor-svelte/lib/SpeakerSimpleSlash';
   import UsersIcon from 'phosphor-svelte/lib/Users';
@@ -40,6 +41,8 @@
   import FoodstrFeedOptimized from '../../../../components/FoodstrFeedOptimized.svelte';
   import ShareMyRecipesAction from '../../../../components/ShareMyRecipesAction.svelte';
   import FloppyDiskIcon from 'phosphor-svelte/lib/FloppyDisk';
+  import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
+  import { SENSITIVE_LABEL, isCovered, revealedPosts } from '$lib/contentWarning';
   import PlayIcon from 'phosphor-svelte/lib/Play';
   import { onMount, onDestroy } from 'svelte';
   import { RECIPE_TAGS, isHiddenRecipeEvent } from '$lib/consts';
@@ -1343,7 +1346,7 @@
       isZapping = true;
       const result = await sendOneTapZap(user);
       isZapping = false;
-      if (!result.success) {
+      if (!result.success && !zapMayStillGoThrough(result)) {
         // Fallback to modal on failure
         zapModal = true;
       }
@@ -1699,7 +1702,7 @@
                 disabled={isZapping}
                 aria-label="Zap user"
               >
-                <LightningIcon size={20} weight="fill" class="text-white" />
+                <ZapIcon size={20} weight="fill" class="text-white" />
               </button>
             {/if}
 
@@ -1711,7 +1714,7 @@
                 style="color: var(--color-text-primary)"
                 aria-label="Send message"
               >
-                <ChatCircleIcon size={20} weight="bold" />
+                <CommentIcon size={20} weight="bold" />
               </a>
             {/if}
 
@@ -2128,7 +2131,12 @@
       <div class="media-grid">
         {#each shownMedia as item}
           <a href={getMediaEventUrl(item.event)} class="media-tile">
-            {#if item.type === 'video'}
+            {#if isCovered(item.event, $revealedPosts)}
+              <div class="media-tile-covered">
+                <EyeSlashIcon size={24} aria-hidden="true" />
+                {SENSITIVE_LABEL}
+              </div>
+            {:else if item.type === 'video'}
               <video
                 src={item.url}
                 class="media-tile-img"
@@ -2461,6 +2469,21 @@
     display: flex;
     align-items: center;
     justify-content: center;
+  }
+
+  .media-tile-covered {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    width: 100%;
+    height: 100%;
+    padding: 0.5rem;
+    font-size: 0.75rem;
+    text-align: center;
+    color: var(--color-text-secondary);
+    background: var(--color-bg-secondary);
   }
 
   .media-tile-skeleton {

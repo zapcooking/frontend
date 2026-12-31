@@ -32,6 +32,8 @@
     monoReplyContext,
     monoRecipeDraftId,
     monoComposerDraftId,
+    monoSwitch,
+    switchMonoReplyQuote,
     clearMonoQuotedNote,
     type MonoReplyContext
   } from '$lib/monoComposerStore';
@@ -152,6 +154,7 @@
       const initialSchedulePreset = get(monoSchedulePreset);
       const initialRelayMode = get(monoRelayMode);
       const replyContext = get(monoReplyContext);
+      const switched = get(monoSwitch);
       const initialRecipeDraftReq = get(monoRecipeDraftId);
       const initialComposerDraftReq = get(monoComposerDraftId);
       mountedReplyContext = replyContext;
@@ -176,6 +179,10 @@
         replyContext,
         initialRecipeDraftId: initialRecipeDraftReq,
         initialComposerDraftId: initialComposerDraftReq,
+        initialSend: switched?.send,
+        initialPow: switched?.pow,
+        quoteWasReply: switched && 'from' in switched ? switched.from : null,
+        onSwitch: switchMonoReplyQuote,
         expanded: get(composerExpanded),
         onExpandedChange: (on) => composerExpanded.set(on),
         onClose: handleClose,

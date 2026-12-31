@@ -549,7 +549,7 @@
     transform: translateX(-50%);
     padding: 2px 10px;
     border-radius: 9999px;
-    background: rgba(0, 0, 0, 0.4);
+    background: rgba(0, 0, 0, 0.65);
     color: #fff;
     font-size: 0.75rem;
     font-weight: 600;

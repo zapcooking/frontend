@@ -7,7 +7,7 @@
   import PlayIcon from 'phosphor-svelte/lib/Play';
   import ImageIcon from 'phosphor-svelte/lib/Image';
   import UploadIcon from 'phosphor-svelte/lib/UploadSimple';
-  import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+  import RefreshIcon from './icons/RefreshIcon.svelte';
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
   import AltTextEditorModal from './AltTextEditorModal.svelte';
 
@@ -230,7 +230,7 @@
     <div class="text-center">
       {#if isUploading}
         <div class="flex flex-col items-center gap-2">
-          <ArrowsClockwiseIcon size={32} class="animate-spin text-primary" />
+          <RefreshIcon size={32} class="animate-spin text-primary" />
           <p class="text-sm text-caption">{uploadProgress}</p>
         </div>
       {:else}

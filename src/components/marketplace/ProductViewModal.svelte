@@ -12,7 +12,7 @@
 	import CloudArrowDownIcon from 'phosphor-svelte/lib/CloudArrowDown';
 	import MapPinIcon from 'phosphor-svelte/lib/MapPin';
 	import TagIcon from 'phosphor-svelte/lib/Tag';
-	import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
+	import CommentIcon from '../icons/CommentIcon.svelte';
 	import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
 	import CustomAvatar from '../CustomAvatar.svelte';
 	import CustomName from '../CustomName.svelte';
@@ -204,7 +204,7 @@
 			>
 				<Button on:click={openMessageModal} class="w-full mt-2" slot="success-extra">
 					<span class="flex items-center justify-center gap-2">
-						<ChatCircleIcon size={18} weight="fill" />
+						<CommentIcon size={18} weight="fill" />
 						Message seller with order details
 					</span>
 				</Button>
@@ -233,7 +233,7 @@
 					class="w-full py-3 rounded-lg text-sm font-medium transition-all flex items-center justify-center gap-2"
 					style="border: 1.5px solid color-mix(in srgb, var(--color-primary) 40%, transparent); color: var(--color-primary); background-color: color-mix(in srgb, var(--color-primary) 10%, transparent);"
 				>
-					<ChatCircleIcon size={18} weight="fill" />
+					<CommentIcon size={18} weight="fill" />
 					Message seller
 				</button>
 			</div>

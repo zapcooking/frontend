@@ -1,4 +1,6 @@
 /** What /admin/reads-moderation shows, as its API sends it. */
+import type { ReportApp } from './reportApp';
+
 export interface ReportNote {
   at: string;
   reason: string;
@@ -17,6 +19,8 @@ export interface ReportedItem {
   /** How many reports, in all and for each reason. */
   count: number;
   reasons: Record<string, number>;
+  /** For each app. Reports that didn't say are only in `count`. */
+  apps: Partial<Record<ReportApp, number>>;
   first: string;
   last: string;
   notes: ReportNote[];

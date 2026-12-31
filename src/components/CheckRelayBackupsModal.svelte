@@ -4,7 +4,7 @@
   import XCircleIcon from 'phosphor-svelte/lib/XCircle';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
   import CloudCheckIcon from 'phosphor-svelte/lib/CloudCheck';
-  import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
+  import RefreshIcon from './icons/RefreshIcon.svelte';
   import { checkRelayBackups as checkSparkRelayBackups, type RelayBackupStatus } from '$lib/spark';
   import { checkRelayBackups as checkNwcRelayBackups } from '$lib/wallet/nwcBackup';
 
@@ -89,7 +89,7 @@
         <div class="flex items-center gap-2">
           {#if backupCount === totalCount}
             <CheckCircleIcon size={20} class="text-green-500" weight="fill" />
-            <span class="font-medium text-green-600">Backup found on all {totalCount} relays</span>
+            <span class="font-medium text-[var(--color-success)]">Backup found on all {totalCount} relays</span>
           {:else if backupCount > 0}
             <WarningIcon size={20} class="text-amber-500" weight="fill" />
             <span class="font-medium" style="color: var(--color-text-primary);">
@@ -139,7 +139,7 @@
         on:click={checkBackups}
         disabled={isLoading}
       >
-        <ArrowClockwiseIcon size={16} class={isLoading ? 'animate-spin' : ''} />
+        <RefreshIcon size={16} class={isLoading ? 'animate-spin' : ''} />
         Refresh
       </button>
 

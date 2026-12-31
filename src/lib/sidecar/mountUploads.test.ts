@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { bottomDockOccupied } from '$lib/stores/bottomDock';
 import { get, writable } from 'svelte/store';
 
 // What an upload brings back goes to the draft it was started in, whatever is on
@@ -13,6 +14,8 @@ const h = vi.hoisted(() => ({
   /** Held until the test lets the signer answer. */
   signer: Promise.resolve() as Promise<unknown>,
   asked: 0,
+  /** The signature itself, for each event asked about. */
+  sign: (async () => 'f'.repeat(128)) as () => Promise<string>,
   /** The relay copy's deletion, held until the test lets it finish. */
   blank: Promise.resolve(1) as Promise<number>,
   syncs: false,
@@ -25,11 +28,15 @@ const h = vi.hoisted(() => ({
   sent: { success: true } as Record<string, unknown>,
   /** Notes and polls handed to the publish queue. */
   posted: [] as Array<{ content: string; tags: string[][]; mode: string }>,
+  /** Set: each post is saved at once, then waits for one of these before it's sent. */
+  queueWaits: [] as Promise<unknown>[],
   /** How each post handed to the scheduler is to be sent. */
   scheduled: [] as object[],
   /** And the last one's tags. */
   scheduledTags: [] as string[][],
   gaveUp: (_address: string) => {},
+  /** The draft the queue deletes once the recipe is sent, if it is still as it was. */
+  queuedDraft: undefined as { id: string; updatedAt: number } | undefined,
   /** The recipe and article drafts on relays, and whether they could be read. */
   remote: [] as unknown[],
   readable: true,
@@ -45,7 +52,10 @@ vi.mock('$lib/nostr', () => ({
   ndk: writable({
     fetchEvent: async () => null,
     fetchEvents: async () => new Set(),
-    signer: { user: async () => ({ pubkey: h.pubkey }) },
+    signer: { user: async () => ({ pubkey: h.pubkey }), sign: () => h.sign() },
+    assertSigner: () => {},
+    getUser: (who: { pubkey: string }) => ({ ...who, fetchProfile: async () => null }),
+    debug: { extend: () => () => {} },
     pool: { relays: new Map() }
   }),
   ndkReady: Promise.resolve(),
@@ -81,20 +91,30 @@ vi.mock('$lib/publishQueue', () => ({
       h.gaveUp = tell;
       return () => {};
     },
-    publishWithRetry: async (event: { pubkey: string; content: string; tags: string[][] }, mode: string) => {
+    publishWithRetry: async (event: { pubkey: string; content: string; tags: string[][] }, mode: string, draft?: { id: string; updatedAt: number }, _replaces?: string[], onSaved?: () => void) => {
       event.pubkey = h.pubkey;
+      h.queuedDraft = draft;
       h.posted.push({ content: event.content, tags: event.tags, mode });
+      if (h.queueWaits.length) {
+        onSaved?.();
+        await h.queueWaits.shift();
+      }
       return h.sent;
     }
-  }
+  },
+  unsentItems: writable([])
 }));
 vi.mock('$lib/relayListCache', () => ({
   getOutboxRelays: async () => [],
   getOutboxRelaysMany: async () => new Map(),
   relayListCache: { get: async () => null }
 }));
-vi.mock('$lib/nip65Routing', () => ({ resolveAuthorRelayHint: async () => null }));
-vi.mock('$lib/relayHints', () => ({ observedEventRelays: new Map() }));
+vi.mock('$lib/nip65Routing', () => ({
+  resolveAuthorRelayHint: async () => null,
+  resolveAuthorRelayHints: async () => new Map(),
+  buildInboxAwareRelaySet: async () => null
+}));
+vi.mock('$lib/relayHints', () => ({ observedEventRelays: () => [], replyHintAuthors: () => [], lookupRelayHint: () => '' }));
 vi.mock('$lib/mediaUpload', () => ({
   uploadImage: (_ndk: unknown, file: File) =>
     new Promise((done, fail) => h.uploads.push({ name: file.name, done, fail }))
@@ -148,12 +168,15 @@ vi.mock('./host', () => ({
     cachedProfile: () => null,
     applyAvatar: vi.fn(),
     shortNpub: (npub: string) => npub,
-    fetchPreviewProfile: async () => null
+    fetchPreviewProfile: async () => null,
+    call: async (msg: { event: object }) => ({ ...msg.event, id: 'c'.repeat(64), sig: await h.sign() })
   })
 }));
 
+import { openedUnchecked } from '$lib/recipeBasis';
 import { mountMonoComposer, type MountOptions } from './mount';
 import { userPublickey } from '$lib/nostr';
+import { unsentItems } from '$lib/publishQueue';
 import { draftsStore as recipes, initializeDraftStore, saveDraft as saveRecipe, syncDrafts as syncRecipes } from '$lib/draftStore';
 import {
   deleteDraft as deleteArticle,
@@ -166,10 +189,23 @@ import { currentDraftId } from '../../components/reads/articleDraftStore';
 import { createEmptyDraft } from '$lib/articleEditor';
 import { createEmptyRecipeState } from './recipeBridge';
 import { nip19 } from 'nostr-tools';
+import { NDKEvent } from '@nostr-dev-kit/ndk';
+import { SIGNER_WAIT_MS } from '$lib/signerWait';
 import { NOTE_DRAFT, RECIPE_DRAFTS, draftKey } from '$lib/draftStorage';
 import { restoreForComposer } from '$lib/scheduledList';
-import { contentSum, loadDrafts as loadNotes, storeDrafts as storeNotes, type ComposerDraft } from '$lib/composerDrafts';
+import {
+  COMPOSER_SEEN_KEY,
+  contentSum,
+  createDraftSync,
+  loadDrafts as loadNotes,
+  restoredSince,
+  storeDrafts as storeNotes,
+  useDraftScope,
+  wordsSum,
+  type ComposerDraft
+} from '$lib/composerDrafts';
 import { deleteReplyDraft, getReplyDraft, saveReplyDraft } from '$lib/replyDraftStore';
+import { revealPost } from '$lib/contentWarning';
 
 (window as unknown as Record<string, unknown>).SidecarI18n = {
   t: (k: string) => k, tn: (k: string) => k, fill: (s: string) => [s]
@@ -213,11 +249,21 @@ const full = {
   tags: [{ title: 'Bread' }], summary: 'Good', preptime: '1', cooktime: '1', servings: '2',
   ingredients: ['flour'], directions: ['bake']
 };
+/** Review a recipe or a Read, then publish it: once Publish can't be the other half of a double-click. */
+async function reviewAndPublish() {
+  const post = container.querySelector<HTMLButtonElement>('[data-mono="post"]')!;
+  post.click();
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  const { now } = Date;
+  const later = vi.spyOn(Date, 'now').mockImplementation(() => now() + 1000);
+  post.click();
+  later.mockRestore();
+}
 async function publishRecipe() {
   const title = container.querySelector<HTMLInputElement>('.mono-lf-title')!;
   title.value = 'Better bread';
   title.dispatchEvent(new Event('input', { bubbles: true }));
-  container.querySelector<HTMLButtonElement>('[data-mono="post"]')!.click();
+  await reviewAndPublish();
 }
 
 describe('an upload and its draft', () => {
@@ -433,15 +479,14 @@ describe('the composer', () => {
       onPostingChange: (on) => posting.push(on),
       onTabChange: (tab) => tabs.push(tab)
     });
-    const post = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Publish')!;
-    post.click();
-    post.click();
+    await reviewAndPublish();
+    container.querySelector<HTMLButtonElement>('[data-mono="post"]')!.click();
     await vi.waitFor(() => expect(h.asked).toBe(1));
     expect(posting).toEqual([true]);
     tabs.length = 0;
     handle.setTab('notes');
     await settle();
-    expect(body()).not.toBeNull();
+    expect(container.querySelector('.mono-read-preview')).not.toBeNull();
     expect(tabs).toEqual(['reads']);
     handle.destroy();
     answer();
@@ -533,24 +578,213 @@ describe('the composer', () => {
     expect(get(articles).map((d) => [d.id === id, d.content])).toEqual([[false, 'New words']]);
   });
 
-  it('lets you leave once a change to a published recipe is queued, and hears if it fails', async () => {
+  const post = () => container.querySelector<HTMLButtonElement>('[data-mono="post"]')!;
+  const back = () => container.querySelector<HTMLButtonElement>('[data-mono="review-back"]')!;
+  const titleField = () => container.querySelector<HTMLInputElement>('.mono-lf-title');
+
+  /** What a reload finds: storage as it is now, with nothing on the page saving on its way out. */
+  const storedRecipes = () =>
+    JSON.parse(localStorage.getItem(draftKey(RECIPE_DRAFTS, h.pubkey)) ?? '[]') as Array<{
+      id: string; title: string; address?: string; publishedAt?: number; images: string[];
+    }>;
+  const ownRecipe = () => ({
+    ...full, isFork: true, publishedAt: 1700000000, address: `30023:${h.pubkey}:bread-1`
+  });
+
+  it('keeps changes to a published recipe while a signing app is asked', async () => {
+    h.signer = Promise.resolve();
+    let answer!: (sig: string) => void;
+    h.sign = () => new Promise((done) => (answer = done));
+    try {
+      let draft: string | null = null;
+      await mount({
+        tab: 'recipes', lockedTab: 'recipes', live: true,
+        initialRecipeState: ownRecipe(), onRecipeDraftChange: (id) => (draft = id)
+      });
+      await publishRecipe();
+      await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+      // The browser unloads the page here. It's opened again as the same recipe, not a new one.
+      const [stored] = storedRecipes();
+      expect(stored).toMatchObject({
+        id: draft, title: 'Better bread', address: `30023:${h.pubkey}:bread-1`, publishedAt: 1700000000
+      });
+      h.posted.length = 0;
+      h.sent = { success: true };
+      answer('f'.repeat(128));
+      await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+      expect(h.posted[0].tags).toContainEqual(['d', 'bread-1']);
+      await vi.waitFor(() => expect(storedRecipes()).toEqual([]));
+    } finally {
+      h.sign = async () => 'f'.repeat(128);
+    }
+  });
+
+  it("keeps changes to someone else's recipe at an address of your own", async () => {
+    h.signer = Promise.resolve();
+    h.sent = { success: true };
+    h.posted.length = 0;
+    const theirs = `30023:${'b'.repeat(64)}:bread-1`;
+    await mount({
+      tab: 'recipes', lockedTab: 'recipes', live: true, initialRecipeState: { ...ownRecipe(), address: theirs }
+    });
+    const title = container.querySelector<HTMLInputElement>('.mono-lf-title')!;
+    title.value = 'My bread';
+    title.dispatchEvent(new Event('input', { bubbles: true }));
+    title.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true }));
+    const { address } = storedRecipes()[0];
+    expect(address).toMatch(new RegExp(`^30023:${h.pubkey}:`));
+    await reviewAndPublish();
+    await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+    expect(h.posted[0].tags).toContainEqual(['d', address!.split(':')[2]]);
+  });
+
+  it('keeps the draft of a change to a published recipe that is queued, and hears if it fails', async () => {
     h.signer = Promise.resolve();
     h.sent = { success: false, queued: true };
     let naddr = '';
-    const handle = await mount({
+    await mount({
       tab: 'recipes', lockedTab: 'recipes', live: true,
-      initialRecipeState: { ...full, isFork: true },
+      initialRecipeState: ownRecipe(),
       onRecipePublished: (done) => (naddr = done.naddr)
     });
-    const publishing = publishRecipe();
-    expect(handle.hasUnsavedFork()).toBe(true);
-    await publishing;
+    await publishRecipe();
     await vi.waitFor(() => expect(naddr).not.toBe(''));
-    expect(handle.hasUnsavedFork()).toBe(false);
-    const { data } = nip19.decode(naddr) as { data: { identifier: string } };
-    h.gaveUp(`30023:${h.pubkey}:${data.identifier}`);
-    expect(handle.hasUnsavedFork()).toBe(true);
-    expect(container.textContent).toContain('Your changes are still here');
+    expect(h.queuedDraft?.id).toBe(storedRecipes()[0].id);
+    h.gaveUp(`30023:${h.pubkey}:bread-1`);
+    expect(container.textContent).toContain("It's saved in your drafts");
+    h.sent = { success: true };
+  });
+
+  it('keeps which version a change is based on, and whether a newer one was looked for', async () => {
+    const basis = { version: { id: 'v1', at: 1700000000 } };
+    const handle = await mount({
+      tab: 'recipes', lockedTab: 'recipes', initialRecipeState: { ...ownRecipe(), basis, unchecked: true }
+    });
+    const change = () => {
+      const title = container.querySelector<HTMLInputElement>('.mono-lf-title')!;
+      title.value = 'Better bread';
+      title.dispatchEvent(new Event('input', { bubbles: true }));
+      title.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true }));
+    };
+    change();
+    const [stored] = storedRecipes();
+    expect(stored).toMatchObject({ basis });
+    expect(openedUnchecked.has(stored.id)).toBe(true);
+    // Another recipe started in the same editor has nothing to look for.
+    handle.showDrafts();
+    container.querySelector<HTMLButtonElement>('.mono-drafts-new')!.click();
+    change();
+    const other = storedRecipes().find((d) => d.id !== stored.id)!;
+    expect(openedUnchecked.has(other.id)).toBe(false);
+  });
+
+  it("says so when the browser can't store a recipe, and leaves the address until it can", async () => {
+    const told: (string | null)[] = [];
+    await mount({
+      tab: 'recipes', lockedTab: 'recipes', initialRecipeState: ownRecipe(), onRecipeDraftChange: (id) => told.push(id)
+    });
+    told.length = 0;
+    const type = (value: string) => {
+      const title = container.querySelector<HTMLInputElement>('.mono-lf-title')!;
+      title.value = value;
+      title.dispatchEvent(new Event('input', { bubbles: true }));
+      title.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true }));
+    };
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    try {
+      type('Better bread');
+      expect(container.textContent).toContain('Could not save');
+      expect(h.toasts.map(String).join()).not.toContain('Draft saved');
+      expect(told).toEqual([]);
+    } finally {
+      full.mockRestore();
+    }
+    type('Best bread');
+    expect(container.textContent).not.toContain('Could not save');
+    expect(told).toEqual([storedRecipes()[0].id]);
+  });
+
+  it('makes no draft of a published recipe that was only looked at', async () => {
+    const handle = await mount({ tab: 'recipes', lockedTab: 'recipes', initialRecipeState: ownRecipe() });
+    container.querySelector<HTMLButtonElement>('[data-mono="subtab-preview"]')!.click();
+    handle.showDrafts();
+    container.querySelector<HTMLButtonElement>('.mono-drafts-new')!.click();
+    handle.destroy();
+    expect(storedRecipes()).toEqual([]);
+  });
+
+  it('keeps a picture that arrives after a published recipe was left', async () => {
+    const handle = await mount({ tab: 'recipes', lockedTab: 'recipes', initialRecipeState: ownRecipe() });
+    choose(recipePicker(), picture('late.jpg'));
+    handle.destroy();
+    h.uploads.find((u: { name: string }) => u.name === 'late.jpg')!.done('https://cdn.example/new.jpg');
+    await vi.waitFor(() =>
+      expect(storedRecipes()[0]?.images).toEqual(['https://cdn.example/b.jpg', 'https://cdn.example/new.jpg'])
+    );
+  });
+
+  it('leaves a queued recipe as it was sent, so the queue can delete its draft', async () => {
+    const change = async (leave: (handle: Awaited<ReturnType<typeof mount>>, id: string) => unknown) => {
+      h.signer = Promise.resolve();
+      h.sent = { success: false, queued: true };
+      let queued = false;
+      const id = saveRecipe({ ...recipe('Bread'), ...full }, undefined, false).draftId!;
+      const handle = await mount({
+        tab: 'recipes', live: true, initialRecipeDraftId: id, onRecipePublished: () => (queued = true)
+      });
+      await publishRecipe();
+      await vi.waitFor(() => expect(queued).toBe(true));
+      await new Promise((r) => setTimeout(r, 5));
+      await leave(handle, id);
+      const changed = get(recipes).find((d) => d.id === id)!.updatedAt !== h.queuedDraft!.updatedAt;
+      handle.destroy();
+      return { changed };
+    };
+    const startNew = (handle: Awaited<ReturnType<typeof mount>>) => {
+      handle.showDrafts();
+      container.querySelector<HTMLButtonElement>('.mono-drafts-new')!.click();
+    };
+    expect(await change(startNew)).toEqual({ changed: false });
+    expect(await change((handle) => handle.saveRecipeDraftNow())).toEqual({ changed: false });
+    // The autosave of the last edit, landing after Publish.
+    expect(await change(() => new Promise((r) => setTimeout(r, 900)))).toEqual({ changed: false });
+    // Opened again before it was sent.
+    expect(
+      await change((handle, id) => {
+        handle.openRecipeDraft(null);
+        handle.openRecipeDraft(id);
+        startNew(handle);
+      })
+    ).toEqual({ changed: false });
+    // An edit made since is kept.
+    expect(
+      await change((handle) => {
+        back().click();
+        const title = container.querySelector<HTMLInputElement>('.mono-lf-title[aria-label="Recipe name"]')!;
+        title.value = 'Best bread';
+        title.dispatchEvent(new Event('input', { bubbles: true }));
+        startNew(handle);
+      })
+    ).toEqual({ changed: true });
+    h.sent = { success: true };
+  });
+
+  it('says how many posts are not sent, and leads to them', async () => {
+    const items = unsentItems as unknown as { set(items: object[]): void };
+    let closed = 0;
+    await mount({ tab: 'notes', onClose: () => closed++ });
+    const link = container.querySelector<HTMLAnchorElement>('[data-mono="unsent"]')!;
+    expect(link.hidden).toBe(true);
+    items.set([{}, {}]);
+    expect(link.hidden).toBe(false);
+    expect(link.textContent).toBe('2 not sent');
+    expect(link.getAttribute('href')).toBe('/my-kitchen/scheduled');
+    link.click();
+    expect(closed).toBe(1);
+    items.set([]);
+    expect(link.hidden).toBe(true);
   });
 
   it('lets go of the draft of a recipe it published', async () => {
@@ -567,22 +801,55 @@ describe('the composer', () => {
     expect(get(recipes)).toEqual([]);
   });
 
-  it('does not say a change to a published recipe is saved', async () => {
-    const handle = await mount({
-      tab: 'recipes',
-      lockedTab: 'recipes',
-      initialRecipeState: { ...createEmptyRecipeState(), isFork: true, title: 'Live recipe' }
-    });
-    expect(handle.hasUnsavedFork()).toBe(false);
-    const title = container.querySelector<HTMLInputElement>('.mono-lf-title')!;
-    title.value = 'Changed';
-    title.dispatchEvent(new Event('input', { bubbles: true }));
-    title.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true }));
-    expect(h.toasts.map(([, m]: [string, string]) => m).join()).not.toMatch(/Draft saved/);
-    expect(container.textContent).toContain('Not saved until you publish');
-    expect(handle.hasUnsavedFork()).toBe(true);
-    expect(handle.saveRecipeDraftNow()).toBe(false);
-    expect(get(recipes)).toEqual([]);
+  for (const tab of ['recipes', 'reads'] as const) it(`shows ${tab} as they will read before they are published`, async () => {
+    h.signer = Promise.resolve();
+    h.asked = 0;
+    if (tab === 'reads') {
+      saveArticle({ ...createEmptyDraft(), id: 'draft_r', title: 'Bread', content: 'word '.repeat(60) }, false);
+      currentDraftId.set('draft_r');
+    }
+    const id = tab === 'recipes' ? saveRecipe({ ...recipe('Bread'), ...full }, undefined, false).draftId : undefined;
+    const handle = await mount({ tab, live: true, initialRecipeDraftId: id });
+    expect(post().textContent).toContain('Review');
+    expect(back().hidden).toBe(true);
+
+    post().click();
+    expect(container.textContent).toContain(tab === 'recipes' ? 'Review your recipe' : 'Review your article');
+    expect(container.querySelector('.mono-read-preview-title')!.textContent).toBe('Bread');
+    expect(titleField()).toBeNull();
+    expect(post().textContent).toContain('Publish');
+    // The second half of a double-click.
+    post().click();
+    await settle();
+    expect(h.asked).toBe(0);
+
+    back().click();
+    expect(titleField()!.value).toBe('Bread');
+    expect(back().hidden).toBe(true);
+    expect(post().textContent).toContain('Review');
+    // Back to the start: the next press is a review again.
+    await new Promise((r) => setTimeout(r, 650));
+    post().click();
+    await settle();
+    expect(h.asked).toBe(0);
+    handle.destroy();
+  });
+
+  it('reviews again after something else was opened', async () => {
+    h.signer = Promise.resolve();
+    h.asked = 0;
+    const id = saveRecipe({ ...recipe('Bread'), ...full }, undefined, false).draftId!;
+    const other = saveRecipe({ ...recipe('Soup'), ...full, title: 'Soup' }, undefined, false).draftId!;
+    const handle = await mount({ tab: 'recipes', live: true, initialRecipeDraftId: id });
+    post().click();
+    handle.openRecipeDraft(other);
+    expect(titleField()!.value).toBe('Soup');
+    expect(container.querySelector('.mono-reviewing')).toBeNull();
+    await new Promise((r) => setTimeout(r, 650));
+    post().click();
+    await settle();
+    expect(h.asked).toBe(0);
+    expect(container.querySelector('.mono-read-preview-title')!.textContent).toBe('Soup');
     handle.destroy();
   });
 
@@ -996,6 +1263,59 @@ describe('the bar at the bottom of a tall note', () => {
     expect(foot().classList.contains('is-docked')).toBe(false);
   });
 
+  it('keeps Publish and Back on screen while a long recipe is reviewed', async () => {
+    localStorage.clear();
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, 0, 600, this === sheet() ? 2000 : this === foot() ? 700 : 0);
+    });
+    const id = saveRecipe({ ...createEmptyRecipeState(), ...full, title: 'Bread' }, undefined, false).draftId;
+    const handle = await mount({ tab: 'recipes', live: true, initialRecipeDraftId: id });
+    const press = (name: string) => container.querySelector<HTMLButtonElement>(`[data-mono="${name}"]`)!.click();
+    // The page's floating buttons step aside for it.
+    const docked = () => [foot().classList.contains('is-docked'), get(bottomDockOccupied)];
+    expect(docked()).toEqual([false, false]);
+    press('post');
+    expect(docked()).toEqual([true, true]);
+    press('review-back');
+    expect(docked()).toEqual([false, false]);
+    press('post');
+    handle.destroy();
+    expect(get(bottomDockOccupied)).toBe(false);
+  });
+
+  it('is not there while the composer zooms open, unless there is more below once it has', async () => {
+    localStorage.clear();
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    const dialog = document.createElement('dialog');
+    container = document.createElement('div');
+    dialog.append(container);
+    document.body.replaceChildren(dialog);
+    let zoom = 0.5;
+    let below = 0;
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this === foot() ? 100 : 0;
+    });
+    // The footer hangs 32px below the sheet, both drawn at the zoom.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === sheet()) return new DOMRect(0, 0, 600 * zoom, (500 + below) * zoom);
+      return this === foot() ? new DOMRect(0, 432 * zoom, 600 * zoom, 100 * zoom) : new DOMRect();
+    });
+    await mount({ tab: 'notes', inModal: true });
+    foot().style.marginBottom = '-32px';
+    window.dispatchEvent(new Event('resize'));
+    expect(foot().classList.contains('is-docked')).toBe(false);
+
+    zoom = 1;
+    below = 200;
+    dialog.dispatchEvent(new Event('animationend'));
+    expect(foot().classList.contains('is-docked')).toBe(true);
+  });
+
   it('shows whole thumbnails only, with the number left over on the last', async () => {
     localStorage.clear();
     userPublickey.set('');
@@ -1080,6 +1400,129 @@ describe('one draft in the place of another', () => {
     id: draft.id, draftType, draft, createdAt: draft.updatedAt, expiresAt: null
   });
   const recipeTitles = () => get(recipes).map((d) => d.title).sort();
+
+  describe('pictures a sync puts back into a phone draft', () => {
+    const d = '6F9619FF-8B86-4D01-B42D-00CF4FC964FF';
+    const url = 'https://cdn.example/soup.jpg';
+    const at = 1_790_000_000;
+    const picturesHere = () => loadNotes(h.pubkey)[d].media.map((m) => m.url);
+    let published: string[];
+    let open: () => void;
+
+    /** The real sync, with a signer that answers when the test says so. */
+    beforeEach(() => {
+      sessionStorage.clear();
+      published = [];
+      const old = saved(d, 'Dinner');
+      store({ ...old, relay: { d, k: 1, at, sum: contentSum(old) } });
+      localStorage.setItem(`${COMPOSER_SEEN_KEY}:${h.pubkey}`, JSON.stringify({ [d]: { at } }));
+      const opened = new Promise<void>((done) => (open = done));
+      const inner = { kind: 1, content: 'Dinner', tags: [['imeta', `url ${url}`, 'm image/jpeg']], created_at: 1 };
+      const held: any[] = [{
+        id: 'phone', pubkey: h.pubkey, kind: 31234, created_at: at, content: JSON.stringify(inner), tags: [['d', d], ['k', '1']]
+      }];
+      const engine = createDraftSync({
+        get core() { return (window as any).SidecarCore; }, NT: { nip19 }, selfPubkey: () => h.pubkey, now: () => Date.now(),
+        encrypt: async (text) => text,
+        decrypt: async (text) => (await opened, text),
+        writeRelays: async () => ['wss://one.example'], readRelays: async () => ['wss://one.example'],
+        query: async (_urls, filter: any) => (filter.kinds[0] === 31234 ? held.slice() : []),
+        publish: async (_urls, event) => {
+          held.push({ ...event, id: `sent${published.length}`, pubkey: h.pubkey });
+          published.push(JSON.parse(event.content).content);
+        }
+      });
+      h.onSync = () => (useDraftScope(h.pubkey), engine.sync());
+    });
+
+    it('stay when someone is typing in it meanwhile', async () => {
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d });
+      type('Dinner for two');
+      open();
+      await vi.waitFor(() => expect(container.innerHTML).toContain(url));
+      expect(editor().textContent).toBe('Dinner for two');
+      handle.destroy();
+      expect(Object.keys(loadNotes(h.pubkey))).toEqual([d]);
+      expect(loadNotes(h.pubkey)[d].text).toBe('Dinner for two');
+      expect(picturesHere()).toEqual([url]);
+    });
+
+    it('stay, in one draft, when what was typed is saved first and typing goes on', async () => {
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d });
+      type('Dinner for two');
+      await vi.waitFor(() => expect(loadNotes(h.pubkey)[d].text).toBe('Dinner for two'), 2000);
+      type('Dinner for three');
+      open();
+      await vi.waitFor(() => expect(published).toContain(`Dinner for two\n\n${url}`));
+      await vi.waitFor(() => expect(container.innerHTML).toContain(url));
+      handle.destroy();
+      expect(Object.values(loadNotes(h.pubkey)).map((n) => n.text)).toEqual(['Dinner for three']);
+      expect(picturesHere()).toEqual([url]);
+    });
+
+    it('stop a countdown, and go out with the next press', async () => {
+      const before = get(timerSettings);
+      const post = () => container.querySelector<HTMLButtonElement>('[data-mono="post"]')!;
+      const err = () => container.querySelector('[data-mono="err"]')!.textContent;
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d, live: true });
+      timerSettings.set({ ...before, postCountdownEnabled: true, postCountdownSecs: 60 });
+      h.posted.length = 0;
+      post().click();
+      await vi.waitFor(() => expect(post().textContent).toContain('Post now'));
+      open();
+      await vi.waitFor(() => expect(err()).toContain('Not sent, because pictures'));
+      expect(container.innerHTML).toContain(url);
+      timerSettings.set({ ...before, postCountdownEnabled: false });
+      post().click();
+      await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+      expect(h.posted[0].content).toContain(url);
+      timerSettings.set(before);
+      handle.destroy();
+    });
+
+    it('hold the first press of Post when another tab put them back', async () => {
+      const before = get(timerSettings);
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d, live: true });
+      timerSettings.set({ ...before, postCountdownEnabled: false });
+      h.posted.length = 0;
+      const now = loadNotes(h.pubkey)[d];
+      store({ ...now, media: [{ url }], relay: { ...now.relay!, restored: [url] } });
+      const post = container.querySelector<HTMLButtonElement>('[data-mono="post"]')!;
+      post.click();
+      await vi.waitFor(() => expect(container.querySelector('[data-mono="err"]')!.textContent).toContain('press Post again'));
+      expect(h.posted).toEqual([]);
+      post.click();
+      await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+      expect(h.posted[0].content).toContain(url);
+      timerSettings.set(before);
+      handle.destroy();
+    });
+
+    it('stay when the words are cleared before they are read', async () => {
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d });
+      type('');
+      await vi.waitFor(() => expect(loadNotes(h.pubkey)[d]).toBeUndefined(), 2000);
+      type('Something new');
+      open();
+      handle.destroy();
+      await vi.waitFor(() => expect(loadNotes(h.pubkey)[d]?.media.map((m) => m.url)).toEqual([url]));
+      expect(texts()).toEqual(['Dinner', 'Something new']);
+    });
+
+    it('can be removed again', async () => {
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d });
+      type('Dinner for two');
+      open();
+      await vi.waitFor(() => expect(container.innerHTML).toContain(url));
+      const stored = loadNotes(h.pubkey)[d];
+      expect(restoredSince(stored, wordsSum(stored))).toEqual([]);
+      handle.destroy();
+      const again = await mount({ tab: 'notes', initialComposerDraftId: d });
+      container.querySelector<HTMLButtonElement>('.compose-media-x, .thumb-x, [aria-label^="Remove"]')!.click();
+      again.destroy();
+      expect(picturesHere()).toEqual([]);
+    });
+  });
 
   it('shows the recipe another device changed, instead of saving the old one over it', async () => {
     h.syncs = true;
@@ -2157,5 +2600,189 @@ describe('the expand button', () => {
     handle.destroy();
     await mount({ tab: 'notes' });
     expect(container.querySelector('[data-mono="expand"]')).toBeNull();
+  });
+});
+
+describe('a signing app that never answers', () => {
+  const realTimeout = globalThis.setTimeout;
+  const el = (name: string) => container.querySelector<HTMLButtonElement>(`[data-mono="${name}"]`)!;
+  const parentEvent = {
+    id: 'd'.repeat(64), kind: 1, pubkey: 'b'.repeat(64), content: 'Soup?', tags: [],
+    author: { pubkey: 'b'.repeat(64) }
+  } as unknown as NDKEvent;
+  const before = get(timerSettings);
+  let answer: (sig: string) => void;
+  let asked = 0;
+  let sent: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    h.toasts.length = 0;
+    h.posted.length = 0;
+    h.scheduled.length = 0;
+    h.signer = Promise.resolve();
+    asked = 0;
+    h.sign = () => (asked++, new Promise((done) => (answer = done)));
+    sent = vi.spyOn(NDKEvent.prototype, 'publish').mockResolvedValue(new Set());
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    h.sign = async () => 'f'.repeat(128);
+    sent.mockRestore();
+    timerSettings.set(before);
+  });
+
+  const ways: Array<[string, () => Promise<{ opts: MountOptions; text: () => string | null; kept: string }>]> = [
+    ['a Read', async () => {
+      const id = 'draft_silent';
+      saveArticle({ ...createEmptyDraft(), id, title: 'Long', content: 'word '.repeat(60) }, false);
+      currentDraftId.set(id);
+      return { opts: { tab: 'reads' }, text: () => body().value.slice(0, 9), kept: 'word word' };
+    }],
+    ['a recipe', async () => {
+      const id = saveRecipe({ ...recipe('Bread'), ...full }, undefined, false).draftId!;
+      return {
+        opts: { tab: 'recipes', initialRecipeDraftId: id },
+        text: () => container.querySelector<HTMLInputElement>('.mono-lf-title')!.value, kept: 'Bread'
+      };
+    }],
+    ['a reply', async () => ({
+      opts: { tab: 'notes', replyContext: { parentEvent }, initialText: 'Yum' },
+      text: () => container.querySelector('.compose-editor')!.textContent, kept: 'Yum'
+    })],
+    ['a note for only some relays', async () => {
+      const draft = { id: 'n1', kind: 'note', text: 'For a few', media: [], poll: null, createdAt: 1, updatedAt: 9,
+        send: { relays: ['wss://two.example'] } };
+      storeNotes({ n1: draft as unknown as ComposerDraft }, {}, h.pubkey);
+      return {
+        opts: { tab: 'notes', initialComposerDraftId: 'n1' },
+        text: () => container.querySelector('.compose-editor')!.textContent, kept: 'For a few'
+      };
+    }]
+  ];
+  for (const [what, prepare] of ways) it(`lets go of ${what} after a while, and sends nothing if it answers later`, async () => {
+    const { opts, text, kept } = await prepare();
+    const posting: boolean[] = [];
+    const handle = await mount({ ...opts, live: true, onPostingChange: (on) => posting.push(on) });
+    timerSettings.set({ ...before, postCountdownEnabled: false });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    if (opts.tab === 'notes') el('post').click();
+    else await reviewAndPublish();
+    // The composer loads a module first, which takes real time.
+    for (let i = 0; i < 200 && !asked; i++) {
+      await vi.advanceTimersByTimeAsync(10);
+      await new Promise((done) => realTimeout(done, 5));
+    }
+    expect(asked).toBe(1);
+    expect(posting.at(-1)).toBe(true);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(el('post').textContent).toContain('Waiting for signer');
+    await vi.advanceTimersByTimeAsync(SIGNER_WAIT_MS);
+    expect(posting.at(-1)).toBe(false);
+    expect(container.textContent).toContain("Your signing app didn't answer");
+    expect(el('post').disabled).toBe(false);
+    expect(el('post').textContent).not.toContain('Waiting');
+    // Still on the review, with everything kept behind it.
+    if (opts.tab !== 'notes') el('review-back').click();
+    expect(text()).toBe(kept);
+    answer('f'.repeat(128));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(asked).toBe(1);
+    expect(sent).not.toHaveBeenCalled();
+    expect(h.posted).toEqual([]);
+    handle.destroy();
+  });
+
+  it('leaves a page that stays open ready for the next note once the first is saved', async () => {
+    let first = () => {};
+    let second = () => {};
+    h.queueWaits.push(new Promise<void>((done) => (first = done)), new Promise<void>((done) => (second = done)));
+    const editor = () => container.querySelector<HTMLElement>('.compose-editor')!;
+    const page = () => container.querySelector<HTMLElement>('.compose-page')!;
+    const type = (value: string) => {
+      editor().textContent = value;
+      editor().dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const handle = await mount({ tab: 'notes', live: true });
+    timerSettings.set({ ...before, postCountdownEnabled: false });
+    type('One');
+    el('post').click();
+    await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+    expect(page().inert).toBe(false);
+    expect(editor().textContent).toBe('');
+    type('Two');
+    expect(el('post').disabled).toBe(false);
+    let ready = () => {};
+    h.signer = new Promise<void>((done) => (ready = done));
+    el('post').click();
+    await vi.waitFor(() => expect(page().inert).toBe(true));
+    first();
+    await vi.waitFor(() => expect(h.toasts).toHaveLength(1));
+    await new Promise((done) => setTimeout(done, 20));
+    // The first one finishing doesn't unlock the second.
+    expect(page().inert).toBe(true);
+    expect(editor().textContent).toBe('Two');
+    ready();
+    await vi.waitFor(() => expect(h.posted.map((p: { content: string }) => p.content)).toEqual(['One', 'Two']));
+    second();
+    await vi.waitFor(() => expect(h.toasts).toHaveLength(2));
+    handle.destroy();
+  });
+
+  it('sends one that is answered in time, once', async () => {
+    const { opts } = await ways[1][1]();
+    await mount({ ...opts, live: true });
+    await reviewAndPublish();
+    await vi.waitFor(() => expect(asked).toBe(1));
+    answer('f'.repeat(128));
+    await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+    expect(asked).toBe(1);
+  });
+});
+
+describe('a reply to a post its author marked sensitive', () => {
+  const post = (id: string, over: object = {}) =>
+    ({
+      id: id.repeat(64),
+      pubkey: h.pubkey,
+      kind: 1,
+      content: 'Secret words https://cdn.example/covered.jpg',
+      tags: [['content-warning', '']],
+      ...over
+    }) as never;
+  const card = () => container.querySelector<HTMLElement>('.mono-reply-target')!;
+
+  beforeEach(() => {
+    localStorage.clear();
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+  });
+
+  it('shows a label instead of its words and pictures', async () => {
+    const handle = await mount({ tab: 'notes', replyContext: { parentEvent: post('1') } });
+    expect(card().textContent).toContain('Sensitive content');
+    expect(card().innerHTML).not.toMatch(/Secret|covered\.jpg/);
+    handle.destroy();
+  });
+
+  it("shows a label instead of an article's title", async () => {
+    const tags = [['content-warning', ''], ['title', 'Secret title']];
+    const handle = await mount({ tab: 'notes', replyContext: { parentEvent: post('2', { kind: 30023, tags }) } });
+    expect(card().textContent).toContain('Sensitive content');
+    expect(card().innerHTML).not.toContain('Secret');
+    handle.destroy();
+  });
+
+  it('shows the post once the reader has opened it', async () => {
+    revealPost('3'.repeat(64));
+    const handle = await mount({ tab: 'notes', replyContext: { parentEvent: post('3') } });
+    expect(card().textContent).toContain('Secret words');
+    handle.destroy();
   });
 });

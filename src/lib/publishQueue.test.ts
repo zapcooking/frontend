@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { SIGNER_WAIT_MS } from './signerWait';
 import { get } from 'svelte/store';
 import { NDKEvent, NDKPrivateKeySigner } from '@nostr-dev-kit/ndk';
 
@@ -1082,6 +1083,22 @@ describe("a browser that can't save it", () => {
       expect(await send()).toEqual({ success: true, queued: false });
       expect(onSaved).not.toHaveBeenCalled();
     });
+
+  it('a signing app that never answers is given up on, and nothing goes out if it answers later', async () => {
+    vi.spyOn(h.records, 'set').mockImplementation(() => {
+      throw new Error('full');
+    });
+    let answer = (_sig: string) => {};
+    vi.spyOn(alice, 'sign').mockImplementation(() => new Promise((done) => (answer = done)));
+    let result: unknown;
+    void queue.publishQueue.publishWithRetry(post('x'), 'all').then((r) => (result = r));
+    await tick(SIGNER_WAIT_MS + 10_000);
+    expect(result).toMatchObject({ success: false, queued: false });
+    expect((result as { error: string }).error).toContain("didn't answer");
+    answer('f'.repeat(128));
+    await tick(5000);
+    expect(sent).toEqual([]);
+  });
 
   it('sent anyway: an older one it takes the place of goes', async () => {
     await failThreeTimes();

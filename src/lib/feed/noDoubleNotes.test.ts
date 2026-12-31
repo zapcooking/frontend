@@ -23,6 +23,7 @@ const code = ts.transpileModule(
     'forgetSeen',
     'keepCopy',
     'withoutHidden',
+    'isAnyoneFeed',
     'isDeleted',
     'isMuted',
     'isNoteMuted',
@@ -35,6 +36,7 @@ const code = ts.transpileModule(
     'isFirstCopy',
     'dedupeAndSort',
     'handleRealtimeEvent',
+    'isOlderRepost',
     'processBatch',
     'loadPendingPosts',
     'fetchFreshData',
@@ -73,7 +75,8 @@ const makeFeed = new Function(
   let events = [], pendingEvents = [], pendingNewEvents = [], renderedNotes = new Set();
   let activeSubscriptions = [], followedPubkeysForRealtime = ['someone'], batchTimeout = null;
   let isScrolledToTop = true, showNewPostsButton = false, loadingMore = false, hasMore = true;
-  let filterMode = 'global', authorPubkey = '', authorScope = '', loading = false;
+  // A profile's feed; the refresh behind a saved feed is only for Following and Replies.
+  let filterMode = 'global', authorPubkey = 'cook', authorScope = '', loading = false;
   let lastEventTime = 0, paginationFloorTs = null, loadMoreCooldownUntil = 0, rafScheduled = false;
   const isDestroyed = false, foodFilterEnabled = false, foodFilterActive = false;
   const FOOD_HASHTAGS = [], RELAY_POOLS = { recipes: [], fallback: [] };
@@ -82,9 +85,13 @@ const makeFeed = new Function(
   // Signatures and missing notes are repostedNote.test.ts; here every copy is good.
   const signedCopy = (e) => (e.content ? JSON.parse(e.content) : null);
   const repostOriginals = { get: () => null, clear() {} };
+  // Older reposts are olderReposts.test.ts.
+  const olderReposts = new Set(), placeBelowScreen = (batch) => batch;
+  let listOpenedAt = 0;
   let answer = [], frames = [];
   const fetchFromRelays = async () => answer;
-  const fetchGlobalFromPrimal = async () => ({ events: answer });
+  const fetchFeedFromPrimal = async () => ({ events: answer });
+  const filterFollowingEvents = (list) => list.filter(passesFeedFilters);
   const requestAnimationFrame = (f) => frames.push(f);
   const debouncedBatchProcess = () => {}, stopPeriodicContentRefresh = () => {};
   const calculateTimeWindow = () => ({ since: 0, until: undefined }), sevenDaysAgo = () => 0;
@@ -106,7 +113,11 @@ const makeFeed = new Function(
     older: (list) => { loadMoreCooldownUntil = 0; hasMore = true; return during(loadMore)(list); },
     relays: during(fetchFreshData),
     minute: during(runContentRefresh),
-    background: during(fetchFreshAndMerge),
+    background: during(async () => {
+      filterMode = 'following';
+      await fetchFreshAndMerge();
+      filterMode = 'global';
+    }),
     mute: (value) => {
       $muteListStore = { muteList: { pubkeys: [{ type: 'pubkey', value }], words: [], tags: [], threads: [] } };
       settle();

@@ -31,9 +31,11 @@
   export let most: number;
   /** Addresses, in order. */
   export let chosen: string[];
+  /** Without this, they can only be put in order or removed. */
+  export let canAdd = true;
+  export let picking = false;
 
   const AT_A_TIME = 50;
-  let picking = false;
   let query = '';
   let shown = AT_A_TIME;
   let said = '';
@@ -103,13 +105,15 @@
     <h2 id="{id}-heading" class="text-lg font-bold">{heading}</h2>
     <p class="text-sm text-caption">{hint}</p>
   </div>
+  <!-- For anything to know before choosing: the chosen ones can be a long list. -->
+  <slot />
 
   {#if picked.length}
     <ol bind:this={list} class="flex flex-col gap-2" aria-labelledby="{id}-heading">
       {#each picked as { coordinate, option }, i (coordinate)}
         <li class="row" data-a={coordinate}>
           {#if option}<img src={thumb(option)} alt="" width="48" height="48" loading="lazy" />{/if}
-          <span class="name">{nameOf(option)}</span>
+          <span class="name"><span class="line-clamp-2">{nameOf(option)}</span></span>
           <span class="buttons">
             <button
               type="button"
@@ -140,16 +144,18 @@
     </ol>
   {/if}
 
-  <button
-    bind:this={addButton}
-    type="button"
-    class="pill"
-    aria-expanded={picking}
-    aria-controls="{id}-picker"
-    on:click={() => (picking = !picking)}>{picking ? 'Done' : addLabel}</button
-  >
-  <div id="{id}-picker" hidden={!picking}>
-    {#if picking}
+  {#if canAdd}
+    <button
+      bind:this={addButton}
+      type="button"
+      class="pill"
+      aria-expanded={picking}
+      aria-controls="{id}-picker"
+      on:click={() => (picking = !picking)}>{picking ? 'Done' : addLabel}</button
+    >
+  {/if}
+  <div id="{id}-picker" hidden={!picking || !canAdd}>
+    {#if picking && canAdd}
       {#if optionsState === 'loading'}
         <p class="text-sm text-caption">Loading…</p>
       {:else if !options.length}
@@ -180,8 +186,8 @@
                 />
                 <img src={thumb(option)} alt="" width="48" height="48" loading="lazy" />
                 <span class="name"
-                  >{option.title}{#if option.note}<span class="text-sm text-caption"
-                      >{option.note}</span
+                  ><span class="line-clamp-2">{option.title}</span>{#if option.note}<span
+                      class="text-sm text-caption">{option.note}</span
                     >{/if}</span
                 >
               </label>

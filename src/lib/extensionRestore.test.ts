@@ -101,3 +101,64 @@ describe('every other sign-in', () => {
     });
   }
 });
+
+describe('whenSignInRestored', () => {
+  it('an extension that arrives late: waits, and the signer is there', async () => {
+    setTimeout(() => ((globalThis as any).nostr = { getPublicKey: async () => ME }), 3000);
+    const { createAuthManager } = await import('$lib/authManager');
+    const { whenSignInRestored } = await import('./extensionRestore');
+    const ndk = new NDK();
+    createAuthManager(ndk);
+    let signer: unknown;
+    let after = -1;
+    const from = Date.now();
+    void whenSignInRestored().then(() => ([signer, after] = [ndk.signer, Date.now() - from]));
+    for (let i = 0; i < 80 && after < 0; i++) await vi.advanceTimersByTimeAsync(100);
+    expect(after).toBeGreaterThanOrEqual(3000);
+    expect(signer).toBeDefined();
+  });
+
+  it('a remote signer: waits for it to reconnect', async () => {
+    saved = { nostrcooking_loggedInPublicKey: ME, nostrcooking_authMethod: 'nip46' };
+    saved.nostrcooking_nip46 = '{}';
+    const { AuthManager, createAuthManager } = await import('$lib/authManager');
+    const { whenSignInRestored } = await import('./extensionRestore');
+    let connect = () => {};
+    vi.spyOn(AuthManager.prototype as any, 'reconnectNIP46').mockReturnValue(
+      new Promise<void>((done) => (connect = done))
+    );
+    createAuthManager(new NDK());
+    let done = false;
+    void whenSignInRestored().then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(done).toBe(false);
+    connect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(true);
+  });
+
+  it('an extension whose question is ignored: signing in with a key ends the wait', async () => {
+    (globalThis as any).nostr = { getPublicKey: () => new Promise(() => {}) };
+    const { createAuthManager } = await import('$lib/authManager');
+    const { whenSignInRestored } = await import('./extensionRestore');
+    const manager = createAuthManager(new NDK());
+    let done = 0;
+    void whenSignInRestored().then(() => done++);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(done).toBe(0);
+    // What every way of signing in ends with.
+    (manager as any).updateState({ isAuthenticated: true, publicKey: ME });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(1);
+    // The old question is still open.
+    void whenSignInRestored().then(() => done++);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(2);
+  });
+
+  it('nobody signed in: no wait', async () => {
+    saved = {};
+    const { whenSignInRestored } = await import('./extensionRestore');
+    await whenSignInRestored();
+  });
+});

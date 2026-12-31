@@ -265,7 +265,7 @@
           {#if successMessage}
             <div role="status" class="flex items-center gap-2 px-4 py-3 rounded-xl bg-green-500/10 border border-green-500/30">
               <CheckIcon size={20} class="text-green-500" weight="bold" />
-              <p class="text-sm font-medium text-green-600 dark:text-green-400">{successMessage}</p>
+              <p class="text-sm font-medium text-[var(--color-success)]">{successMessage}</p>
             </div>
           {:else}
             <!-- Ingredients Preview -->
@@ -411,7 +411,7 @@
                     </div>
                   {:else}
                     <button
-                      class="flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-medium text-green-600 hover:bg-green-50 dark:hover:bg-green-950/30 transition-colors"
+                      class="flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-medium text-[var(--color-success)] hover:bg-green-500/10 transition-colors"
                       style="border: 1px dashed var(--color-input-border);"
                       on:click={() => showNewListInput = true}
                     >

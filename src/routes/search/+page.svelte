@@ -16,6 +16,7 @@
   import { isHumanReadablePostContent } from '$lib/postContentReadability';
   import { parseNip19Input, isSecretKeyInput } from '$lib/nip19Input';
   import { eventPath } from '$lib/utils/eventUrl';
+  import { rememberNote } from '$lib/shownNotes';
   import Avatar from '../../components/Avatar.svelte';
   import CustomName from '../../components/CustomName.svelte';
   import NoteContent from '../../components/NoteContent.svelte';
@@ -327,6 +328,7 @@
                     </a>
                     <a
                       href={eventPath(post)}
+                      on:click={() => rememberNote(post)}
                       class="text-xs whitespace-nowrap hover:underline"
                       style="color: var(--color-caption);"
                       aria-label="Open note"

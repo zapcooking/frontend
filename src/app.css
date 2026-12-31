@@ -185,6 +185,12 @@ body {
   color: var(--color-text-primary);
 }
 
+/* The theme's own quiet text. Tailwind's half-strength gray is too faint. */
+::placeholder {
+  color: var(--color-caption);
+  opacity: 1;
+}
+
 .input:focus {
   --tw-ring-shadow: 0 0 0 0 transparent;
   --tw-ring-offset-shadow: 0 0 0 0 transparent;
@@ -393,6 +399,13 @@ a.nostr-mention:hover {
     max-width: 100%;
     padding: 0;
     margin: 0;
+  }
+
+  #print-recipe .print-logo {
+    display: block;
+    height: 12pt;
+    width: auto;
+    margin-bottom: 14pt;
   }
 
   #print-recipe .print-title {

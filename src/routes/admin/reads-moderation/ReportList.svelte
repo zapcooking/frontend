@@ -5,6 +5,7 @@
    */
   import { createEventDispatcher } from 'svelte';
   import { ADMIN_PUBKEY, BACKUP_ADMIN_PUBKEY } from '$lib/adminAuth';
+  import { REPORT_APPS, REPORT_APP_NAMES } from '$lib/reads/reportApp';
   import type { ReportedItem } from '$lib/reads/reportQueue';
 
   export let items: ReportedItem[];
@@ -36,6 +37,11 @@
     Object.entries(item.reasons)
       .map(([reason, count]) => (count > 1 ? `${label(reason)} (${count})` : label(reason)))
       .join(', ');
+  const appsOf = ({ apps }: ReportedItem) =>
+    REPORT_APPS.flatMap((app) => {
+      const count = apps[app] ?? 0;
+      return count > 1 ? `${REPORT_APP_NAMES[app]} (${count})` : count ? REPORT_APP_NAMES[app] : [];
+    }).join(', ');
   const when = (iso: string) => new Date(iso).toLocaleString();
   const who = (pubkey: string) =>
     pubkey === ADMIN_PUBKEY
@@ -64,6 +70,7 @@
               item.last
             )}{/if}
         </div>
+        {#if appsOf(item)}<div class="muted">Sent from: {appsOf(item)}</div>{/if}
         <div class="mono">Author: {item.pubkey}</div>
         {#if item.eventId}<div class="mono">Post: {item.eventId}</div>
         {/if}

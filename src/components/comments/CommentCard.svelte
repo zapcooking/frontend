@@ -27,7 +27,7 @@
   import NoteContent from '../NoteContent.svelte';
   import { openMonoReply } from '$lib/monoComposerStore';
   import ThreadCommentActions from '../ThreadCommentActions.svelte';
-  import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
+  import CommentIcon from '../icons/CommentIcon.svelte';
   import CookingPotIcon from 'phosphor-svelte/lib/CookingPot';
   import PlatedCommentBody from './PlatedCommentBody.svelte';
   import { PLATED_ENABLED, platedAnchorId, platedCard } from '$lib/plated/plated';
@@ -322,7 +322,7 @@
 
           <!-- Reply button (signed in) or sign-in link (anon) — both variants. -->
           <button type="button" on:click={openReply} class="reply-btn">
-            <ChatCircleIcon size={variant === 'feed' ? 16 : 18} weight="regular" />
+            <CommentIcon size={variant === 'feed' ? 16 : 18} weight="regular" />
             <span>{$signedIn ? 'Reply' : 'Sign in to reply'}</span>
           </button>
         </div>

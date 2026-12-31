@@ -6,6 +6,11 @@
   import { recipeCategories } from '$lib/recipeAddress';
   import XIcon from 'phosphor-svelte/lib/X';
 
+  /** The wordmark for light backgrounds: paper is white whatever the theme. */
+  const PRINT_LOGO = '/zapcooking-text-light.svg';
+  /** Print without a picture that takes longer than this. */
+  const PICTURE_WAIT_MS = 3000;
+
   export let open = false;
   export let event: NDKEvent;
   export let images: string[];
@@ -89,7 +94,8 @@
   }
 
   function buildPrintHtml(): string {
-    let html = `<h1 class="print-title">${escapeHtml(title)}</h1>`;
+    let html = `<img class="print-logo" src="${PRINT_LOGO}" alt="zap.cooking" />`;
+    html += `<h1 class="print-title">${escapeHtml(title)}</h1>`;
 
     if (showImage && hasImage) {
       html += `<div class="print-image"><img src="${escapeHtml(images[0])}" alt="${escapeHtml(title)}" /></div>`;
@@ -145,7 +151,16 @@
       .replace(/"/g, '&quot;');
   }
 
-  function handlePrint() {
+  /** Pictures added just before printing come out blank unless they have loaded. */
+  function picturesReady(root: HTMLElement): Promise<unknown> {
+    const loaded = [...root.querySelectorAll('img')].map((img) => img.decode().catch(() => {}));
+    return Promise.race([
+      Promise.all(loaded),
+      new Promise((resolve) => setTimeout(resolve, PICTURE_WAIT_MS))
+    ]);
+  }
+
+  async function handlePrint() {
     const printHtml = buildPrintHtml();
 
     // Create temporary container
@@ -168,6 +183,8 @@
 
     // Close modal before printing so it doesn't interfere
     open = false;
+
+    await picturesReady(printDiv);
 
     // Small delay to allow modal to close and DOM to update
     requestAnimationFrame(() => {
@@ -274,6 +291,12 @@
       <div class="print-preview-section">
         <div class="print-preview-label">Preview</div>
         <div class="print-preview">
+          <img class="h-3 w-auto mb-3 dark:hidden" src={PRINT_LOGO} alt="zap.cooking" />
+          <img
+            class="h-3 w-auto mb-3 hidden dark:block"
+            src="/zapcooking-text-dark.svg"
+            alt="zap.cooking"
+          />
           <h3 class="text-lg font-bold mb-2" style="color: var(--color-text-primary);">
             {title}
           </h3>

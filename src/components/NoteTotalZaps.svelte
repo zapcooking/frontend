@@ -3,15 +3,15 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import { formatAmount } from '$lib/utils';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from './icons/ZapIcon.svelte';
   import { getEngagementStore, fetchEngagement } from '$lib/engagementCache';
   import ZappersListModal from './ZappersListModal.svelte';
   import { canOneTapZap, sendOneTapZap, getOneTapAmount } from '$lib/oneTapZap';
   import { showToast } from '$lib/toast';
-  import { PENDING_MESSAGE } from '$lib/wallet/paymentOutcome';
+  import { zapMayStillGoThrough } from '$lib/zapPending';
   import CustomAvatar from './CustomAvatar.svelte';
   import { profileFor } from '$lib/profileStore';
-  import { canOfferZapToProfile } from '$lib/zapOffer';
+  import { canOfferZapToProfile, isSelfZap } from '$lib/zapOffer';
 
   export let event: NDKEvent;
   export let onZapClick: (() => void) | undefined = undefined; // Callback for zap button click (fallback when one-tap not available)
@@ -29,7 +29,17 @@
   $: profileState = event.pubkey ? profileFor(event.pubkey) : null;
   $: zapOffered = canOfferZapToProfile($profileState);
 
+  // On your own note the bolt only labels the total: it can't be pressed,
+  // and is dimmed until there is a zap for it to show.
+  $: isOwn = isSelfZap(event.pubkey, $userPublickey);
+  $: boltTitle = isOwn
+    ? "You can't zap your own post"
+    : canOneTapZap()
+      ? `Zap ${getOneTapAmount()} sats (hold for custom amount)`
+      : 'Send a zap';
+
   const store = getEngagementStore(event.id);
+  $: dimBolt = isOwn && !($store.zaps.totalAmount > 0);
   let showZappersModal = false;
   let isZapping = false;
 
@@ -119,6 +129,8 @@
   // Start tracking press for long-press detection
   function handlePressStart(e: MouseEvent | TouchEvent) {
     e.stopPropagation();
+    // Some browsers still send touches to a disabled button.
+    if (isOwn) return;
     isLongPress = false;
     pressStartTime = Date.now();
 
@@ -192,6 +204,7 @@
   async function handleZapIconClick(e: MouseEvent | TouchEvent) {
     e.stopPropagation(); // Prevent parent click handlers
     e.preventDefault(); // Prevent default on Safari mobile
+    if (isOwn) return;
 
     // Debounce: prevent double-handling from touch + click events firing together
     const now = Date.now();
@@ -256,10 +269,8 @@
         // to get accurate counts.
         fetchEngagement($ndk, event, $userPublickey);
 
-        if (result.status === 'pending') {
-          // May still go through: never offer another way to pay.
-          showToast('info', `${PENDING_MESSAGE}.`, 8000);
-        } else if (result.status === 'unavailable' || result.status === 'failed') {
+        if (zapMayStillGoThrough(result)) return;
+        if (result.status === 'unavailable' || result.status === 'failed') {
           showToast('error', result.error || 'Zap failed', 8000);
         } else if (onZapClick) {
           // Failed before any payment (no Lightning address, LNURL down):
@@ -297,7 +308,7 @@
 {:else if $store.loading}
   <div class="flex items-center gap-1.5">
     <button
-      class="inline-flex items-center select-none touch-none cursor-pointer"
+      class="inline-flex items-center select-none touch-none {isOwn ? 'cursor-default' : 'cursor-pointer'}"
       style="touch-action: manipulation; -webkit-tap-highlight-color: transparent;"
       on:mousedown={handlePressStart}
       on:mouseup={handlePressEnd}
@@ -308,13 +319,13 @@
       on:touchcancel={handleTouchCancel}
       on:click|preventDefault={handleZapIconClick}
       on:contextmenu|preventDefault={() => {
-        if (onZapClick) onZapClick();
+        if (onZapClick && !isOwn) onZapClick();
       }}
-      title={canOneTapZap()
-        ? `Zap ${getOneTapAmount()} sats (hold for custom amount)`
-        : 'Send a zap'}
+      class:opacity-50={dimBolt}
+      disabled={isOwn}
+      title={boltTitle}
     >
-      <LightningIcon size={20} class="text-caption" weight="regular" />
+      <ZapIcon size={20} class="text-caption" weight="regular" />
     </button>
     <span class="text-caption opacity-0">0</span>
   </div>
@@ -333,7 +344,7 @@
         title="{zapper.amount} sats"
       >
         <CustomAvatar pubkey={zapper.pubkey} size={18} className="rounded-full flex-shrink-0" />
-        <LightningIcon size={12} class="text-[var(--color-warning)] flex-shrink-0" weight="fill" />
+        <ZapIcon size={12} class="text-[var(--color-warning)] flex-shrink-0" weight="fill" />
         <span class="text-xs text-caption font-semibold">{formatAmount(zapper.amount)}</span>
       </button>
     {/each}
@@ -343,7 +354,7 @@
         class="zap-pill flex items-center gap-1 h-6 pl-1.5 pr-2 rounded-full text-caption text-xs font-semibold cursor-pointer transition-colors flex-shrink-0"
         title="{hiddenCount} more zappers ({formatAmount(totalSats)} sats total)"
       >
-        <LightningIcon size={12} class="text-[var(--color-warning)] flex-shrink-0" weight="fill" />
+        <ZapIcon size={12} class="text-[var(--color-warning)] flex-shrink-0" weight="fill" />
         +{hiddenCount}
       </button>
     {/if}
@@ -356,7 +367,7 @@
     <!-- Zap Button -->
     <button
       class="rounded p-1 transition-colors select-none touch-none flex-shrink-0"
-      class:opacity-50={isZapping}
+      class:opacity-50={isZapping || dimBolt}
       class:cursor-wait={isZapping}
       style="touch-action: manipulation; -webkit-tap-highlight-color: transparent;"
       on:mousedown={handlePressStart}
@@ -368,12 +379,10 @@
       on:touchcancel={handleTouchCancel}
       on:click|preventDefault={handleZapIconClick}
       on:contextmenu|preventDefault={() => {
-        if (onZapClick) onZapClick();
+        if (onZapClick && !isOwn) onZapClick();
       }}
-      disabled={isZapping}
-      title={canOneTapZap()
-        ? `Zap ${getOneTapAmount()} sats (hold for custom amount)`
-        : 'Send a zap'}
+      disabled={isZapping || isOwn}
+      title={boltTitle}
     >
       <!-- Instant feedback on tap: the bolt turns yellow + filled the
            moment isZapping flips (synchronous, before any await), so the
@@ -381,7 +390,7 @@
            the LNURL. Falls back to the persisted userZapped / totalSats
            state afterwards. -->
       <span class="bolt-sparkle-wrap">
-        <LightningIcon
+        <ZapIcon
           size={18}
           class="{isZapping || totalSats > 0 ? 'text-[var(--color-warning)]' : 'text-caption'} {isZapping
             ? 'animate-pulse'
@@ -412,7 +421,7 @@
         title="{zapper.amount} sats"
       >
         <CustomAvatar pubkey={zapper.pubkey} size={18} className="rounded-full flex-shrink-0" />
-        <LightningIcon size={12} class="text-[var(--color-warning)] flex-shrink-0" weight="fill" />
+        <ZapIcon size={12} class="text-[var(--color-warning)] flex-shrink-0" weight="fill" />
         <span class="text-xs text-caption font-semibold">{formatAmount(zapper.amount)}</span>
       </button>
     {/each}
@@ -424,7 +433,7 @@
         class="zap-pill flex items-center gap-1 h-6 pl-1.5 pr-2 rounded-full text-caption text-xs font-semibold cursor-pointer transition-colors flex-shrink-0"
         title="{hiddenCount} more zappers ({formatAmount(totalSats)} sats total)"
       >
-        <LightningIcon size={12} class="text-[var(--color-warning)] flex-shrink-0" weight="fill" />
+        <ZapIcon size={12} class="text-[var(--color-warning)] flex-shrink-0" weight="fill" />
         +{hiddenCount}
       </button>
     {/if}
@@ -434,8 +443,8 @@
   <div class="flex items-center gap-1.5">
     <!-- Zap Icon Button -->
     <button
-      class="inline-flex items-center select-none touch-none cursor-pointer"
-      class:opacity-50={isZapping}
+      class="inline-flex items-center select-none touch-none {isOwn ? 'cursor-default' : 'cursor-pointer'}"
+      class:opacity-50={isZapping || dimBolt}
       class:cursor-wait={isZapping}
       style="touch-action: manipulation; -webkit-tap-highlight-color: transparent;"
       on:mousedown={handlePressStart}
@@ -447,16 +456,14 @@
       on:touchcancel={handleTouchCancel}
       on:click|preventDefault={handleZapIconClick}
       on:contextmenu|preventDefault={() => {
-        if (onZapClick) onZapClick();
+        if (onZapClick && !isOwn) onZapClick();
       }}
-      disabled={isZapping}
-      title={canOneTapZap()
-        ? `Zap ${getOneTapAmount()} sats (hold for custom amount)`
-        : 'Send a zap'}
+      disabled={isZapping || isOwn}
+      title={boltTitle}
     >
       <!-- Instant feedback on tap (see comment in the pill variant above). -->
       <span class="bolt-sparkle-wrap">
-        <LightningIcon
+        <ZapIcon
           size={20}
           class="{isZapping || $store.zaps.totalAmount > 0
             ? 'text-[var(--color-warning)]'

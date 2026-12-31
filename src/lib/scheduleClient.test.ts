@@ -6,6 +6,7 @@
  * real NDKEvent with real signers, including ones that misbehave the
  * way a re-dating extension or remote signer would.
  */
+import { SignerSilentError } from './signerWait';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import NDK, { NDKEvent, NDKPrivateKeySigner, type NDKSigner, type NostrEvent as NDKRawEvent } from '@nostr-dev-kit/ndk';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, verifyEvent, type Event } from 'nostr-tools';
@@ -564,6 +565,19 @@ describe('scheduleEvent', () => {
     expect(await scheduleEvent(signed(), { relayMode: 'all', relays: [] }, deps)).toEqual({
       ok: false,
       code: 'not_signed_in'
+    });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('sign_failed, not signed out, when the signer never answers for the NIP-98 header', async () => {
+    const { deps, calls } = harness([], {
+      signAuthHeader: async () => {
+        throw new SignerSilentError();
+      }
+    });
+    expect(await scheduleEvent(signed(), { relayMode: 'all', relays: [] }, deps)).toEqual({
+      ok: false,
+      code: 'sign_failed'
     });
     expect(calls).toHaveLength(0);
   });

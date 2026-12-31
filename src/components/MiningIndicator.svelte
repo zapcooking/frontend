@@ -86,6 +86,27 @@
     max-width: calc(100vw - 2rem);
   }
 
+  /* Beside the create button while it's on screen and there is room, level
+     with its middle (56px tall, 1.25rem from both edges). Not over a docked
+     stream, which can have that corner, or the Bite composer's Post. */
+  @media (min-width: 1024px) {
+    :global(html:not(.bite-composer-open) body:has(.create-button):not(:has(.stream-dock-open))) .mining-indicator {
+      left: auto;
+      right: calc(1.25rem + 56px + 12px);
+      bottom: calc(1.25rem + 28px + var(--timer-widget-offset, 0px));
+      transform: translateY(50%);
+    }
+  }
+  /* On a phone this is too long to be centered without covering the button. */
+  @media (max-width: 480px) {
+    :global(html:not(.bite-composer-open) body:has(.create-button):not(:has(.stream-dock-open))) .mining-indicator {
+      left: auto;
+      right: calc(1.25rem + 56px + 8px);
+      max-width: calc(100vw - 1.25rem - 56px - 1rem);
+      transform: none;
+    }
+  }
+
   .label {
     color: var(--color-text-primary);
     font-variant-numeric: tabular-nums;
