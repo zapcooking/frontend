@@ -86,9 +86,7 @@ describe('sign-in sheet contrast', () => {
     for (const selector of [
       '.signin-join-link',
       ':global(.dark) .signin-join-link',
-      '.signin-notice a',
       '.signin-footer a',
-      ':global(.dark) .signin-notice a',
       ':global(.dark) .signin-footer a'
     ]) {
       let color: string | undefined;

@@ -14,7 +14,7 @@
     type VaultRecord,
     type VaultSupport
   } from '$lib/passkeyVault';
-  import { onMount, tick, createEventDispatcher } from 'svelte';
+  import { onDestroy, onMount, tick, createEventDispatcher } from 'svelte';
   import { env as publicEnv } from '$env/dynamic/public';
   import { loginOverlayOpen } from '$lib/stores/loginOverlay';
   import CustomAvatar from '../CustomAvatar.svelte';
@@ -48,7 +48,8 @@
   import { nip19 } from 'nostr-tools';
   import { forgetText } from '$lib/signOutCopy';
   import { kitchenLeft } from '$lib/signOutWarning';
-  import { watchExtensionName } from '$lib/auth/extensionName';
+  import { canSignIn, watchExtensionName } from '$lib/auth/extensionName';
+  import SignerApps from './SignerApps.svelte';
 
   /**
    * The sign-in card and its method sheets (nsec, bunker, QR pairing,
@@ -82,6 +83,13 @@
   let nip46PairingUri = '';
   let nip46PairingStatus = 'Waiting for approval…';
   let nip46PairingError = '';
+  // A phone can't scan its own screen: there the pairing sheet opens the
+  // signer app instead of showing a QR code. Tablets keep the code.
+  const onPhone =
+    browser &&
+    !!window.matchMedia?.(
+      '(pointer: coarse) and (max-width: 640px), (pointer: coarse) and (max-height: 480px)'
+    ).matches;
 
   // Google Drive backup states. The entry point is only shown when a web
   // OAuth client is configured; unset PUBLIC_GOOGLE_WEB_CLIENT_ID hides the
@@ -118,6 +126,9 @@
   // Known as soon as the card opens, and no login saved here: it goes first.
   // One that loads later only gets its name, so no button moves under a finger.
   let extensionFirst = false;
+  // Decided as the card opens, for the same reason: nobody with a signer or a
+  // login saved here needs one suggested.
+  let suggestSigners = false;
   $: extensionLabel = authState.isLoading
     ? 'Connecting…'
     : extensionName
@@ -317,6 +328,7 @@
       showMissingSignerNotice = false;
     });
     extensionFirst = !!extensionName && !vaultRecord;
+    suggestSigners = !vaultRecord && !canSignIn((window as any).nostr);
     if (vaultRecord || PASSKEY_SYNC_ENABLED || PASSKEY_SIGNUP_ENABLED) {
       detectSupport().then((s) => {
         vaultSupported = s !== 'none';
@@ -330,6 +342,27 @@
     return stopWatching;
   });
 
+  // The approval can get lost: a phone may close this page's connections while
+  // the signer app is open, and not every relay keeps it. Then only a new
+  // pairing helps, so offer one, soon after they come back.
+  const TRY_AGAIN_AFTER_RETURN_MS = 8_000;
+  const TRY_AGAIN_MS = 60_000;
+  let offerTryAgain = false;
+  let tryAgainTimer: ReturnType<typeof setTimeout> | undefined;
+  function offerTryAgainIn(ms: number) {
+    clearTimeout(tryAgainTimer);
+    tryAgainTimer = setTimeout(() => (offerTryAgain = true), ms);
+  }
+  function pageShown() {
+    if (document.hidden || !nip46UniversalModal || offerTryAgain) return;
+    offerTryAgainIn(TRY_AGAIN_AFTER_RETURN_MS);
+  }
+  function resetTryAgain() {
+    clearTimeout(tryAgainTimer);
+    offerTryAgain = false;
+  }
+  onDestroy(() => clearTimeout(tryAgainTimer));
+
   // A QR pairing still waiting for approval (e.g. the page reloaded while
   // the signer app was open): restart its listener once, when the overlay
   // has handed over the AuthManager — it creates it in its own onMount,
@@ -341,6 +374,7 @@
       console.log('[Login] Found pending NIP-46 pairing, restarting listener...');
       nip46UniversalModal = true;
       nip46PairingStatus = 'Waiting for approval…';
+      offerTryAgainIn(TRY_AGAIN_AFTER_RETURN_MS);
       authManager.restartNip46ListenerIfPending().catch((e: Error) => {
         console.error('[Login] Failed to restart NIP-46 listener:', e);
       });
@@ -553,13 +587,16 @@
 
   async function startUniversalPairing() {
     if (!authManager) return;
+    resetTryAgain();
     try {
       nip46PairingError = '';
+      nip46PairingUri = ''; // a link from before no longer signs anyone in
       nip46PairingStatus = 'Generating connection...';
       nip46UniversalModal = true;
       const result = await authManager.startNip46PairingUniversal();
       nip46PairingUri = result.uri;
       nip46PairingStatus = 'Waiting for approval…';
+      offerTryAgainIn(TRY_AGAIN_MS);
     } catch (error) {
       console.error('[NIP-46] Failed to start universal pairing:', error);
       nip46PairingError = error instanceof Error ? error.message : 'Failed to start pairing';
@@ -577,6 +614,7 @@
 
   // Closes whichever method sheet is open and resets its form.
   function modalCleanup() {
+    resetTryAgain();
     nsecModal = false;
     bunkerModal = false;
     nip46UniversalModal = false;
@@ -600,6 +638,8 @@
     nip46PairingError = '';
   }
 </script>
+
+<svelte:document on:visibilitychange={pageShown} />
 
 <!-- Private Key Modal -->
 <Modal bind:open={nsecModal} cleanup={modalCleanup} noHeader>
@@ -748,12 +788,20 @@
     <button type="button" class="login-modal-close-btn" aria-label="Close" on:click={modalCleanup}>
       <CloseIcon size={24} />
     </button>
-    <h2 class="login-modal-title"><span class="mr-2">📷</span>Scan QR / Universal pairing</h2>
+    <h2 class="login-modal-title">
+      {#if onPhone}<span class="mr-2">📱</span>Use a signer app
+      {:else}<span class="mr-2">📷</span>Scan QR / Universal pairing{/if}
+    </h2>
     <div class="flex flex-col gap-4">
       <div class="bg-input border rounded-lg p-3" style="border-color: var(--color-input-border)">
         <p class="text-sm text-caption">
-          Use a remote signer so your private key never touches this device. This is the most
-          secure way to sign in.
+          {#if onPhone}
+            Your private key stays in your signer app, and Zap Cooking never sees it. This is the
+            most secure way to sign in.
+          {:else}
+            Use a remote signer so your private key never touches this device. This is the most
+            secure way to sign in.
+          {/if}
         </p>
       </div>
       {#if nip46PairingError}
@@ -763,6 +811,7 @@
       {/if}
       {#if nip46PairingUri}
         <div class="flex flex-col items-center gap-4">
+          {#if !onPhone}
           <div class="bg-white rounded-lg qr-container" style="--qr-size: 280px; --qr-padding: 16px;">
             <svg
               use:qr={{
@@ -778,12 +827,24 @@
               height="248"
             />
           </div>
+          {/if}
           <div class="text-center">
             <p class="text-sm font-medium mb-1" style="color: var(--color-text-primary)">{nip46PairingStatus}</p>
-            <p class="text-xs text-caption">Approve the connection in your signer app (Amber)</p>
+            <p class="text-xs text-caption">
+              {#if onPhone}Approve in your signer app, then come back here.
+              {:else}Approve the connection in your signer app (Amber){/if}
+            </p>
           </div>
           <div class="flex flex-col gap-2 w-full">
-            <Button on:click={() => copyToClipboard(nip46PairingUri, 'scan the QR code instead')} primary={false} class="w-full">
+            {#if onPhone}
+              <a
+                href={nip46PairingUri}
+                class="rounded-full whitespace-nowrap flex items-center justify-center px-4 py-2.5 font-semibold bg-action text-on-action hover:bg-action-hover"
+              >
+                Open signer app
+              </a>
+            {/if}
+            <Button on:click={() => copyToClipboard(nip46PairingUri, onPhone ? 'use Open signer app instead' : 'scan the QR code instead')} primary={false} class="w-full">
               📋 Copy Link
             </Button>
           </div>
@@ -792,6 +853,16 @@
         <div class="flex items-center justify-center gap-2 py-8">
           <div class="animate-spin h-5 w-5 border-2 border-primary border-t-transparent rounded-full"></div>
           <p class="text-sm" style="color: var(--color-text-primary)">{nip46PairingStatus}</p>
+        </div>
+      {/if}
+      {#if offerTryAgain}
+        <div class="flex flex-col items-center gap-2 text-center" role="status">
+          <p class="text-xs text-caption">
+            Approved already? It may not have reached us. Try again, and approve once more.
+          </p>
+          <Button on:click={startUniversalPairing} disabled={authState.isLoading} primary={false} class="w-full">
+            Try again
+          </Button>
         </div>
       {/if}
     </div>
@@ -1074,12 +1145,7 @@
 
     {#if showMissingSignerNotice}
       <div class="signin-notice" role="alert">
-        No browser extension detected. Install
-        <a href="https://sidecar.top" target="_blank" rel="noopener noreferrer">Sidecar</a>,
-        <a href="https://sidecar.top/coaster" target="_blank" rel="noopener noreferrer">Coaster</a>
-        or
-        <a href="https://getalby.com" target="_blank" rel="noopener noreferrer">Alby</a>,
-        or use one of the options below.
+        No browser extension found. Sign in another way, or get a signer below.
       </div>
     {/if}
 
@@ -1102,15 +1168,22 @@
 
     {#if moreOptions}
     <div id="signin-more-options" class="signin-tiles" class:signin-tiles--four={googleBackupEnabled} role="group" aria-label="Other sign-in methods">
-      <button type="button" on:click={startUniversalPairing} disabled={authState.isLoading} aria-label="Sign in by scanning a QR code with your phone signer" class="signin-tile">
+      <button type="button" on:click={startUniversalPairing} disabled={authState.isLoading} aria-label={onPhone ? 'Sign in with a signer app on this phone' : 'Sign in by scanning a QR code with your phone signer'} class="signin-tile">
+        {#if onPhone}
+        <svg class="signin-tile-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="6" y="2.5" width="12" height="19" rx="2.5" stroke="currentColor" stroke-width="1.6" />
+          <path d="M10.5 18.5h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+        </svg>
+        {:else}
         <svg class="signin-tile-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <rect x="3" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.6" />
           <rect x="14" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.6" />
           <rect x="3" y="14" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.6" />
           <path d="M14 14h3v3M20 14v3M14 17v4h3M17 20h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
         </svg>
-        <span class="signin-tile-title">Scan QR</span>
-        <span class="signin-tile-sub">Pair phone</span>
+        {/if}
+        <span class="signin-tile-title">{onPhone ? 'Signer app' : 'Scan QR'}</span>
+        <span class="signin-tile-sub">{onPhone ? 'Open app' : 'Pair phone'}</span>
       </button>
 
       <button type="button" on:click={openBunkerModal} disabled={authState.isLoading} aria-label="Sign in with a bunker URI from a remote signer" class="signin-tile">
@@ -1156,6 +1229,10 @@
         class="signin-join-link">Join free</button
       >
     </p>
+
+    {#if suggestSigners || showMissingSignerNotice}
+      <SignerApps />
+    {/if}
 
     <footer class="signin-footer">
       <span class="signin-footer-tag">Your identity · Your data · Your money</span>
@@ -1452,11 +1529,9 @@
   .signin-cta-secondary:focus-visible { outline: 2px solid var(--signin-flame); outline-offset: 2px; }
 
   /* The shared accent is paired with both page and raised surfaces. */
-  .signin-notice a, .signin-footer a { color: var(--color-auth-link); text-decoration: none; }
+  .signin-footer a { color: var(--color-auth-link); text-decoration: none; }
   :global(.dark) .signin-footer a { color: var(--color-auth-link); }
-  /* The notice shares the same contrast-tested link role. */
-  :global(.dark) .signin-notice a { color: var(--color-auth-link); }
-  .signin-notice a:hover, .signin-footer a:hover { text-decoration: underline; }
+  .signin-footer a:hover { text-decoration: underline; }
 
   .signin-notice {
     margin-top: 0.625rem;
@@ -1543,7 +1618,7 @@
     .signin-card { padding: 1.75rem 1.25rem 1.25rem; border-radius: 20px; }
     .signin-wordmark img { width: 200px; }
     .signin-tagline { font-size: 0.875rem; margin-bottom: 1.5rem; }
-    .signin-tile { padding: 0.75rem 0.375rem 0.625rem; }
+    .signin-tile { padding: 0.75rem 0.125rem 0.625rem; white-space: nowrap; }
     .signin-tile-title { font-size: 0.75rem; }
     .signin-tile-sub { font-size: 0.625rem; }
   }
