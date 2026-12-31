@@ -37,9 +37,21 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { verifyNip98 } from '$lib/nip98.server';
 import { createAiClient, safeErrorSummary } from '$lib/server/ai';
+import {
+	COOKBOOK_INTRO_LIMITS,
+	countAiRequest,
+	isMembershipFlagEnabled,
+	readBoundedBody
+} from '$lib/server/ai/rateLimits.server';
 
 const MAX_INTRO_TOKENS = 220;
 const HEX64_RE = /^[0-9a-fA-F]{64}$/;
+const MAX_COOKBOOK_BODY_BYTES = 64 * 1024;
+const MAX_PACK_TITLE_CHARS = 200;
+const MAX_CREATOR_NAME_CHARS = 120;
+const MAX_PACK_DESCRIPTION_CHARS = 2000;
+const MAX_RECIPE_TITLES = 10;
+const MAX_RECIPE_TITLE_CHARS = 200;
 
 export const POST: RequestHandler = async ({ request, platform }) => {
 	const ai = createAiClient(platform);
@@ -53,12 +65,18 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 
 	// Body read ONCE as bytes: NIP-98 binds the signature to this exact
 	// payload, and request.json() would consume the stream first.
-	let bodyBytes: Uint8Array;
-	try {
-		bodyBytes = new Uint8Array(await request.arrayBuffer());
-	} catch {
-		return json({ success: false, error: 'Invalid request body' }, { status: 400 });
+	const bodyRead = await readBoundedBody(request, MAX_COOKBOOK_BODY_BYTES);
+	if (!bodyRead.ok) {
+		return json(
+			{
+				success: false,
+				error:
+					bodyRead.reason === 'too-large' ? 'Request body is too large' : 'Invalid request body'
+			},
+			{ status: 400 }
+		);
 	}
+	const bodyBytes = bodyRead.bytes;
 
 	let body: Record<string, unknown>;
 	try {
@@ -67,24 +85,30 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 		return json({ success: false, error: 'Invalid JSON body' }, { status: 400 });
 	}
 
-	// NIP-98 replaces the old client-supplied `pubkey` body field, which was
-	// an identity CLAIM: a non-member could paste a known Pro member's
-	// pubkey and spend our OpenAI budget against that membership. There is
-	// no anonymous tier on this endpoint, so a signature is mandatory.
-	// Uniform 401 regardless of reason; the reason is logged.
 	const verification = await verifyNip98(request, { bodyBytes });
 	if (!verification.ok) {
 		console.warn(`[cookbook-intro] NIP-98 rejected (${verification.reason})`);
 		return json({ success: false, error: 'Authentication required' }, { status: 401 });
 	}
 	const pubkey = verification.pubkey;
-	const packTitle = typeof body.packTitle === 'string' ? body.packTitle.trim() : '';
+	const packTitle =
+		typeof body.packTitle === 'string'
+			? body.packTitle.trim().slice(0, MAX_PACK_TITLE_CHARS)
+			: '';
 	const packDescription =
-		typeof body.packDescription === 'string' ? body.packDescription.trim() : '';
-	const creatorName = typeof body.creatorName === 'string' ? body.creatorName.trim() : '';
+		typeof body.packDescription === 'string'
+			? body.packDescription.trim().slice(0, MAX_PACK_DESCRIPTION_CHARS)
+			: '';
+	const creatorName =
+		typeof body.creatorName === 'string'
+			? body.creatorName.trim().slice(0, MAX_CREATOR_NAME_CHARS)
+			: '';
 	const recipeCount = Number(body.recipeCount) || 0;
 	const recipeTitles = Array.isArray(body.recipeTitles)
-		? body.recipeTitles.filter((t): t is string => typeof t === 'string').slice(0, 10)
+		? body.recipeTitles
+				.filter((t): t is string => typeof t === 'string')
+				.slice(0, MAX_RECIPE_TITLES)
+				.map((t) => t.slice(0, MAX_RECIPE_TITLE_CHARS))
 		: [];
 
 	// verifyNip98 returns the pubkey from a validated event, so the shape
@@ -96,40 +120,81 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 		return json({ success: false, error: 'packTitle is required' }, { status: 400 });
 	}
 
-	// Gate — same pattern as /api/extract-recipe image/text path.
-	const MEMBERSHIP_ENABLED = platform?.env?.MEMBERSHIP_ENABLED || env.MEMBERSHIP_ENABLED;
-	if (MEMBERSHIP_ENABLED?.toLowerCase() === 'true') {
+	// Membership gate — fail closed when membership checking is unavailable.
+	const membershipOn = isMembershipFlagEnabled(platform);
+	if (!membershipOn) {
+		if (!import.meta.env.DEV) {
+			console.error('[cookbook-intro] MEMBERSHIP_ENABLED is not true');
+			return json(
+				{
+					success: false,
+					code: 'TRY_AGAIN',
+					error: 'Membership service not configured'
+				},
+				{ status: 503 }
+			);
+		}
+	} else {
 		const API_SECRET = platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET;
-		// Fail closed on misconfiguration. A missing API secret while
-		// gating is enabled is a deployment error — silently skipping
-		// the membership check would let any caller through to OpenAI
-		// on the server's dime.
 		if (!API_SECRET) {
 			console.error(
 				'[cookbook-intro] MEMBERSHIP_ENABLED=true but RELAY_API_SECRET is not configured'
 			);
 			return json(
-				{ success: false, error: 'Membership service not configured' },
+				{
+					success: false,
+					code: 'TRY_AGAIN',
+					error: 'Membership service not configured'
+				},
 				{ status: 503 }
 			);
 		}
-		try {
-			const { hasActiveMembership } = await import('$lib/membershipApi.server');
-			const isActive = await hasActiveMembership(pubkey, API_SECRET);
-			if (!isActive) {
-				return json(
-					{ success: false, error: 'Pro Kitchen membership required' },
-					{ status: 403 }
-				);
-			}
-		} catch (err) {
-			console.error('[cookbook-intro] membership check failed', safeErrorSummary(err));
-			// Fail open on membership-API *outage* (transient network
-			// errors etc.) — same convention as /api/extract-recipe. The
-			// distinction matters: a misconfigured secret is admin error
-			// and should fail closed; a flaky upstream relay shouldn't
-			// nuke a paid feature for every active member.
+		const { checkMembership } = await import('$lib/membershipApi.server');
+		const membership = await checkMembership(pubkey, API_SECRET);
+		if (membership.state === 'unknown') {
+			console.error('[cookbook-intro] membership check unavailable');
+			return json(
+				{
+					success: false,
+					code: 'TRY_AGAIN',
+					error: 'Unable to verify membership right now. Please try again shortly.'
+				},
+				{ status: 503 }
+			);
 		}
+		if (membership.state !== 'active') {
+			return json(
+				{ success: false, error: 'Pro Kitchen membership required' },
+				{ status: 403 }
+			);
+		}
+	}
+
+	const limited = await countAiRequest(
+		(platform?.env as any)?.SCHEDULER_DB,
+		pubkey,
+		COOKBOOK_INTRO_LIMITS
+	);
+	if (limited === 'unavailable') {
+		return json(
+			{
+				success: false,
+				code: 'TRY_AGAIN',
+				error: 'Cookbook intro is temporarily unavailable. Please try again shortly.'
+			},
+			{ status: 503 }
+		);
+	}
+	if (limited) {
+		return json(
+			{
+				success: false,
+				code: 'RATE_LIMITED',
+				error: 'You have reached the cookbook intro limit for now. Please try again later.',
+				retryAfter: limited.retryAfter
+			},
+			{ status: 429, headers: { 'Retry-After': String(limited.retryAfter) } }
+		);
 	}
 
 	const userMsg = [

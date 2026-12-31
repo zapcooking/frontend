@@ -49,6 +49,8 @@ import {
   parseCheffyProfilePayload
 } from '$lib/kitchenProfile/cheffy';
 import { createAiClient, safeErrorSummary, type AiMessage } from '$lib/server/ai';
+import { CHEFFY_MEMBER_LIMITS, countAiRequest } from '$lib/server/ai/rateLimits.server';
+import { CHEFFY_TRY_AGAIN_LINE } from '$lib/cheffy';
 // Cheffy's personality and rules live in the shared prompt module (also
 // consumed by /api/zappy/note-review) — edit voice there, not here.
 import { SYSTEM_INSTRUCTION, FORMAT_SYSTEM_INSTRUCTION } from '$lib/cheffyPrompt.server';
@@ -325,6 +327,29 @@ const reply: RequestHandler = async ({ request, platform, getClientAddress }) =>
             retryAfter: refused.retryAfter
           },
           { status: 429 }
+        );
+      }
+    } else {
+      const refused = await countAiRequest(
+        platform?.env?.SCHEDULER_DB,
+        authPubkey,
+        CHEFFY_MEMBER_LIMITS
+      );
+      if (refused === 'unavailable') {
+        return json(
+          { ok: false, code: 'TRY_AGAIN', error: CHEFFY_TRY_AGAIN_LINE },
+          { status: 503 }
+        );
+      }
+      if (refused) {
+        return json(
+          {
+            ok: false,
+            code: 'RATE_LIMITED',
+            error: "Cheffy needs a breather — you've hit the message limit for now. Please try again later.",
+            retryAfter: refused.retryAfter
+          },
+          { status: 429, headers: { 'Retry-After': String(refused.retryAfter) } }
         );
       }
     }
