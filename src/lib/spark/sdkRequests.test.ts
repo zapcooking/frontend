@@ -69,6 +69,11 @@ describe('sending', () => {
       prepareResponse: prepared,
       options: { type: 'bitcoinAddress', confirmationSpeed: 'fast' }
     });
+    expect(onchainSendRequest(prepared, 'fast', 'made-up-key')).toEqual({
+      prepareResponse: prepared,
+      options: { type: 'bitcoinAddress', confirmationSpeed: 'fast' },
+      idempotencyKey: 'made-up-key'
+    });
   });
 });
 

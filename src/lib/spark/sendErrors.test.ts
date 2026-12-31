@@ -65,6 +65,7 @@ beforeEach(async () => {
     sdk.lnurlPay
   ])
     call.mockReset().mockResolvedValue({});
+  sdk.prepareSendPayment.mockResolvedValue({ paymentMethod: { type: 'bolt11Invoice' } });
   await initializeSdk('a'.repeat(64), 'seed', 'key');
 });
 afterEach(async () => {
