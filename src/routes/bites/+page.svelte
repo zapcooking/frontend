@@ -238,7 +238,6 @@
           active={i === index && pageVisible}
           load={i === index || i === index + 1}
           {muted}
-          holdAutoplay={reducedMotion}
           on:unplayable={() => drop(bite)}
           on:mutedByBrowser={() => (muted = true)}
           on:sound={() => (muted = !muted)}

@@ -25,7 +25,6 @@
   /** Attach the video: this clip, or the next one. */
   export let load = false;
   export let muted = true;
-  export let holdAutoplay = false;
 
   const dispatch = createEventDispatcher<{
     unplayable: void;
@@ -73,7 +72,6 @@
       feed
       {active}
       {muted}
-      {holdAutoplay}
       {crop}
       on:size={(e) => (size = e.detail)}
       on:unplayable
