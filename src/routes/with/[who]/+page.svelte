@@ -23,7 +23,6 @@
 
   let state: 'looking' | 'found' | 'nobody' | 'unsure' = 'looking';
   let sender = '';
-  let relays: string[] | undefined;
   let error = '';
 
   $: if (ready) void look($page.params.who ?? '');
@@ -41,7 +40,6 @@
       return;
     }
     if (mine !== looks) return;
-    relays = friend && 'relays' in friend ? friend.relays : undefined;
     sender = pubkey ?? '';
     state = pubkey ? 'found' : 'nobody';
   }
@@ -52,7 +50,7 @@
   // People try their own link before they send it.
   $: if (isMe) void goto('/with', { replaceState: true });
 
-  $: profile = sender && !blocked ? profileFor(sender, relays) : null;
+  $: profile = sender && !blocked ? profileFor(sender) : null;
   $: label = labelOf(sender, profile ? $profile : null);
   function labelOf(
     pubkey: string,

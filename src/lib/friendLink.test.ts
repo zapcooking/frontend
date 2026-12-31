@@ -16,8 +16,12 @@ describe('friend links', () => {
       expect(friendIn(who)).toEqual({ name: 'daniel' });
     }
     for (const who of [NPUB, NPUB.toUpperCase(), `${NPUB}/`]) expect(friendIn(who)).toEqual({ pubkey: PK });
-    const relays = ['wss://relay.example'];
-    expect(friendIn(nip19.nprofileEncode({ pubkey: PK, relays }))).toEqual({ pubkey: PK, relays });
+    expect(friendIn(nip19.nprofileEncode({ pubkey: PK }))).toEqual({ pubkey: PK });
+  });
+
+  it('takes no relays from a link', () => {
+    const relays = ['wss://10.0.0.1:8443', ...Array.from({ length: 145 }, (_, i) => `wss://r${i}.example`)];
+    expect(friendIn(nip19.nprofileEncode({ pubkey: PK, relays }))).toEqual({ pubkey: PK });
   });
 
   it('refuses the rest', () => {
