@@ -5,6 +5,7 @@ import { tick } from 'svelte';
 
 vi.mock('$app/environment', () => ({ browser: true, dev: false, building: false }));
 
+import { displayCurrency } from '$lib/currencyStore';
 import WalletHeader from './WalletHeader.svelte';
 
 let header: WalletHeader | null = null;
@@ -27,7 +28,7 @@ const labels = () =>
 it('puts the balance and its buttons first, then the wallet and its address', () => {
   show();
   expect(labels()).toEqual([
-    '49,056 sats',
+    '49,056',
     'Hide balance',
     'Refresh wallet',
     'Wallet settings',
@@ -63,12 +64,43 @@ it('has no address to copy where the wallet gives none', () => {
   expect(document.querySelector('.address')).toBeNull();
 });
 
-it('names the dollars it holds, also while they are hidden', async () => {
-  show({ kind: 'spark', sats: 0, stable: '$62.34', stableUnit: 'USDB' });
-  expect(labels()[0]).toBe('$62.34 USDB');
+const under = () => document.querySelector('.under .unit')?.textContent;
+const currency = () => document.querySelector<HTMLSelectElement>('.currency select');
+
+it('names the dollars it holds, also while they are hidden, and offers no other currency', async () => {
+  show({ kind: 'spark', sats: 0, stable: '$62.34', stableUnit: 'USDB', note: 'Held in dollars' });
+  expect(labels()[0]).toBe('$62.34');
+  expect(under()).toBe('USDB · Held in dollars');
+  expect(currency()).toBeNull();
   header!.$set({ visible: false });
   await tick();
+  expect(labels()[0]).toBe('$•••');
+  header!.$set({ compact: true });
+  await tick();
   expect(labels()[0]).toBe('$••• USDB');
+});
+
+it('shows the sats under an amount in another currency, unless the balance is hidden', async () => {
+  vi.stubGlobal('fetch', async () => Response.json({ BTC: { EUR: 50000 } }));
+  try {
+    show();
+    expect(under()).toBe('sats');
+    currency()!.value = 'EUR';
+    currency()!.dispatchEvent(new Event('change'));
+    await vi.waitFor(() => expect(document.querySelector('.amount')!.textContent).toContain('24,53'));
+    expect(under()).toBe('49,056 sats');
+    header!.$set({ visible: false });
+    await tick();
+    expect(under()).toBe('••• sats');
+  } finally {
+    displayCurrency.setCurrency('SATS');
+    vi.unstubAllGlobals();
+  }
+});
+
+it('has no currency to pick while the balance is not known', () => {
+  show({ sats: null });
+  expect(currency()).toBeNull();
 });
 
 it('says so in words when the address comes from their profile', async () => {

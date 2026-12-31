@@ -5,7 +5,7 @@
    * then: only the balance and its buttons are left. Pressing the name picks another wallet.
    */
   import { createEventDispatcher, onDestroy, tick } from 'svelte';
-  import { displayCurrency } from '$lib/currencyStore';
+  import { displayCurrency, SUPPORTED_CURRENCIES, type CurrencyCode } from '$lib/currencyStore';
   import DenominatedBalance from '../DenominatedBalance.svelte';
   import Spinner from '../Spinner.svelte';
   import WalletKindIcon from './WalletKindIcon.svelte';
@@ -66,6 +66,21 @@
     else if (!stable) displayCurrency.cycleSatsFiat();
   }
 
+  const codeOf = (value: string) => value as CurrencyCode;
+  const sayAmount = (n: number) => `${n.toLocaleString()} sats`;
+  /** Under the balance: its unit, or the sats behind an amount in their currency. */
+  $: under = stable
+    ? [stableUnit, note].filter(Boolean).join(' · ')
+    : sats === null
+      ? ''
+      : $displayCurrency === 'SATS'
+        ? 'sats'
+        : visible
+          ? sayAmount(sats)
+          : '••• sats';
+  /** Dollars held as such are always shown in dollars. */
+  $: pickCurrency = sats !== null && !stable;
+
   let copied = false;
   let uncopy: ReturnType<typeof setTimeout>;
   /** The address was copied: the button says so for a moment. */
@@ -123,14 +138,14 @@
       {#if stable}
         <span class="sum">
           <span class="amount" class:balance-refreshing={loading}>{visible ? stable : '$•••'}</span>
-          <span class="unit">{stableUnit}</span>
+          {#if compact}<span class="unit">{stableUnit}</span>{/if}
         </span>
       {:else if sats !== null}
         <span class="sum">
           <span class="amount" class:balance-refreshing={loading}>
             <DenominatedBalance {sats} {visible} compact={false} />
           </span>
-          {#if $displayCurrency === 'SATS'}<span class="unit">sats</span>{/if}
+          {#if compact && $displayCurrency === 'SATS'}<span class="unit">sats</span>{/if}
         </span>
       {:else if compact}
         <span class="wallet-name">{name}</span>
@@ -185,7 +200,28 @@
   </div>
 
   {#if !compact}
-    {#if note}<div class="note">{note}</div>{/if}
+    {#if under || pickCurrency}
+      <div class="row under">
+        <span class="unit">{under}</span>
+        {#if pickCurrency}
+          <label class="currency">
+            <span aria-hidden="true">{$displayCurrency === 'SATS' ? 'Sats' : $displayCurrency}</span>
+            <CaretDownIcon size={12} weight="bold" />
+            <select
+              aria-label="Show balance in"
+              value={$displayCurrency}
+              on:change={(e) => displayCurrency.setCurrency(codeOf(e.currentTarget.value))}
+            >
+              {#each SUPPORTED_CURRENCIES as { code, name: currencyName }}
+                <option value={code}>{currencyName} ({code})</option>
+              {/each}
+            </select>
+          </label>
+        {/if}
+      </div>
+    {/if}
+    {#if note && !stable}<div class="note">{note}</div>{/if}
+    <!-- Which wallet this is: its icon, with the name over the address. -->
     <div class="which">
       <button
         type="button"
@@ -195,7 +231,7 @@
         aria-label={`${name}, change wallet`}
         title="Change wallet"
       >
-        <WalletKindIcon {kind} size={16} />
+        <span class="icon"><WalletKindIcon {kind} size={22} /></span>
         <span class="wallet-name">{name}</span>
         <CaretDownIcon size={12} weight="bold" class="flex-shrink-0" />
       </button>
@@ -207,11 +243,11 @@
           aria-label={copied ? 'Lightning address copied' : `Copy Lightning address ${address}${fromProfile ? ', from your profile' : ''}`}
           title={fromProfile ? `From your profile: ${address}` : address}
         >
-          <span class="address-lines">
+          <span class="address-line">
             <span class="address-text">{address}</span>
-            {#if fromProfile}<span class="address-from">From your profile</span>{/if}
+            {#if copied}<CheckIcon size={15} class="flex-shrink-0" />{:else}<CopyIcon size={15} class="flex-shrink-0" />{/if}
           </span>
-          {#if copied}<CheckIcon size={16} class="flex-shrink-0" />{:else}<CopyIcon size={16} class="flex-shrink-0" />{/if}
+          {#if fromProfile}<span class="address-from">From your profile</span>{/if}
         </button>
       {/if}
     </div>
@@ -267,62 +303,109 @@
     gap: 0.75rem;
     min-width: 0;
   }
-  .which {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0 0.75rem;
-    margin-top: 0.375rem;
+  .under {
+    min-height: 2rem;
   }
-  .switch {
+  .under .unit {
+    min-width: 0;
+  }
+  .currency {
     position: relative;
     display: flex;
     align-items: center;
     gap: 0.375rem;
-    min-width: 0;
-    max-width: 100%;
+    flex-shrink: 0;
     height: 2rem;
-    margin-block: 0.375rem;
-    padding: 0 0.625rem 0 0.5rem;
+    padding: 0 0.75rem;
     border: 1px solid var(--color-input-border);
     border-radius: 999px;
     background-color: color-mix(in srgb, var(--color-text-primary) 4%, transparent);
-    cursor: pointer;
-  }
-  .switch .wallet-name {
     font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--color-text-primary);
   }
-  /* Small to look at, as tall as the others to press. */
-  .switch::after {
-    content: '';
-    position: absolute;
-    inset: -0.4375rem 0;
-  }
-  .switch:hover:not(:disabled) {
+  .currency:hover {
     background-color: color-mix(in srgb, var(--color-text-primary) 10%, transparent);
   }
-  /* Beside the name, or on its own line where there isn't room for both. */
-  .address {
+  .currency:focus-within {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 1px;
+  }
+  /* The phone's own list, over the whole pill and a little more. At 16px iPhones don't zoom in. */
+  .currency select {
+    position: absolute;
+    inset: -0.125rem 0 -0.5rem;
+    width: 100%;
+    opacity: 0;
+    font-size: 1rem;
+    cursor: pointer;
+  }
+  .currency option {
+    color: var(--color-text-primary);
+    background-color: var(--color-bg-secondary);
+  }
+  .which {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    min-height: 2.75rem;
+    margin-top: 0.75rem;
+    padding-left: 3.375rem;
+  }
+  /* The icon is part of it, so it can be pressed too. */
+  .switch {
     display: flex;
     align-items: center;
     gap: 0.375rem;
-    min-width: 0;
     max-width: 100%;
-    min-height: 2.75rem;
+    min-height: 1.5rem;
+    cursor: pointer;
+  }
+  .switch:disabled {
+    cursor: not-allowed;
+  }
+  .icon {
+    position: absolute;
+    left: 0;
+    top: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    border-radius: 50%;
+    background-color: color-mix(in srgb, var(--color-primary) 18%, transparent);
+  }
+  .switch:hover:not(:disabled) .icon {
+    background-color: color-mix(in srgb, var(--color-primary) 28%, transparent);
+  }
+  .address {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    max-width: 100%;
     font-size: 0.8125rem;
+    line-height: 1.4;
+    text-align: left;
     color: var(--color-caption);
     cursor: pointer;
+  }
+  /* Easier to press than it is tall. */
+  .address::after {
+    content: '';
+    position: absolute;
+    inset: 0 -0.5rem -0.625rem;
   }
   .address:hover {
     color: var(--color-text-primary);
   }
-  .address-lines {
+  .address-line {
     display: flex;
-    flex-direction: column;
+    align-items: center;
+    gap: 0.375rem;
     min-width: 0;
-    line-height: 1.3;
-    text-align: left;
   }
   .address-from {
     font-size: 0.75rem;
@@ -428,7 +511,7 @@
     box-shadow: 0 0 0 2px var(--wallet-bg, var(--color-bg-secondary));
   }
   .note {
-    margin: -0.125rem 0 0.125rem;
+    margin-top: 0.25rem;
     font-size: 0.8125rem;
     color: var(--color-caption);
   }
@@ -444,7 +527,7 @@
   .actions {
     display: flex;
     gap: 0.625rem;
-    margin-top: 0.625rem;
+    margin-top: 0.875rem;
   }
   .action {
     flex: 1;
