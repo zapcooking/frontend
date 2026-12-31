@@ -32,9 +32,10 @@ import { writable, get, type Readable } from 'svelte/store';
 import type { Product } from './types';
 import { convertToSats } from '$lib/currencyConversion';
 import { getInvoiceFromLightningAddress } from './products';
-import { paysInApp } from '$lib/wallet/payer';
+import { paysInApp, standInNotice } from '$lib/wallet/payer';
 import { sendPayment } from '$lib/wallet/walletManager';
 import { lightningService } from '$lib/lightningService';
+import { showToast } from '$lib/toast';
 
 /** 'pending': the payment may still go through, so it isn't paid and can't be tried again. */
 export type PaymentState = 'idle' | 'loading' | 'success' | 'pending' | 'error';
@@ -188,6 +189,10 @@ export function createProductPaymentController(): ProductPaymentController {
         lightningAddr,
         amountSats
       );
+
+      // The window doesn't name the wallet, so say when it isn't the one they picked.
+      const notice = standInNotice();
+      if (notice) showToast('info', notice, 6000);
 
       if (get(hasInAppWallet)) {
         const result = await sendPayment(invoice, {

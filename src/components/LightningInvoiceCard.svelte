@@ -8,7 +8,7 @@
   import { onDestroy } from 'svelte';
   import type { Readable } from 'svelte/store';
   import { sendPayment } from '$lib/wallet';
-  import { payer, paysInApp } from '$lib/wallet/payer';
+  import { payer, paysInApp, standInNotice } from '$lib/wallet/payer';
   import { lightningService } from '$lib/lightningService';
   import { fromError, PENDING_MESSAGE, type PaymentResult } from '$lib/wallet/paymentOutcome';
   import { showToast } from '$lib/toast';
@@ -147,6 +147,9 @@
       return;
     }
     paying = true;
+    // The card doesn't name the wallet, so say when it isn't the one they picked.
+    const notice = standInNotice();
+    if (notice) showToast('info', notice, 6000);
     try {
       if (!$paysInApp) {
         // Bitcoin Connect pays in its own window.

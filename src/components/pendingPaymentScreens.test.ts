@@ -20,6 +20,7 @@ import {
 const m = vi.hoisted(() => ({
   sendPayment: vi.fn(),
   launchPayment: vi.fn(),
+  notice: null as string | null,
   product: null as unknown
 }));
 const COOK = 'b'.repeat(64);
@@ -41,7 +42,7 @@ vi.mock('$lib/nostr', async () => {
 vi.mock('$lib/wallet/walletManager', () => ({ sendPayment: m.sendPayment }));
 vi.mock('$lib/wallet/payer', async () => {
   const { writable } = await import('svelte/store');
-  return { payer: writable('nwc'), paysInApp: writable(true) };
+  return { payer: writable('nwc'), paysInApp: writable(true), standInNotice: () => m.notice };
 });
 vi.mock('$lib/wallet', async () => {
   const { writable } = await import('svelte/store');
@@ -84,6 +85,7 @@ import MessageSellerModal from './marketplace/MessageSellerModal.svelte';
 import CheffyPage from '../routes/cheffy/+page.svelte';
 import { PRESS_WAIT_MS } from '$lib/deliberatePress';
 import { ZAP_THANKS_TITLES } from '$lib/cheffy';
+import { toasts } from '$lib/toast';
 import { createProductPaymentController } from '$lib/marketplace/productPayment';
 
 const product = {
@@ -132,6 +134,8 @@ beforeEach(() => {
   m.sendPayment.mockReset();
   m.launchPayment.mockReset();
   m.product = product;
+  m.notice = null;
+  toasts.set([]);
   Element.prototype.scrollIntoView = () => {}; // jsdom has none
   vi.stubGlobal('fetch', async (url: unknown) =>
     String(url) === '/api/zappy'
@@ -384,6 +388,25 @@ describe('a Marketplace purchase', () => {
     await payment.handlePayment(product, { onSuccess });
     expect(onSuccess).toHaveBeenCalledTimes(1);
     expect(m.sendPayment).toHaveBeenCalledTimes(1);
+  });
+
+  it('says so before another wallet pays than the one they picked', async () => {
+    m.notice = "Sidecar isn't available, so your Spark wallet is paying.";
+    let before: string[] = [];
+    m.sendPayment.mockImplementationOnce(async () => {
+      before = get(toasts).map((t) => t.message);
+      return completed('made-up');
+    });
+    const payment = createProductPaymentController();
+    payment.sync(product, true);
+    await settle();
+    await payment.handlePayment(product);
+    expect(before).toEqual([m.notice]);
+  });
+
+  it('says nothing when the one they picked pays', async () => {
+    await buy(completed('made-up'));
+    expect(get(toasts)).toEqual([]);
   });
 
   it('starts fresh once its window has closed', async () => {

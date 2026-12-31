@@ -13,6 +13,7 @@ import { browser } from '$app/environment';
 import { writable, get } from 'svelte/store';
 import { userPublickey } from '$lib/nostr';
 import { invoiceFor } from '$lib/invoiceAmount';
+import { errorAfterSend } from './paymentOutcome';
 
 const WEBLN_CONNECTED_KEY = 'zapcooking_webln_connected';
 const WEBLN_WALLET_NAME_KEY = 'zapcooking_webln_wallet_name';
@@ -281,7 +282,7 @@ export async function makeWeblnInvoice(sats: number, memo = ''): Promise<string>
 const MAY_HAVE_PAID =
   /timed? ?out|respond in time|lost the connection|could not read wallet response|connection was closed|(port|channel) closed|status unknown|may (still )?have gone|whether it went|can't reach your wallet's relay|failed to fetch|load failed|network ?error|internal error|was updated|could not be delivered/i;
 
-/** Throws an error that says "timeout" when the payment may still go through. */
+/** Throws one that `fromError` calls pending when the payment may still go through. */
 export async function payWeblnInvoice(invoice: string): Promise<{ preimage: string }> {
   const webln = enabled;
   if (!webln || webln !== provider()) throw new Error('Browser wallet not connected');
@@ -297,7 +298,8 @@ export async function payWeblnInvoice(invoice: string): Promise<{ preimage: stri
   } catch (e) {
     const said = e instanceof Error ? e.message : String(e);
     if (MAY_HAVE_PAID.test(said)) throw new Error('Payment timeout');
-    throw e;
+    // What is unclear from the wallets here is unclear from this one too.
+    throw errorAfterSend(e);
   } finally {
     clearTimeout(timer);
   }

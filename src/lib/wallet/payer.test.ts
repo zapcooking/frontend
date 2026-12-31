@@ -415,7 +415,10 @@ describe('paying with it', () => {
     'Message port closed before a response',
     'Sidecar was updated \u2014 reload this page to reconnect.',
     'Coaster was updated \u2014 reload this page to reconnect.',
-    'Sidecar response could not be delivered.'
+    'Sidecar response could not be delivered.',
+    'rpc error: code = DeadlineExceeded desc = context deadline exceeded',
+    'payment is in transition',
+    'connection reset by peer'
   ]) {
     it(`"${said}": it may have been paid, so it is not offered again`, async () => {
       const sendPayment = vi.fn(async () => Promise.reject(new Error(said)));

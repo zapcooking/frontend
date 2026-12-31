@@ -38,7 +38,8 @@ vi.mock('$lib/wallet/payer', async () => {
   const { readable } = await import('svelte/store');
   return {
     payer: readable(null, (set) => set((m.inApp ? 'nwc' : null) as never)),
-    paysInApp: readable(false, (set) => set(m.inApp))
+    paysInApp: readable(false, (set) => set(m.inApp)),
+    standInNotice: () => null
   };
 });
 vi.mock('$lib/wallet/walletManager', () => ({ sendPayment: m.sendPayment }));
