@@ -3,7 +3,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { ndk } from '$lib/nostr';
   import { ZapManager } from '$lib/zapManager';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from './icons/ZapIcon.svelte';
   import { formatAmount } from '$lib/utils';
 
   export let event: NDKEvent | null = null;
@@ -92,7 +92,7 @@
     <div class="animate-pulse">...</div>
   {:else}
     {#if showIcon}
-      <LightningIcon class="{iconSizeClasses[size]}" weight="fill" />
+      <ZapIcon class="{iconSizeClasses[size]}" weight="fill" />
     {/if}
     
     {#if showCount && zapCount > 0}

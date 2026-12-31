@@ -42,12 +42,12 @@
   } from '$lib/notificationRefs';
   import { eventIdPath } from '$lib/utils/eventUrl';
   import { openNote } from '$lib/shownNotes';
-  import HeartIcon from 'phosphor-svelte/lib/Heart';
-  import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
-  import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
-  import AtIcon from 'phosphor-svelte/lib/At';
-  import BellIcon from 'phosphor-svelte/lib/Bell';
+  import HeartIcon from '../../components/icons/HeartIcon.svelte';
+  import CommentIcon from '../../components/icons/CommentIcon.svelte';
+  import RepostIcon from '../../components/icons/RepostIcon.svelte';
+  import ZapIcon from '../../components/icons/ZapIcon.svelte';
+  import MentionIcon from '../../components/icons/MentionIcon.svelte';
+  import BellIcon from '../../components/icons/BellIcon.svelte';
   import VideoIcon from 'phosphor-svelte/lib/Video';
   import CookingPotIcon from 'phosphor-svelte/lib/CookingPot';
   import AccountNudgeItem from '../../components/AccountNudgeItem.svelte';
@@ -184,9 +184,9 @@
 
   const tabs: { id: TabType; label: string; icon: typeof BellIcon }[] = [
     { id: 'all', label: 'All', icon: BellIcon },
-    { id: 'zaps', label: 'Zaps', icon: LightningIcon },
-    { id: 'replies', label: 'Replies', icon: ChatCircleIcon },
-    { id: 'mentions', label: 'Mentions', icon: AtIcon },
+    { id: 'zaps', label: 'Zaps', icon: ZapIcon },
+    { id: 'replies', label: 'Replies', icon: CommentIcon },
+    { id: 'mentions', label: 'Mentions', icon: MentionIcon },
     { id: 'reactions', label: 'Reactions', icon: HeartIcon }
   ];
 
@@ -791,13 +791,14 @@
           {#each tabs as tab}
             <button
               on:click={() => (activeTab = tab.id)}
-              class="flex-1 py-2 text-sm font-medium transition-colors relative cursor-pointer whitespace-nowrap text-center flex items-center justify-center gap-1.5"
+              class="flex-1 py-2.5 sm:py-2 text-sm font-medium transition-colors relative cursor-pointer whitespace-nowrap text-center flex items-center justify-center gap-1.5"
               style="color: {activeTab === tab.id
                 ? 'var(--color-text-primary)'
                 : 'var(--color-text-secondary)'}"
             >
-              <svelte:component this={tab.icon} size={16} />
-              {tab.label}
+              <!-- Five labels don't fit a phone: icons only there, with the name kept for screen readers -->
+              <svelte:component this={tab.icon} size={16} class="h-6 w-6 sm:h-4 sm:w-4" />
+              <span class="sr-only sm:not-sr-only">{tab.label}</span>
               {#if activeTab === tab.id}
                 <span
                   class="absolute bottom-0 left-0 right-0 h-0.5 bg-gradient-to-r from-primary to-primary"
@@ -875,13 +876,13 @@
                   {:else if type === 'reaction'}
                     <HeartIcon size={16} weight="fill" color="#ef4444" />
                   {:else if type === 'comment'}
-                    <ChatCircleIcon size={16} weight="fill" color="#3b82f6" />
+                    <CommentIcon size={16} weight="fill" color="#3b82f6" />
                   {:else if type === 'repost'}
-                    <ArrowsClockwiseIcon size={16} weight="bold" color="#22c55e" />
+                    <RepostIcon size={16} weight="bold" color="#22c55e" />
                   {:else if type === 'zap'}
-                    <LightningIcon size={16} weight="fill" color="#f59e0b" />
+                    <ZapIcon size={16} weight="fill" color="#f59e0b" />
                   {:else if type === 'mention'}
-                    <AtIcon size={16} weight="bold" color="#a855f7" />
+                    <MentionIcon size={16} weight="bold" color="#a855f7" />
                   {/if}
                 </div>
                 {#if isGrouped}

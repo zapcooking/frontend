@@ -3,6 +3,7 @@ import { FakeWebSocket, relay, relays } from '$lib/landing/fakeRelay.testutil';
 import type { NostrEvent } from '$lib/relayCollect';
 import { PAGE_SETTINGS_KIND, type PageSettings } from './kitchenPage';
 import {
+  MAX_CONTENT_BYTES,
   PAGE_RELAYS,
   loadPageSettings,
   onlyTurnsOff,
@@ -30,6 +31,8 @@ const picks = (over: Partial<PageSettings> = {}): PageSettings => ({
   on: true,
   featured: [cook.recipeAddress('b'), cook.recipeAddress('a')],
   collections: [cook.packAddress('one')],
+  links: [],
+  more: [],
   ...over
 });
 const save = (
@@ -63,7 +66,7 @@ describe('loading', () => {
     everywhere([]);
     expect(await load()).toEqual({
       state: 'ready',
-      settings: { on: false, featured: [], collections: [] },
+      settings: { on: false, featured: [], collections: [], links: [], more: [] },
       record: null,
       deleted: false
     });
@@ -257,6 +260,61 @@ describe('saving', () => {
   });
 });
 
+describe('links', () => {
+  const link = (n: number, title = `Recipe ${n}`) => ({
+    title,
+    image: `https://made-up.blog/${n}.jpg`,
+    url: `https://made-up.blog/${n}/`
+  });
+  const place = { title: 'My newsletter', url: 'https://news.example/' };
+
+  it('are saved with everything else, in one signature, and read back the same', async () => {
+    everywhere([]);
+    const links = Array.from({ length: 50 }, (_, i) => link(i));
+    expect((await save(await ready(), picks({ links, more: [place] }))).state).toBe('saved');
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect((await ready()).settings).toEqual(picks({ links, more: [place] }));
+  });
+
+  it('are gone from the record once they’re all removed', async () => {
+    everywhere([cook.settings({ links: [link(1)], more: [place], later: 'kept' })]);
+    const base = await ready();
+    expect(base.settings).toMatchObject({ links: [link(1)], more: [place] });
+    expect((await save(base, picks())).state).toBe('saved');
+    const content = JSON.parse((await ready()).record!.content);
+    expect(Object.keys(content)).not.toContain('links');
+    expect(Object.keys(content)).not.toContain('more');
+    expect(content.later).toBe('kept');
+  });
+
+  it('aren’t signed or sent when it’s more than relays are sure to take', async () => {
+    everywhere([]);
+    const long = Array.from({ length: 50 }, (_, i) => ({
+      ...link(i),
+      image: `https://made-up.blog/${'x'.repeat(420)}${i}`,
+      url: `https://made-up.blog/${'y'.repeat(420)}${i}`
+    }));
+    expect(await save(await ready(), picks({ links: long }))).toEqual({ state: 'too-big' });
+    expect(sign).not.toHaveBeenCalled();
+    expect(allSent()).toEqual([]);
+  });
+
+  it('never stop a page from being turned off, however big the record is', async () => {
+    everywhere([cook.settings({ later: 'x'.repeat(MAX_CONTENT_BYTES) })]);
+    const base = await ready();
+    expect(await save(base)).toEqual({ state: 'too-big' });
+    const result = await turnPageOff({
+      pubkey: cook.pubkey,
+      own: [],
+      base,
+      sign,
+      stillHere: () => here
+    });
+    expect(result.state).toBe('saved');
+    expect((await ready()).settings.on).toBe(false);
+  });
+});
+
 describe('turning a page off', () => {
   const turnOff = (base: CurrentSettings, signed: NostrEvent | null = null) =>
     turnPageOff({ pubkey: cook.pubkey, own: [], base, signed, sign, stillHere: () => here });
@@ -267,7 +325,13 @@ describe('turning a page off', () => {
     const result = await turnOff(await ready());
     expect(result).toMatchObject({ state: 'saved', current: { settings: { on: false } } });
     const loaded = await ready();
-    expect(loaded.settings).toEqual({ on: false, collections: [], ...chosen() });
+    expect(loaded.settings).toEqual({
+      on: false,
+      collections: [],
+      links: [],
+      more: [],
+      ...chosen()
+    });
     expect(JSON.parse(loaded.record!.content).later).toBe('kept');
   });
 
@@ -277,7 +341,13 @@ describe('turning a page off', () => {
     for (const url of PAGE_RELAYS)
       relays.get(url)!.events.push(cook.settings({ page: 'on', ...chosen() }, NOW + 5));
     expect((await turnOff(base)).state).toBe('saved');
-    expect((await ready()).settings).toEqual({ on: false, collections: [], ...chosen() });
+    expect((await ready()).settings).toEqual({
+      on: false,
+      collections: [],
+      links: [],
+      more: [],
+      ...chosen()
+    });
   });
 
   it('keeps them when the first try isn’t confirmed, too', async () => {
@@ -291,7 +361,13 @@ describe('turning a page off', () => {
     expect(first.base.settings).toMatchObject(chosen());
     for (const url of PAGE_RELAYS) relays.get(url)!.onEvent = 'accept';
     expect((await turnOff(first.base, first.signed)).state).toBe('saved');
-    expect((await ready()).settings).toEqual({ on: false, collections: [], ...chosen() });
+    expect((await ready()).settings).toEqual({
+      on: false,
+      collections: [],
+      links: [],
+      more: [],
+      ...chosen()
+    });
     // The same record both times.
     expect(sign).toHaveBeenCalledTimes(1);
   });
@@ -322,6 +398,9 @@ describe('turning a page off', () => {
     expect(onlyTurnsOff(saved, { ...saved, on: false })).toBe(false);
     expect(onlyTurnsOff({ ...saved, on: false, featured: [] }, saved)).toBe(false);
     expect(onlyTurnsOff({ ...saved, on: false, collections: [] }, saved)).toBe(false);
+    const link = { title: 'a', image: '', url: 'https://a.example/' };
+    expect(onlyTurnsOff({ ...saved, on: false, links: [link] }, saved)).toBe(false);
+    expect(onlyTurnsOff({ ...saved, on: false, more: [link] }, saved)).toBe(false);
     const swapped = { ...saved, on: false, featured: [...saved.featured].reverse() };
     expect(onlyTurnsOff(swapped, saved)).toBe(false);
   });

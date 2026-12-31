@@ -11,7 +11,7 @@
 	 */
 	import { createEventDispatcher } from 'svelte';
 	import Button from '../Button.svelte';
-	import LightningIcon from 'phosphor-svelte/lib/Lightning';
+	import ZapIcon from '../icons/ZapIcon.svelte';
 	import CopyIcon from 'phosphor-svelte/lib/Copy';
 	import CheckIcon from 'phosphor-svelte/lib/Check';
 	import XIcon from 'phosphor-svelte/lib/X';
@@ -108,7 +108,7 @@
 						{loadingText}
 					{/if}
 				{:else}
-					<LightningIcon size={20} weight="fill" />
+					<ZapIcon size={20} weight="fill" />
 					Pay {paymentLabel}
 				{/if}
 			</span>

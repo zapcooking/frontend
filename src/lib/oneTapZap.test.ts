@@ -92,6 +92,17 @@ describe('sendOneTapZap', () => {
     expect(m.createZap).not.toHaveBeenCalled();
   });
 
+  it('to your own post: refused before any invoice or optimistic zap', async () => {
+    const own = { id: 'e'.repeat(64), pubkey: 'f'.repeat(64), author: { hexpubkey: 'f'.repeat(64) } };
+    const { sendOneTapZap } = await import('./oneTapZap');
+    expect(await sendOneTapZap(own as never)).toMatchObject({
+      success: false,
+      error: "You can't zap yourself"
+    });
+    expect(m.createZap).not.toHaveBeenCalled();
+    expect(m.optimistic).not.toHaveBeenCalled();
+  });
+
   it('completed: sent, the optimistic count stays, the celebration fires', async () => {
     m.sendPayment.mockResolvedValue({ success: true, status: 'completed', preimage: 'p' });
     expect(await zap()).toMatchObject({ success: true, status: 'completed', amount: 21 });

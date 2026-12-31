@@ -65,6 +65,21 @@ vi.mock('@nostr-dev-kit/ndk', async () => {
   return { ...actual, NDKEvent: FakeEvent };
 });
 
+// The relays, for both: what was published is what's found.
+vi.mock('./wallet/walletBackupPublish', () => ({
+  saveBackup: (event: { publish(): Promise<void> }) => event.publish()
+}));
+vi.mock('./wallet/walletBackupSearch', async () => ({
+  ...((await vi.importActual('./wallet/walletBackupSearch')) as object),
+  searchWalletBackups: (pubkey: string) => ({
+    soon: async () => ({
+      events: published.map((e: object) => ({ ...e, pubkey })),
+      complete: true,
+      answered: true
+    })
+  })
+}));
+
 import {
   canCreateNostrBackup,
   getNostrBackupBlocker,
@@ -247,6 +262,25 @@ describe('encrypt/decrypt routing with mangled class names', () => {
     expect(nip44DecryptViaNip46).toHaveBeenCalledTimes(1);
   });
 
+  it('nip46: NIP-44 only means no NIP-04 after a failure, and its own time limit', async () => {
+    fakeAuth.method = 'nip46';
+    const signer = mangledRemoteSigner();
+    const older = vi.spyOn(signer, 'encrypt');
+    fakeNdk.signer = signer;
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const only = { onlyNip44: true, remoteMs: 60_000 };
+
+    vi.mocked(nip44EncryptViaNip46).mockRejectedValueOnce(new Error('nip44_encrypt timed out'));
+    await expect(encrypt(RECIPIENT, 'hi', 'nip44', only)).rejects.toThrow('timed out');
+    expect(vi.mocked(nip44EncryptViaNip46).mock.lastCall?.[3]).toBe(60_000);
+    expect(older).not.toHaveBeenCalled();
+
+    // Everyone else still falls back.
+    vi.mocked(nip44EncryptViaNip46).mockRejectedValueOnce(new Error('nip44_encrypt timed out'));
+    await expect(encrypt(RECIPIENT, 'hi', 'nip44')).resolves.toMatchObject({ method: 'nip04' });
+    expect(older).toHaveBeenCalledTimes(1);
+  });
+
   it('nip46: decrypt uses the remote signer even with an extension installed', async () => {
     fakeAuth.method = 'nip46';
     fakeNdk.signer = mangledRemoteSigner();
@@ -334,7 +368,6 @@ describe('passkey session wallet backup', () => {
 
     // And the app's restore path reads it back.
     clearDecryptCache();
-    fakeNdk.fetchEvents = vi.fn(async () => new Set([event]));
     await expect(restoreNwcFromNostr(selfPubkey)).resolves.toBe(nwc);
   });
 });

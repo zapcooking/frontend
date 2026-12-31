@@ -120,6 +120,7 @@ describe('moderatedSubscription', () => {
     const events = writable(initial as NDKEvent[]);
     const sub: CommentSubscription = {
       events,
+      all: events,
       eosed: writable(true),
       addLocal: vi.fn((ev: NDKEvent) => events.update((l) => [...l, ev])),
       stop: vi.fn()
@@ -138,6 +139,17 @@ describe('moderatedSubscription', () => {
     expect(get(shown.events)).toHaveLength(2);
     blockedIds = [bad.id];
     version.set(1);
+    expect(get(shown.events)).toEqual([ok]);
+  });
+
+  it('keeps replies under a blocked comment away after its author deletes it', () => {
+    const bad = top(MALLORY);
+    const under = reply(ALICE, bad);
+    const deeper = reply(BOB, under);
+    const ok = top(ALICE);
+    const { sub } = fakeSub([under, deeper, ok]);
+    const all = writable([bad, under, deeper, ok] as unknown as NDKEvent[]);
+    const shown = moderatedSubscription({ ...sub, all }, writable(0), blocking([], [MALLORY]));
     expect(get(shown.events)).toEqual([ok]);
   });
 

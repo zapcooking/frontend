@@ -26,6 +26,7 @@ import { miningOp, startMiningOp, endMiningOp } from '$lib/stores/miningOp';
 import { pendingOps } from '$lib/stores/pendingOps';
 import { forgetSent, sendingPosts } from '$lib/stores/sendingPosts';
 import { toasts } from '$lib/toast';
+import { SIGNER_WAIT_MS } from '$lib/signerWait';
 import { startMinedReply, type ReplyDraft } from './minedReply';
 
 const mockedPostComment = vi.mocked(postComment);
@@ -297,4 +298,24 @@ describe('startMinedReply', () => {
     expect(restoreInPlace).toHaveBeenCalledWith(draft);
     expect(mockedSave).toHaveBeenCalledWith(replyTo.id, 'me', draft);
   });
+});
+
+it('gives the words back when the signing app never answers', async () => {
+  vi.useFakeTimers();
+  try {
+    mockedPostComment.mockImplementation(async (_ndk: NDK, opts: PostCommentOptions) => {
+      const event = { id: REPLY_ID } as NDKEvent;
+      await opts.mine?.(event);
+      const silent = new Promise(() => {});
+      await (opts.askSigner ? opts.askSigner(silent) : silent);
+      return { event, publishedRelays: [] };
+    });
+    const job = startMinedReply(options());
+    await vi.advanceTimersByTimeAsync(SIGNER_WAIT_MS);
+    expect(mockedSave).toHaveBeenCalled();
+    await job;
+    expect(get(pendingOps)).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });

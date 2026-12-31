@@ -23,7 +23,7 @@
   import { isPrimalCacheAvailable } from '$lib/primalCache';
   import { drafts } from '../../components/reads/articleDraftStore';
   import { openMonoRead } from '$lib/monoComposerStore';
-  import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
+  import RefreshIcon from '../../components/icons/RefreshIcon.svelte';
   import PencilSimpleLineIcon from 'phosphor-svelte/lib/PencilSimpleLine';
   import FolderIcon from 'phosphor-svelte/lib/Folder';
   import { loadFollowListProfiles, getFollowedPubkeys, followListReady } from '$lib/followListCache';
@@ -972,7 +972,7 @@
             disabled={shownLoading}
             aria-label="Refresh articles"
           >
-            <ArrowClockwiseIcon size={24} />
+            <RefreshIcon size={24} />
           </button>
         </div>
       </div>
@@ -1088,7 +1088,7 @@
     padding: 0.5rem 0.875rem;
     border-radius: 9999px;
     background: linear-gradient(135deg, var(--color-action), var(--color-action));
-    color: white;
+    color: var(--color-on-action);
     font-size: 0.875rem;
     font-weight: 600;
     transition: all 0.15s ease;

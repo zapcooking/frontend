@@ -15,7 +15,7 @@
   import { savedPacksStore, savedPackATags } from '$lib/savedPacksStore';
   import RecipePackCard from '../../components/RecipePackCard.svelte';
   import PanLoader from '../../components/PanLoader.svelte';
-  import BookmarkIcon from 'phosphor-svelte/lib/BookmarkSimple';
+  import BookmarkIcon from '../../components/icons/BookmarkIcon.svelte';
 
   type Tab = 'discover' | 'mine' | 'saved';
   let tab: Tab = 'discover';

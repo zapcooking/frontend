@@ -111,8 +111,7 @@ export function patchRecipe(
     open = true;
   }
   if (open) return true;
-  // An edit of a published recipe has no draft to go to.
-  if (form.isFork || get(draftOwner) !== owner) return false;
+  if (get(draftOwner) !== owner) return false;
   if (!form.draftId) {
     // Left before anything was saved: what arrives is the first thing in it.
     change(form);

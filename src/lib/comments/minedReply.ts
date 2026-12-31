@@ -21,6 +21,7 @@
  */
 import type NDK from '@nostr-dev-kit/ndk';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
+import { signerAnswer } from '$lib/signerWait';
 import { postComment } from '$lib/comments/postComment';
 import { minePowIntoEvent, powCancel, isPowCanceled } from '$lib/powMiner';
 import {
@@ -135,6 +136,7 @@ export async function startMinedReply({
       extraTags,
       contentKind,
       signingStrategy: 'explicit-with-timeout',
+      askSigner: signerAnswer,
       // Mining happens inside postComment, immediately before signing: the
       // id the signature covers is the one the nonce was mined for. The
       // indicator ends when the nonce lands — the miner is free for the
@@ -152,9 +154,10 @@ export async function startMinedReply({
       },
       beforeSign: pubkey
         ? async () => {
-            await getAuthManager()?.ensureNip46SignerReady();
+            const authManager = getAuthManager();
+            if (authManager) await signerAnswer(authManager.ensureNip46SignerReady());
             if (!ndk.signer) throw new Error('Not signed in');
-            const user = await ndk.signer.user();
+            const user = await signerAnswer(ndk.signer.user());
             if (user.pubkey !== pubkey) {
               throw new Error('Account changed before signing. Your draft is saved.');
             }

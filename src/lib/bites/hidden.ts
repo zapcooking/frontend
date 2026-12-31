@@ -15,7 +15,12 @@ export const HIDDEN_BITES: {
   addresses: readonly string[];
   ids: readonly string[];
 } = {
-  pubkeys: [...BLOCKED_PUBKEYS],
+  pubkeys: [
+    ...BLOCKED_PUBKEYS,
+    // Two accounts that post ads, hidden from Bites only, 2026-12-29
+    'ddc82ccd725f6af3576f5e236c3ae9fc07519a9caee8c4369030d75a52b7e377',
+    '162cea5879eac84cd9054afb298a89503863ce7676e315ef328f9c58605d9499'
+  ],
   addresses: [],
   ids: []
 };

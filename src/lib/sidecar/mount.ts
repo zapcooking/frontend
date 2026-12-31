@@ -25,9 +25,12 @@
 import styles from '$lib/vendor/sidecar/sidecar-styles.css?raw';
 import theme from '$lib/vendor/sidecar/zapcooking-theme.css?raw';
 import memeFonts from '$lib/vendor/sidecar/meme-fonts.css?raw';
-import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
+import { NDKEvent, NDKRelaySet, type NDKSigner } from '@nostr-dev-kit/ndk';
 import { getCurrentRelays, ndk, PANTRY_RELAY_URL } from '$lib/nostr';
 import { RELAY_SETS } from '$lib/relays/relaySets';
+import { isRecipeEdit, newestDate, openedUnchecked, withSent, type RecipeBasis } from '$lib/recipeBasis';
+import { beforePublishing, type FoundVersion } from '$lib/recipeVersions';
+import { signerAsks } from '$lib/services/pantryService';
 import { getOutboxRelays, getOutboxRelaysMany, relayListCache } from '$lib/relayListCache';
 import { resolveAuthorRelayHint } from '$lib/nip65Routing';
 import { observedEventRelays } from '$lib/relayHints';
@@ -40,9 +43,11 @@ import {
   suggestedTagCount,
   toggleHashtag
 } from '$lib/hashtagPills';
+import { SENSITIVE_LABEL, eventForCard, isCardCovered, revealedPosts } from '$lib/contentWarning';
 import { publishQueue, unsentItems } from '$lib/publishQueue';
 import { QUEUED_COPY, SCHEDULED_PATH } from '$lib/unsentItems';
-import { eventIdPath } from '$lib/utils/eventUrl';
+import { eventIdPath, eventRef } from '$lib/utils/eventUrl';
+import { getThreadRootId } from '$lib/thread/replyParent';
 import { uploadImage } from '$lib/mediaUpload';
 import { stripAttachmentUrlLines, type MediaAttachment } from '$lib/composerMedia';
 import { draftKey, NOTE_DRAFT, readNoteDraft } from '$lib/draftStorage';
@@ -174,6 +179,7 @@ import {
 } from '$lib/draftStore';
 import { convertedNotes, deleteConvertedNotes, turnIntoNotes } from '$lib/convertedNotes';
 import { getMissingFields } from '$lib/recipeValidation';
+import { draftPreviewPath } from '$lib/recipeDraftPreview';
 import { validateMarkdownTemplate } from '$lib/recipeValidator';
 import { recipeAddress } from '$lib/recipeAddress';
 import { formatCoordinate } from '$lib/coordinate';
@@ -187,18 +193,22 @@ import {
   monoArticleDraftKey,
   monoRecipeDraftKey,
   type MonoReplyContext,
+  type MonoSwitch,
   type MonoSchedulePreset
 } from '$lib/monoComposerStore';
 import { isOldDraftsOwner } from '$lib/draftStorage';
-import { postComment } from '$lib/comments/postComment';
+import { postComment, PostCommentError } from '$lib/comments/postComment';
+import { signerAnswer, SignerSilentError } from '$lib/signerWait';
 import { startMinedReply } from '$lib/comments/minedReply';
 import {
+  anyReplyDraft,
   beginReplyPublish,
   combineDraftsForMediaSweep,
   deleteReplyDraft,
   endReplyPublish,
   getReplyDraft,
   replyDraftResumeTarget,
+  replyDraftRevision,
   replyDraftsStore,
   replyPublishingStore,
   saveReplyDraft,
@@ -232,6 +242,7 @@ import {
   type SendChoices,
   type UploadedMediaPatch,
   unopenedText,
+  hasUnopenedRemote,
   loadSeen,
   restoredSince,
   stillWithoutMedia,
@@ -252,14 +263,14 @@ import SmileyIcon from 'phosphor-svelte/lib/Smiley';
 import GlobeIcon from 'phosphor-svelte/lib/Globe';
 import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
 import SparkleIcon from 'phosphor-svelte/lib/Sparkle';
-import LightningIcon from 'phosphor-svelte/lib/Lightning';
+import ZapIcon from '../../components/icons/ZapIcon.svelte';
 import ClockIcon from 'phosphor-svelte/lib/Clock';
 import CalendarBlankIcon from 'phosphor-svelte/lib/CalendarBlank';
 import FolderSimpleIcon from 'phosphor-svelte/lib/FolderSimple';
 import CloudCheckIcon from 'phosphor-svelte/lib/CloudCheck';
 import CloudArrowUpIcon from 'phosphor-svelte/lib/CloudArrowUp';
 import DeviceMobileIcon from 'phosphor-svelte/lib/DeviceMobile';
-import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+import RefreshIcon from '../../components/icons/RefreshIcon.svelte';
 import TrashIcon from 'phosphor-svelte/lib/Trash';
 import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
 import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRight';
@@ -274,6 +285,7 @@ import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
 import CaretRightIcon from 'phosphor-svelte/lib/CaretRight';
 import DotsThreeIcon from 'phosphor-svelte/lib/DotsThree';
 import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
+import RecipeEditDialog from '../../components/RecipeEditDialog.svelte';
 import PickaxeIcon from '../../components/icons/PickaxeIcon.svelte';
 import PlusIcon from 'phosphor-svelte/lib/Plus';
 import TextBIcon from 'phosphor-svelte/lib/TextB';
@@ -295,6 +307,7 @@ import {
 } from '$lib/stores/miningOp';
 import { addPendingOp, removePendingOp } from '$lib/stores/pendingOps';
 import { addSendingPost, endSendingPost, markSendingPost } from '$lib/stores/sendingPosts';
+import { setBottomDockClaim } from '$lib/stores/bottomDock';
 
 export const MONO_TABS = [
   { id: 'notes', label: 'Notes', icon: PencilSimpleIcon },
@@ -316,8 +329,12 @@ interface OpenEditor {
   owner: string;
   holds(from: object, key: string | null): boolean;
   change(edit: (draft: EditableDraft) => void): void;
+  /** An upload into this draft started or ended, here or in another composer. */
+  uploadsChanged(): void;
 }
 const openEditors = new Set<OpenEditor>();
+/** Uploads on their way, and the draft each is for. They outlive their composer. */
+const draftUploadsNow = new Set<{ owner: string; key(): string | null }>();
 
 interface EditorApi {
   wrap: HTMLElement;
@@ -341,7 +358,17 @@ interface ComposerController {
   checkPastedQuote(q: unknown, revert: () => void): void;
   buildQuoteBlock(
     ref: string,
-    ctl: { canUp?: boolean; canDown?: boolean; onUp?: () => void; onDown?: () => void; onRemove?: () => void }
+    ctl: {
+      canUp?: boolean;
+      canDown?: boolean;
+      onUp?: () => void;
+      onDown?: () => void;
+      onRemove?: () => void;
+      /** The quoted post, when it is already here. */
+      post?: SwitchablePost | null;
+      /** Offers "Reply instead", once the post is here. */
+      onReply?: (post: SwitchablePost) => void;
+    }
   ): HTMLElement;
   showPostCountdown(o: Record<string, unknown>): { stop(): void };
   renderNotePreview(el: HTMLElement, content: string): void;
@@ -354,6 +381,9 @@ interface ComposerController {
   buildPollTags(p: unknown, nowSecs: number, relays: string[]): unknown[];
   POLL_KIND: number;
 }
+
+/** A post as relays give it, or the app's own event for it. */
+type SwitchablePost = NDKEvent | { id: string; pubkey: string; kind: number; tags: string[][]; content: string; created_at: number };
 
 interface SidecarMemeifyApi {
   open(opts: Record<string, unknown>): Promise<unknown>;
@@ -405,6 +435,14 @@ export interface MountOptions {
   initialRelayMode?: ScheduleRelayMode | null;
   /** Reply / comment / Plate It context when replying through Monocomposer. */
   replyContext?: MonoReplyContext | null;
+  /** How the post was to be sent, when a switch had no draft to keep that with. */
+  initialSend?: SendChoices;
+  /** Proof of work chosen for the post alone, before a switch. */
+  initialPow?: number | null;
+  /** The reply that was made the quote handed in: "Reply instead" goes back to it. */
+  quoteWasReply?: MonoReplyContext | null;
+  /** Mount again on what a reply or a quote became. Left out, neither can be switched. */
+  onSwitch?: (to: MonoSwitch) => void;
   /** Specific recipe draft id to load on boot (`'__new__'` forces a blank recipe). */
   initialRecipeDraftId?: string | null;
   /** Specific note or poll draft id to load on boot (e.g. from /drafts). */
@@ -465,10 +503,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
   let currentTab: MonoTab = opts.replyContext ? 'notes' : opts.tab || 'notes';
   let posting = false;
+  let sendCount = 0;
   /** While something is going out, the composer takes no input: no edits, no other
    *  draft or tab, no closing. What comes back is about what was sent. */
   function setPosting(on: boolean) {
     posting = on;
+    if (on) sendCount++;
     page.inert = on;
     opts.onPostingChange?.(on);
   }
@@ -516,6 +556,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       ): { kind: number; tags: string[][] };
       replyHintAuthors(target: Record<string, unknown>): string[];
       makeMediaExpandable(box: HTMLElement, body: HTMLElement): void;
+      switchablePost(post: unknown): boolean;
+      buildModeSwitch(offer: string, onPick: () => void): HTMLButtonElement;
       composeNoteContent: (text: string, media: unknown[]) => string;
       previewNoteContent: (text: string, media: unknown[]) => string;
       // On the core itself, not the installed controller: it takes its pool
@@ -882,8 +924,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     /* The footer hangs this far below the sheet: scrolled to the sheet's end
        (the dock's arrow), the footer is in its own place. */
-    :scope.mono-in-modal .compose-sheet[data-tab="notes"] { scroll-margin-bottom: var(--mono-pad-b, 2rem); }
-    :scope.mono-in-modal .compose-sheet[data-tab="notes"] .mono-foot {
+    :scope.mono-in-modal .compose-sheet:is([data-tab="notes"], .mono-reviewing) { scroll-margin-bottom: var(--mono-pad-b, 2rem); }
+    :scope.mono-in-modal .compose-sheet:is([data-tab="notes"], .mono-reviewing) .mono-foot {
       position: sticky; bottom: calc(-1 * var(--mono-pad-b, 2rem)); z-index: 5;
       margin-bottom: calc(-1 * var(--mono-pad-b, 2rem));
       padding: 12px 0 var(--mono-pad-b, 2rem);
@@ -892,7 +934,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     /* On /compose the page scrolls inside #app-scroll: keep the notes footer
        pinned along the bottom edge of the card too, clearing the mobile
        BottomNav below lg. */
-    :scope:not(.mono-in-modal) .compose-sheet[data-tab="notes"] .mono-foot {
+    :scope:not(.mono-in-modal) .compose-sheet:is([data-tab="notes"], .mono-reviewing) .mono-foot {
       position: sticky; bottom: var(--bottom-nav-height, 0px); z-index: 5;
       margin: 0 calc(-1 * var(--mono-sheet-pad-x, 24px)) calc(-1 * var(--mono-sheet-pad-b, 24px));
       padding: 12px var(--mono-sheet-pad-x, 24px) var(--mono-sheet-pad-b, 24px);
@@ -900,14 +942,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       border-radius: 0 0 var(--mono-card-r, 18px) var(--mono-card-r, 18px);
     }
     @media (min-width: 1024px) {
-      :scope:not(.mono-in-modal) .compose-sheet[data-tab="notes"] .mono-foot { bottom: 0; }
+      :scope:not(.mono-in-modal) .compose-sheet:is([data-tab="notes"], .mono-reviewing) .mono-foot { bottom: 0; }
     }
     /* While its own place is below the fold, the footer is the card's bottom
        edge, as Sidecar's dock: edge to edge, with the card's top corners, and
        frosted, so the note reads as passing under it. It takes the same height
        as in place (what the padding loses, the margin gains): a footer that
        changed the length of what scrolls would flicker at the end of it. */
-    :scope .compose-sheet[data-tab="notes"] .mono-foot.is-docked {
+    :scope .compose-sheet:is([data-tab="notes"], .mono-reviewing) .mono-foot.is-docked {
       --dock-x: var(--mono-sheet-pad-x, 24px);
       --dock-pad-b: var(--mono-sheet-pad-b, 24px);
       --dock-b: max(14px, env(safe-area-inset-bottom, 0px));
@@ -922,7 +964,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       -webkit-backdrop-filter: blur(14px) saturate(1.3);
       backdrop-filter: blur(14px) saturate(1.3);
     }
-    :scope.mono-in-modal .compose-sheet[data-tab="notes"] .mono-foot.is-docked {
+    :scope.mono-in-modal .compose-sheet:is([data-tab="notes"], .mono-reviewing) .mono-foot.is-docked {
       --dock-x: var(--mono-pad-x, 2rem);
       --dock-pad-b: var(--mono-pad-b, 2rem);
       --dock-bg: var(--color-bg-secondary, #1f2937);
@@ -936,7 +978,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       .mono-foot.is-docked::before { opacity: 1; }
     }
     @media (prefers-reduced-transparency: reduce) {
-      :scope .compose-sheet[data-tab="notes"] .mono-foot.is-docked { -webkit-backdrop-filter: none; backdrop-filter: none; }
+      :scope .compose-sheet:is([data-tab="notes"], .mono-reviewing) .mono-foot.is-docked { -webkit-backdrop-filter: none; backdrop-filter: none; }
       .mono-foot.is-docked::before { opacity: 1; }
     }
     /* The offer to attach a pasted media URL sticks to the top of the scroll
@@ -1106,7 +1148,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     .mono-cancel:hover { background: #d32f2f; border-color: #d32f2f; }
     .mono-cancel[hidden] { display: none; }
-    .mono-cancel[hidden] + .mono-post { margin-inline-start: auto; }
+    .mono-cancel[hidden] ~ .mono-post { margin-inline-start: auto; }
+    /* A recipe or a Read is read through before it goes out: nothing here but the
+       finished piece, Back and Publish. */
+    .mono-review-head[hidden], .mono-review-back[hidden] { display: none; }
+    .mono-review-title { margin: 0; font: inherit; font-size: 18px; font-weight: 600; line-height: 1.3; outline: none; }
+    .mono-review-hint { margin: 2px 0 0; font-size: 13px; line-height: 1.4; color: var(--muted); }
+    .mono-reviewing > .mono-kinds, .mono-reviewing > .mono-subrow, .mono-reviewing > [data-mono="need"],
+    .mono-reviewing > [data-mono="actions"], .mono-reviewing > .compose-head > .mono-drafts,
+    .mono-reviewing .mono-foot :is(.mono-dock-tools, .mono-dock-strip) { display: none !important; }
+    .mono-review-back { flex: 0 1 auto; min-height: 44px; padding: 0 14px; border: none; border-radius: 9999px;
+      background: none; color: var(--text); font: inherit; font-size: 15px; font-weight: 500; white-space: nowrap;
+      cursor: pointer; transition: background-color 0.15s; }
+    .mono-review-back:hover { background-color: var(--hover-soft); }
     /* The send countdown: how long Post will wait, and where that is set. Cancel
        takes its place while it runs.
        A saved setting, so it is quiet beside the orange chips of this one post. */
@@ -1570,8 +1624,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       margin: 0 0 12px;
     }
     /* A reminder of what is being answered, not the whole of it: the photo is
-       a strip (its button opens it in full) and long text scrolls. */
-    .mono-reply-target.is-open .reply-target-body { max-height: 170px; }
+       a strip (its button opens it in full) and long text waits behind More. */
+    .mono-reply-target.is-open .reply-target-body { max-height: min(320px, 40vh); }
+    .mono-no-switch .mode-switch-btn { display: none; }
+    .mono-switching .mode-switch-btn { opacity: 0.6; pointer-events: none; }
     .compose-page .mono-reply-target .note-media-wrap .note-media { max-height: 110px; }
     .mono-reply-target .reply-target-label {
       display: flex;
@@ -1859,6 +1915,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       object-fit: cover;
       border-radius: 12px;
     }
+    .mono-rcp-full-preview {
+      align-self: flex-start;
+    }
     .mono-read-preview-title {
       font-family: var(--font-display, Georgia, serif);
       font-size: 26px;
@@ -1988,6 +2047,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       font-size: 13px;
       line-height: 1.4;
     }
+    .mono-resched-banner[hidden] { display: none; }
     .mono-resched-banner .mono-ico {
       color: var(--accent, #ec4700);
       margin-top: 1px;
@@ -2443,6 +2503,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           <button type="button" class="mono-close" data-mono="close" title="${opts.onClose ? 'Close' : 'Save draft and clear'}" aria-label="${opts.onClose ? 'Close' : 'Save draft and clear'}"></button>
         </header>
 
+        <div class="mono-review-head" data-mono="review-head" hidden>
+          <h2 class="mono-review-title" data-mono="review-title" tabindex="-1"></h2>
+          <p class="mono-review-hint">This is how it will read once published.</p>
+        </div>
+
         <div class="compose-modes mono-kinds" role="tablist" data-mono="kinds"></div>
 
         <div class="mono-subrow">
@@ -2454,6 +2519,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         </div>
 
         <div class="mono-resched-banner" data-mono="resched-banner" role="status" hidden></div>
+        <div class="mono-resched-banner" data-mono="recipe-unchecked" role="status" hidden>Couldn't check for a newer version of this recipe. You can still edit this copy. We'll check again before publishing.</div>
         <div data-mono="reply-slot"></div>
         <div data-mono="slot"></div>
         <div class="mono-tags" data-mono="tags" hidden></div>
@@ -2475,6 +2541,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             <div class="mono-dock-strip" data-mono="dock-strip" aria-hidden="true"></div>
             <button type="button" class="mono-wait" data-mono="wait" aria-haspopup="dialog" aria-expanded="false" hidden></button>
             <button type="button" class="mono-cancel" data-mono="cancel" aria-label="Cancel send" title="Cancel send" hidden></button>
+            <button type="button" class="mono-review-back" data-mono="review-back" hidden>Back to editor</button>
             <button type="button" class="mono-post" data-mono="post" disabled>
               <span class="mono-post-fill" aria-hidden="true"></span>
               <span class="mono-post-label" data-mono="post-label">Post</span>
@@ -2488,6 +2555,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const el = <T extends Element = HTMLElement>(name: string) =>
     page.querySelector(`[data-mono="${name}"]`) as T;
   const reschedBannerEl = el<HTMLElement>('resched-banner');
+  const uncheckedEl = el<HTMLElement>('recipe-unchecked');
   const slotEl = el('slot');
   const errEl = el<HTMLParagraphElement>('err');
   const footEl = el<HTMLElement>('foot');
@@ -2496,6 +2564,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const postBtn = el<HTMLButtonElement>('post');
   const savedEl = page.querySelector('.compose-saved') as HTMLElement;
   const cancelBtn = el<HTMLButtonElement>('cancel');
+  const reviewHead = el<HTMLElement>('review-head');
+  const reviewTitle = el<HTMLElement>('review-title');
+  const reviewBack = el<HTMLButtonElement>('review-back');
   dockToolsBtn.appendChild(ph(CaretDownIcon, 18, 'bold'));
   cancelBtn.appendChild(ph(XIcon, 18, 'bold'));
   const waitBtn = el<HTMLButtonElement>('wait');
@@ -2535,6 +2606,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   let moreView: MoreView = 'main';
 
   function paintReschedBanner() {
+    uncheckedEl.hidden = currentTab !== 'recipes' || !recipeForm.unchecked || !!recipePublished;
     // The scheduled post is in the editor only, never in the drafts: what would
     // put another draft there steps aside until this is done or closed.
     if (!isReplyMode) draftsBtn.hidden = !!rescheduling;
@@ -2558,19 +2630,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       ? 'Post it again?'
       : isReplyMode
         ? replyContext?.submitLabel || 'Reply'
-        : currentTab === 'reads'
-          ? 'Publish'
-          : currentTab === 'recipes'
-            ? recipeForm.isFork
-              ? 'Publish recipe'
-              : 'Publish'
-            : scheduledAt !== null
-              ? rescheduling
-                ? 'Reschedule'
-                : 'Schedule'
-              : currentTab === 'notes' && replyTo
-                ? 'Reply'
-                : 'Post';
+        : currentTab === 'reads' || currentTab === 'recipes'
+          ? reviewing
+            ? 'Publish'
+            : 'Review'
+          : scheduledAt !== null
+            ? rescheduling
+              ? 'Reschedule'
+              : 'Schedule'
+            : currentTab === 'notes' && replyTo
+              ? 'Reply'
+              : 'Post';
   function clearRepeatAsked() {
     if (repeatAsked === null && !repeatHoldUntil) return;
     repeatAsked = null;
@@ -2641,6 +2711,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // ── state ────────────────────────────────────────────────────
   let pollDraft: unknown = null;
   let showPreview = false;
+  /** A recipe or a Read, shown as it will be published. Only from here does Post send it. */
+  let reviewing = false;
+  /** The second half of a double-click on Review isn't Publish. */
+  let reviewedAt = 0;
+  const REVIEW_HOLD_MS = 600;
+  let editorScroll = 0;
+  /** While it's up, the page's floating buttons would cover Publish. */
+  const reviewDock = `composer-review-${Math.random()}`;
   let draftTimer: ReturnType<typeof setTimeout> | null = null;
   // The attachments, in the order they are appended to the note. Shared with
   // the drafts and the strip; the core's movers return copies, so it is
@@ -2650,22 +2728,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   let recipeForm: RecipeEditorState = createEmptyRecipeState();
   let recipeDuplicateHref: string | null = null;
   let recipePublished: { naddr: string; title: string } | null = null;
-  // `draftId` is null for a change to a published recipe, which has no draft.
+  // `draftId` is null for a published recipe sent again unchanged, which has no draft.
   let recipeQueued: { draftId: string | null; address: string; naddr: string; title: string } | null = null;
   let recipeExtrasOpen = false;
-  // Changes to a published recipe (/fork) have no draft: they are published or lost.
-  let forkEdited = false;
-  const recipeIsUnsavable = () =>
+  /** A published recipe opened from /fork, with nothing changed: there is nothing to save. */
+  const recipeUntouched = () =>
     currentTab === 'recipes' && !!recipeForm.isFork && !recipePublished;
-  const hasUnsavedFork = () => !!recipeForm.isFork && forkEdited && !recipePublished;
-  /** Before anything that would drop those changes. */
-  function mayLeaveRecipe(): boolean {
-    if (hasUnsavedFork() && !window.confirm('Your changes to this recipe are not saved as a draft. Leave without publishing them?')) {
-      return false;
-    }
-    forkEdited = false;
-    return true;
-  }
 
   // What the saved copy of the recipe or article on screen held when it was opened
   // or last saved from here. A saved copy holding anything else was changed
@@ -2688,6 +2756,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const articleSum = (d: ArticleDraft) =>
     sumOf([d.title, d.subtitle, d.content, d.coverImage, d.tags || [], d.customSlug || '']);
 
+  /** The draft the page was told about, so that a reload opens it: only one that is stored. */
+  let toldDraft: string | null = null;
+  function tellRecipeDraft(id: string | null) {
+    toldDraft = id;
+    opts.onRecipeDraftChange?.(id);
+  }
+
   function loadRecipeState(next: RecipeEditorState) {
     recipeForm = {
       ...next,
@@ -2700,12 +2775,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     recipeDuplicateHref = null;
     recipePublished = null;
     recipeQueued = null;
-    forkEdited = false;
     recipeExtrasOpen = Boolean(recipeForm.additionalMarkdown.trim() || recipeForm.sourceUrl.trim());
     const stored = recipeForm.draftId ? getRecipeDraftWithSyncState(recipeForm.draftId) : undefined;
     recipeBase = stored ? recipeSum(stored) : '';
     recipeEdited = false;
-    opts.onRecipeDraftChange?.(recipeForm.draftId);
+    tellRecipeDraft(recipeForm.draftId);
   }
 
   function loadRecipeDraftById(draftId: string | null): boolean {
@@ -2805,7 +2879,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** The form on screen was changed by a finished upload: draw it, then save it. */
   function formChanged(tab: 'reads' | 'recipes') {
     if (tab === 'reads') articleEdited = true;
-    else recipeEdited = true;
+    else {
+      recipeEdited = true;
+      recipeForm.isFork = false;
+    }
     if (currentTab !== tab) {
       if (tab === 'reads') saveArticleNow(false);
       else saveRecipeNow(false);
@@ -2884,6 +2961,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return session;
   }
   const replyIsSaved = () => !!getReplyDraft(replyDraftKey, mountOwner);
+  /** The saved reply on screen, as it was loaded or last saved here. Another one there now
+   *  isn't this one: a mined reply that was stopped puts its words back. */
+  let replyRevision: number | null = null;
   const sessionKey = (of: EditorSession) =>
     isReplyMode ? `reply:${replyDraftKey}` : of.id && `draft:${of.id}`;
   const openEditor: OpenEditor = {
@@ -2897,9 +2977,26 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       else saveEditor();
       paintCount();
       refreshPostState();
-    }
+    },
+    uploadsChanged: () => paintSwitch()
   };
   openEditors.add(openEditor);
+
+  /** An upload for this draft is on its way, until the returned function is called. */
+  function uploadStarted(from: EditorSession): () => void {
+    const upload = { owner: mountOwner, key: () => sessionKey(from) || null };
+    const tell = () => {
+      for (const editor of openEditors) editor.uploadsChanged();
+    };
+    draftUploadsNow.add(upload);
+    tell();
+    return () => {
+      draftUploadsNow.delete(upload);
+      tell();
+    };
+  }
+  const uploadsGoingTo = (key: string | null | undefined) =>
+    !!key && [...draftUploadsNow].some((u) => u.owner === mountOwner && u.key() === key);
 
   /** Change the draft an upload was started in, wherever it is now. False if it is gone. */
   function patchEditorDraft(from: EditorSession, edit: (draft: EditableDraft) => void): boolean {
@@ -3080,6 +3177,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     shown = { audience, sensitive: isSensitive };
     session.send = sendChoices();
     if (currentTab === editorTab && draftHasContent(noteFields())) draftSaveSoon();
+    paintSwitch();
   }
 
   const recipeHasContent = () => recipeStateHasContent(recipeForm);
@@ -3102,6 +3200,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // whether another tab's draft was edited and parked during this session.
   let closedByPost = false;
   let destroyed = false;
+  /** The draft on screen went to the quote or reply it became: nothing here is left to save. */
+  let switchedAway = false;
   let activeLoadedRelayAt = 0;
   let activeLoadedSum = '';
   let tabDirty = false;
@@ -3133,8 +3233,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function saveRecipeNow(syncToRelays = false): boolean {
-    // Forking/editing a live recipe from /fork/[slug] stays in-memory unless
-    // explicitly saved as a draft, so opening /fork never pollutes drafts.
+    // Opening /fork/[slug] doesn't make a draft. The first change does.
     if (recipeForm.isFork || recipePublished) return true;
     if (!recipeHasContent() && !recipeForm.draftId) return true;
     if (get(draftOwner) !== mountOwner) return false;
@@ -3153,7 +3252,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         if (result.deletedId) {
           recipeForm.draftId = null;
           recipeQueued = null;
-          opts.onRecipeDraftChange?.(null);
+          tellRecipeDraft(null);
         }
         return true;
       }
@@ -3161,7 +3260,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       recipeForm.draftId = result.draftId;
       recipeBase = recipeSum(result.draft);
       recipeForm.address = result.draft.address;
-      if (changedId) opts.onRecipeDraftChange?.(result.draftId);
+      if (changedId && recipeForm.unchecked) openedUnchecked.add(result.draftId);
+      if (!result.stored) return false;
+      if (toldDraft !== result.draftId) tellRecipeDraft(result.draftId);
       return true;
     } catch {
       return false;
@@ -3201,8 +3302,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           ? saveArticleNow(syncRemote)
           : saveEditor();
     if (!destroyed) {
-      if (ok && recipeIsUnsavable()) {
-        savedEl.textContent = forkEdited ? 'Not saved until you publish' : '';
+      if (ok && recipeUntouched()) {
+        savedEl.textContent = '';
       } else if (ok) {
         // A green check, not the drafts folder: "saved" is a state, the folder
         // is the place drafts are kept.
@@ -3225,12 +3326,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function toReplyMediaAttachments(items: DraftMedia[]): MediaAttachment[] {
     return items
       .filter((m) => m && !m.quote && (m.url || m.localId))
-      .map((m) => ({
-        url: m.url || '',
-        alt: m.alt,
-        isVideo: m.isVideo,
-        ...(m.localId ? { localId: m.localId, mime: m.mime, name: m.name, size: m.size, dim: m.dim, memed: m.memed } : {})
-      }) as MediaAttachment);
+      .map((m) => ({ ...m, url: m.url || '' }) as MediaAttachment);
   }
 
   function fromReplyMediaAttachments(items: MediaAttachment[]): DraftMedia[] {
@@ -3244,6 +3340,24 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     rec.pollDraft
       ? (JSON.parse(JSON.stringify(rec.pollDraft)) as PollDraft)
       : pollDraftFromRestore(rec.poll, null, nowSecs);
+
+  /** The words and pictures of a saved reply. */
+  function replyDraftContent(rec: ReplyDraftRecord): { text: string; media: DraftMedia[] } {
+    // Replies had polls once. What was written in one is kept, as text.
+    const oldPoll = replyPollDraft(rec, Math.floor(Date.now() / 1000));
+    const pollLines = (oldPoll?.options || []).map((o) => o.trim()).filter(Boolean);
+    const media = fromReplyMediaAttachments(rec.media);
+    // And its options' pictures, as the reply's own.
+    for (const url of new Set((oldPoll as { optionImages?: string[] } | null)?.optionImages ?? [])) {
+      if (url && !media.some((m) => m.url === url)) media.push({ url } as DraftMedia);
+    }
+    return {
+      text: pollLines.length
+        ? [rec.text, pollLines.join('\n')].filter((t) => t?.trim()).join('\n\n')
+        : rec.text || '',
+      media
+    };
+  }
 
   function replyDraftsForMe() {
     const pk = me();
@@ -3290,6 +3404,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         send: sendChoices()
       });
       session.savedReply = replyIsSaved();
+      replyRevision = replyDraftRevision(replyDraftKey);
       return true;
     }
     const storedAll = loadDrafts(mountOwner);
@@ -3328,8 +3443,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     session.id = r.id;
     activeLoadedRelayAt = activeId ? r.all[activeId]?.relay?.at ?? 0 : 0;
     const saved = activeId ? r.all[activeId] : undefined;
-    activeLoadedSum = saved ? wordsSum({ ...saved, media: saved.media.filter((m) => !waiting.includes(m)) }) : '';
-    return storeDrafts(r.all, r.blanks, mountOwner);
+    const ok = storeDrafts(r.all, r.blanks, mountOwner);
+    // Not stored: what is on screen is still not what was loaded.
+    if (ok) activeLoadedSum = saved ? wordsSum({ ...saved, media: saved.media.filter((m) => !waiting.includes(m)) }) : '';
+    return ok;
   }
 
   /** Record a dirty parked draft before leaving the current tab or draft. */
@@ -3447,9 +3564,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     stopSend('you changed it');
     tabDirty = true;
     blankSinceOpen = false;
-    if (currentTab === 'recipes') recipeEdited = true;
+    if (currentTab === 'recipes') {
+      recipeEdited = true;
+      recipeForm.isFork = false;
+    }
     if (currentTab === 'reads') articleEdited = true;
-    if (recipeIsUnsavable()) forkEdited = true;
     clearRepeatAsked();
     if (draftTimer) clearTimeout(draftTimer);
     draftTimer = setTimeout(saveNow, 600);
@@ -3579,7 +3698,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** A fresh note, poll, recipe, or article: the one on screen is kept. */
   function startNewDraft() {
     if (currentTab === 'recipes') {
-      if (!mayLeaveRecipe()) return;
       if (recipeHasContent()) saveRecipeNow(true);
       loadRecipeState(createEmptyRecipeState());
       tabDirty = false;
@@ -3935,7 +4053,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const syncBtn = document.createElement('button');
     syncBtn.type = 'button';
     syncBtn.className = 'tool-btn mono-icon-btn mono-drafts-sync';
-    syncBtn.append(ph(ArrowsClockwiseIcon, 16), document.createTextNode('Sync now'));
+    syncBtn.append(ph(RefreshIcon, 16), document.createTextNode('Sync now'));
     syncBtn.disabled = !mountOwner;
     syncBtn.title = mountOwner ? 'Send changed drafts to your relays and read theirs' : 'Sign in to sync drafts';
     syncBtn.addEventListener('click', async () => {
@@ -4170,7 +4288,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         state,
         `recipe:${r.id}`,
         () => {
-          if (!mayLeaveRecipe()) return;
           if (currentTab === 'recipes' && recipeForm.draftId !== r.id && recipeHasContent()) {
             saveRecipeNow(false);
           }
@@ -4401,23 +4518,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         const rec = getReplyDraft(replyDraftKey, me());
         if (rec) {
           applySend(rec.send);
-          editorApi.setText(rec.text || '');
-          // Replies had polls once. What was written in one is kept, as text.
-          const oldPoll = replyPollDraft(rec, Math.floor(Date.now() / 1000));
-          const pollLines = (oldPoll?.options || [])
-            .map((o) => o.trim())
-            .filter(Boolean);
-          if (pollLines.length) {
-            editorApi.setText([rec.text, pollLines.join('\n')].filter((t) => t?.trim()).join('\n\n'));
-          }
-          const restoredMedia = fromReplyMediaAttachments(rec.media);
-          // And its options' pictures, as the reply's own.
-          for (const url of new Set((oldPoll as { optionImages?: string[] } | null)?.optionImages ?? [])) {
-            if (url && !restoredMedia.some((m) => m.url === url)) restoredMedia.push({ url } as DraftMedia);
-          }
-          media.push(...restoredMedia);
+          replyRevision = rec.savedAt;
+          const content = replyDraftContent(rec);
+          editorApi.setText(content.text);
+          media.push(...content.media);
           for (const m of media) if (m) dockSeen.add(m);
-        }
+        } else if (opts.initialSend) applySend(opts.initialSend);
       }
       renderThumbs();
       refreshPostState();
@@ -4565,7 +4671,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         if (latest.kind === 'note') media.push(...latest.media.map((m) => ({ ...m })));
         pollDraft = editorPoll(latest.poll);
         replacesUnsent = latest.replacesUnsent || null;
-      }
+      } else if (opts.initialSend) applySend(opts.initialSend);
     }
     renderThumbs();
     refreshPostState();
@@ -4594,6 +4700,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const from = startUploadHere();
     const stagedLocalId = m.localId || '';
     errEl.textContent = '';
+    const uploadEnded = uploadStarted(from);
     try {
       await composer.uploadStagedNow(m, mountOwner || me());
       if (m.url) delete m.sourceUrl;
@@ -4608,6 +4715,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         const here = session === from && currentTab === editorTab;
         if (here && !destroyed && !closedByPost && (!mountOwner || me() === mountOwner)) saveNow();
       }
+      uploadEnded();
     }
     if (destroyed) return;
     paintCount();
@@ -5019,6 +5127,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             canDown: i < media.length - 1,
             onUp: () => moveQuote(i, -1),
             onDown: () => moveQuote(i, 1),
+            ...(opts.onSwitch && !isReplyMode
+              ? { post: quotedEvent(ref), onReply: (post: SwitchablePost) => void switchToReply(ref, post) }
+              : {}),
             onRemove: () => {
               media.splice(i, 1);
               closeAltEditor(false);
@@ -5236,6 +5347,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
     };
     uploadsInFlight++;
+    const uploadEnded = uploadStarted(from);
     refreshPostState();
     try {
       for (const rawFile of files) {
@@ -5277,6 +5389,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       showToast('error', (e as Error)?.message || 'Could not attach that file.');
     } finally {
       uploadsInFlight--;
+      uploadEnded();
       if (!destroyed) {
         renderThumbs();
         refreshPostState();
@@ -5470,6 +5583,21 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     refreshPostState();
   }
 
+  function fetchPost(ref: unknown) {
+    const poolQuery = deps.poolQuerySync as (
+      relays: string[],
+      filter: Record<string, unknown>
+    ) => Promise<Record<string, unknown>[]>;
+    return SidecarCore.fetchEventRef(ref, {
+      ownRelays: () => getCurrentRelays(),
+      outboxOf: (pk) => getOutboxRelays(pk).catch(() => []),
+      get: async (relays, filter) => {
+        const evs = await poolQuery(relays, filter);
+        return evs[0] ?? null;
+      }
+    });
+  }
+
   async function loadDevReply() {
     if (devReplyLoading || posting || !devReplyInput) return;
     const raw = devReplyInput.value.trim();
@@ -5486,18 +5614,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (devReplyBtn) devReplyBtn.disabled = true;
     setDevReplyHint('Looking for the note…');
     try {
-      const poolQuery = deps.poolQuerySync as (
-        relays: string[],
-        filter: Record<string, unknown>
-      ) => Promise<Record<string, unknown>[]>;
-      const ev = await SidecarCore.fetchEventRef(ref, {
-        ownRelays: () => getCurrentRelays(),
-        outboxOf: (pk) => getOutboxRelays(pk).catch(() => []),
-        get: async (relays, filter) => {
-          const evs = await poolQuery(relays, filter);
-          return evs[0] ?? null;
-        }
-      });
+      const ev = await fetchPost(ref);
       if (!ev) {
         setDevReplyHint('Note not found on relays.', true);
         return;
@@ -5528,6 +5645,186 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   }
 
+  // ── a reply made a quote, and a quote a reply ─────────────────
+  // The words, pictures and warning stay; what changes is where the post goes. The two
+  // kinds of draft are kept in different places, so the draft moves first, and the host
+  // then mounts the composer again on what it became.
+
+  /** "Plate this recipe" and the like are written as replies, and can only be that. */
+  const replyCanBeQuote =
+    !!replyContext &&
+    !!replyTargetEvent &&
+    SidecarCore.switchablePost(replyTargetEvent) &&
+    !replyContext.title &&
+    !replyContext.prompt &&
+    !replyContext.requireImage &&
+    !replyContext.extraTags?.length;
+
+  /** Whether the post on screen can be switched as it is now. */
+  function canSwitch(): boolean {
+    if (!opts.onSwitch || !mountOwner || me() !== mountOwner || currentTab !== 'notes') return false;
+    if (isSending() || rescheduling || replacesUnsent) return false;
+    if (uploadsInFlight > 0 || uploadsGoingTo(sessionKey(session))) return false;
+    // A note has one quote block: the post answered would take the pasted one's place.
+    if (isReplyMode) return replyCanBeQuote && !media.some((m) => m?.quote);
+    // A reply goes to every relay, now. A note meant for fewer, or for later, stays a note.
+    return relayMode === 'all' && !relaysPicked() && scheduledAt === null;
+  }
+
+  function paintSwitch() {
+    page.classList.toggle('mono-no-switch', !canSwitch());
+  }
+
+  const quotedEvent = (ref: string): NDKEvent | null =>
+    initialQuotedEvent && ref === `nostr:${initialQuotedEvent.nevent}` ? initialQuotedEvent.event : null;
+
+  /** A saved reply to this post is still going out: its draft is that one's, until it has. */
+  function replyStillSending(id: string): boolean {
+    if (!get(replyPublishingStore).has(id)) return false;
+    showToast('info', 'Your reply to this post is still being sent. Try again in a moment.');
+    return true;
+  }
+
+  /** A new draft of a note. Its id, or null when it could not be saved. */
+  function addNoteDraft(text: string, items: DraftMedia[], send: SendChoices | undefined, owner = mountOwner): string | null {
+    const r = writeDraft(
+      loadDrafts(owner),
+      loadBlanks(owner),
+      null,
+      { kind: 'note', text, media: items, poll: null, send },
+      Date.now()
+    );
+    return storeDrafts(r.all, r.blanks, owner) ? r.id : null;
+  }
+
+  function dropNoteDraft(id: string, owner = mountOwner): void {
+    const r = removeDraft(loadDrafts(owner), loadBlanks(owner), id);
+    storeDrafts(r.all, r.blanks, owner);
+  }
+
+  function leaveFor(to: MonoSwitch) {
+    if (draftTimer) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    switchedAway = true;
+    opts.onSwitch?.(to);
+  }
+
+  /** Proof of work chosen for this post alone, not the setting. */
+  const ownPow = () => (powBits !== powSettingSeen ? powBits : undefined);
+
+  /** The stored note isn't what is on screen: another tab or device changed it, or part of
+   *  it couldn't be read yet. Moving what is on screen would lose that. */
+  function noteChangedElsewhere(): boolean {
+    const stored = activeId ? loadDrafts(mountOwner)[activeId] : undefined;
+    if (!stored) return false;
+    const seen = loadSeen(mountOwner);
+    if (hasUnopenedRemote(stored, seen) || stillWithoutMedia(stored, seen)) {
+      showToast('info', 'A newer copy of this draft has not been read yet. Sync your drafts, then try again.');
+      return true;
+    }
+    const unsaved = !!draftTimer || wordsSum(noteFields()) !== activeLoadedSum;
+    const changed =
+      wordsSum(stored) !== activeLoadedSum || (stored.send?.publishAt ?? null) !== scheduledAt;
+    if (unsaved) {
+      // Two versions, both wanted: the stored one stays a draft, and the one on screen moves.
+      if (changed) {
+        takeSend(stored.send);
+        activeId = null;
+        session = { id: null, send: sendChoices() };
+      }
+      // Saved before it moves, which brings along who it is for.
+      tabDirty = true;
+      return false;
+    }
+    if (!changed && sendKey(stored.send) === sendKey(sendChoices())) return false;
+    loadEditor(stored);
+    showToast('info', 'This draft was changed on another device or tab. Check it, then try again.');
+    return true;
+  }
+
+  const switchNotSaved = () => showToast('error', 'Could not save the draft, so nothing was changed.');
+
+  function switchToQuote() {
+    if (!canSwitch() || !replyTargetEvent || !replyContext || replyStillSending(replyDraftKey)) return;
+    closeAltEditor();
+    const nevent = eventRef(replyTargetEvent);
+    const text = editorApi.getText();
+    const kept = media.filter(Boolean);
+    const send = sendChoices();
+    let draftId: string | null = null;
+    if (draftHasContent({ text, media: kept, poll: null })) {
+      draftId = addNoteDraft(text, [...kept, { quote: `nostr:${nevent}` }], send);
+      if (!draftId) return switchNotSaved();
+    }
+    if (replyRevision !== null && replyDraftRevision(replyDraftKey) === replyRevision) deleteReplyDraft(replyDraftKey);
+    leaveFor({ quote: { nevent, event: replyTargetEvent }, draftId, from: replyContext, send, pow: ownPow() });
+  }
+
+  /** What a reply to this post needs: the post, and the start of its thread where the post
+   *  doesn't mark which that is. Null when that could not be loaded. */
+  async function replyContextFor(post: SwitchablePost): Promise<MonoReplyContext | null> {
+    const was = opts.quoteWasReply;
+    if (was && (was.replyTo ?? was.parentEvent).id === post.id) return was;
+    const event = post instanceof NDKEvent ? post : new NDKEvent(get(ndk), post);
+    // postComment reads a comment's root, and a marked one, from the post itself.
+    const rootId = event.kind === 1 ? getThreadRootId(event) : null;
+    const rootTag = event.tags.find((t) => t[0] === 'e' && t[1] === rootId);
+    if (!rootId || rootId === event.id || rootTag?.[3] === 'root') return { parentEvent: event };
+    const root = await fetchPost({ id: rootId, relays: rootTag?.[2]?.startsWith('wss://') ? [rootTag[2]] : [] });
+    return root && { parentEvent: new NDKEvent(get(ndk), root), replyTo: event };
+  }
+
+  let findingThread = false;
+  async function switchToReply(ref: string, post: SwitchablePost) {
+    if (findingThread || !canSwitch() || replyStillSending(post.id)) return;
+    findingThread = true;
+    page.classList.add('mono-switching');
+    const reply = await replyContextFor(post).catch(() => null);
+    findingThread = false;
+    page.classList.remove('mono-switching');
+    const stillHere = () => !destroyed && canSwitch() && media.some((m) => m?.quote === ref);
+    if (!stillHere()) return;
+    if (!reply) {
+      showToast('error', 'Could not load the start of this thread, so a reply would land in the wrong place. Try again in a moment.');
+      return;
+    }
+    if (replyStillSending(post.id)) return;
+    if (uploadsGoingTo(`reply:${post.id}`)) {
+      showToast('info', 'A file in your saved reply to this post is still uploading. Try again in a moment.');
+      return;
+    }
+    closeAltEditor();
+    if (noteChangedElsewhere()) return;
+    // Saved first: what another device chose or added comes along.
+    if ((tabDirty || draftTimer) && !saveNow()) return switchNotSaved();
+    if (!stillHere()) return;
+    const others = media.flatMap((m) => (m?.quote && m.quote !== ref ? [m.quote] : []));
+    const text = [editorApi.getText().trimEnd(), ...others].filter(Boolean).join('\n\n');
+    const kept = media.filter((m) => m && !m.quote);
+    const send = sendChoices();
+    let shelved: string | null = null;
+    // One saved reply to a post is kept, whichever account wrote it.
+    const old = anyReplyDraft(post.id);
+    if (draftHasContent({ text, media: kept, poll: null })) {
+      if (old) {
+        const was = replyDraftContent(old);
+        shelved = addNoteDraft(was.text, [...was.media, { quote: ref }], old.send, old.pubkey);
+        if (!shelved) return switchNotSaved();
+      }
+      if (!saveReplyDraft(post.id, mountOwner, { text, media: toReplyMediaAttachments(kept), poll: null, send })) {
+        if (old) saveReplyDraft(post.id, old.pubkey, old);
+        else deleteReplyDraft(post.id);
+        if (shelved) dropNoteDraft(shelved, old?.pubkey);
+        return switchNotSaved();
+      }
+    }
+    if (activeId) dropNoteDraft(activeId);
+    if (shelved && old?.pubkey === mountOwner) showToast('info', 'Your draft is in Saved drafts.');
+    leaveFor({ reply, send, pow: ownPow() });
+  }
+
   function paintReplySlot() {
     if (isReplyMode && replyTargetEvent) {
       replySlot.hidden = false;
@@ -5539,7 +5836,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const target = replyTargetEvent;
       const targetPubkey = target.author?.hexpubkey || target.pubkey || '';
       const card = document.createElement('div');
-      card.className = 'reply-target is-open mono-reply-target';
+      card.className = 'reply-target mono-reply-target';
 
       const labelRow = document.createElement('div');
       labelRow.className = 'reply-target-label';
@@ -5581,6 +5878,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
 
       let quotedText = '';
+      const covered = isCardCovered(target, get(revealedPosts));
       const body = document.createElement('div');
       body.className = 'reply-target-body';
       const titleTag = Array.isArray(target.tags)
@@ -5588,7 +5886,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         : undefined;
       if (target.kind === 30023 && titleTag) {
         const strong = document.createElement('strong');
-        strong.textContent = titleTag;
+        strong.textContent = covered ? SENSITIVE_LABEL : titleTag;
         body.append(strong);
         if (replyContext?.prompt) {
           const p = document.createElement('p');
@@ -5597,13 +5895,43 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           body.append(p);
         }
       } else {
-        quotedText = target.content || '';
+        quotedText = covered ? SENSITIVE_LABEL : target.content || '';
       }
 
-      card.append(labelRow, who, body);
-      if (quotedText) {
-        composer.renderQuotedText(body, quotedText, Infinity, () => SidecarCore.makeMediaExpandable(card, body));
+      const foot = document.createElement('div');
+      foot.className = 'reply-target-foot';
+      card.append(labelRow, who, body, foot);
+      if (opts.onSwitch && replyCanBeQuote) {
+        foot.append(SidecarCore.buildModeSwitch('Quote instead', switchToQuote));
       }
+      // More only when something is cut, which is known once it is laid out, and again
+      // as its pictures load.
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'show-toggle';
+      const measure = () => {
+        if (!body.isConnected) return;
+        const open = card.classList.contains('is-open');
+        const clipped = open || body.scrollHeight > body.clientHeight + 1;
+        card.classList.toggle('is-clipped', clipped && !open);
+        more.textContent = open ? 'Less' : 'More';
+        more.setAttribute('aria-expanded', String(open));
+        if (!clipped) more.remove();
+        else if (!more.isConnected) foot.prepend(more);
+      };
+      more.addEventListener('click', () => {
+        if (!card.classList.toggle('is-open')) body.scrollTop = 0;
+        measure();
+      });
+      body.addEventListener('load', measure, true);
+      body.addEventListener('loadedmetadata', measure, true);
+      if (quotedText) {
+        composer.renderQuotedText(body, quotedText, Infinity, () => {
+          SidecarCore.makeMediaExpandable(card, body);
+          requestAnimationFrame(measure);
+        });
+      }
+      requestAnimationFrame(measure);
       replySlot.appendChild(card);
       return;
     }
@@ -5672,7 +6000,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       body.className = 'reply-target-body';
 
       card.append(labelRow, who, body);
-      composer.renderQuotedText(body, target.content || '', Infinity, () => SidecarCore.makeMediaExpandable(card, body));
+      composer.renderQuotedText(body, eventForCard(target, get(revealedPosts)).content, Infinity, () => SidecarCore.makeMediaExpandable(card, body));
       replySlot.appendChild(card);
       return;
     }
@@ -5815,6 +6143,24 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return null;
   }
 
+  /** Wait for the signer, but not forever. The button says so if it takes a while. */
+  async function askSigner<T>(asked: Promise<T>): Promise<T> {
+    const label = postLabel.textContent;
+    const waiting = 'Waiting for signer\u2026';
+    const slow = setTimeout(() => {
+      if (posting && !destroyed) postLabel.textContent = waiting;
+    }, 5000);
+    try {
+      return await signerAnswer(asked);
+    } catch (e) {
+      assertStillHere();
+      throw e;
+    } finally {
+      clearTimeout(slow);
+      if (!destroyed && postLabel.textContent === waiting) postLabel.textContent = label;
+    }
+  }
+
   /** Verify that both the active pubkey store and NDK signer still match mountOwner before signing. */
   async function assertMountOwnerForSign(): Promise<void> {
     if (!mountOwner) return;
@@ -5823,12 +6169,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     // A remote signer may have dropped its connection since.
     const { getAuthManager } = await import('$lib/authManager');
-    await getAuthManager()?.ensureNip46SignerReady();
+    const authManager = getAuthManager();
+    if (authManager) await askSigner(authManager.ensureNip46SignerReady());
     const $ndk = get(ndk);
     if (!$ndk?.signer) {
       throw new Error('Not signed in');
     }
-    const user = await $ndk.signer.user();
+    const user = await askSigner($ndk.signer.user());
     if (user.pubkey !== mountOwner || me() !== mountOwner) {
       throw new Error('Account changed before signing. Your draft is saved.');
     }
@@ -5871,6 +6218,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     refreshPostState();
     errEl.textContent = '';
     let ok = true;
+    const uploadEnded = uploadStarted(from);
     try {
       await composer.finalizeMedia(media, mountOwner || me());
       for (const m of media) if (m && m.url) delete m.sourceUrl;
@@ -5896,6 +6244,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       } else {
         landUploaded(from, tracked.filter((t) => Boolean(t.media.url)));
       }
+      uploadEnded();
       setPosting(false);
       if (!destroyed) {
         renderThumbs();
@@ -5970,7 +6319,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
       const { getAuthManager } = await import('$lib/authManager');
       const authManager = getAuthManager();
-      if (authManager) await authManager.ensureNip46SignerReady();
+      if (authManager) await askSigner(authManager.ensureNip46SignerReady());
       await assertMountOwnerForSign();
       assertStillHere();
 
@@ -5991,7 +6340,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
       await assertMountOwnerForSign();
       assertStillHere();
-      await event.sign();
+      await askSigner(event.sign());
       assertStillHere();
 
       const publishRelaySet = NDKRelaySet.fromRelayUrls([...articleRelayUrls], ndkInstance!, true);
@@ -6049,7 +6398,63 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   }
 
-  async function publishRecipeNow() {
+  /** Remembered with the draft too, so that publishing it later knows its own copy. */
+  function setRecipeBasis(basis: RecipeBasis) {
+    recipeForm.basis = basis;
+    const stored = recipeForm.draftId ? getRecipeDraftWithSyncState(recipeForm.draftId) : undefined;
+    if (!stored || !mountOwner || get(draftOwner) !== mountOwner) return;
+    savingForm = true;
+    try {
+      saveRecipeDraft({ ...stored, basis }, stored.id, false);
+    } finally {
+      savingForm = false;
+    }
+  }
+
+  let editDialog: RecipeEditDialog | null = null;
+  function closeEditDialog() {
+    if (!editDialog) return;
+    editDialog.$destroy();
+    editDialog = null;
+    opts.onModalSuspend?.(false);
+  }
+
+  /** The edit wasn't published: the cook decides, or tries again. */
+  function askAboutEdit(found: Exclude<FoundVersion, { status: 'newest' }>) {
+    closeEditDialog();
+    const { address } = recipeForm;
+    opts.onModalSuspend?.(true);
+    editDialog = new RecipeEditDialog({
+      target: document.body,
+      props: {
+        found,
+        // Once the dialog has given the focus back.
+        onClose: () =>
+          setTimeout(() => {
+            if (!editDialog) return;
+            closeEditDialog();
+            // "Keep editing" is said over the review, so it leads past it.
+            if (reviewing && !destroyed) setPreview('write');
+          }),
+        onGoOn: () => {
+          closeEditDialog();
+          // Something else is on screen by now.
+          if (destroyed || recipeForm.address !== address) return;
+          // Only what they were asked about. For anything newer still, they're asked again.
+          if (found.status === 'newer') {
+            const { id, created_at: at } = found.event;
+            setRecipeBasis({ ...recipeForm.basis, version: { id, at } });
+          } else if (found.status === 'deleted') {
+            setRecipeBasis({ ...recipeForm.basis, deletedAt: found.at });
+          }
+          void publishRecipeNow(found.status === 'not-checked' ? found.silent : []);
+        }
+      }
+    });
+  }
+
+  /** `silentBefore`: after Try again, the relays that didn't answer the first time. */
+  async function publishRecipeNow(silentBefore: readonly string[] = []) {
     if (destroyed || posting) return;
     if (uploadsInFlight > 0) {
       errEl.textContent = 'Wait for your upload to finish before publishing.';
@@ -6074,6 +6479,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     errEl.textContent = '';
 
     const opId = addPendingOp('Publishing recipe\u2026');
+    const stopped: Exclude<FoundVersion, { status: 'newest' }>[] = [];
     try {
       const md = buildRecipeMarkdown(recipeForm);
       const valid = validateMarkdownTemplate(md);
@@ -6090,14 +6496,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       );
       recipeForm.address = place.address;
 
-      // Exact-source duplicate check for non-fork recipes with a source URL
-      if (!recipeForm.isFork && recipeForm.sourceUrl.trim() && ndkInstance && pubkey && live && !dryRunRequested()) {
+      // Exact-source duplicate check for new recipes with a source URL
+      if (!recipeForm.isFork && !isRecipeEdit(recipeForm, pubkey) && recipeForm.sourceUrl.trim() && ndkInstance && pubkey && live && !dryRunRequested()) {
         const dup = await findSourceDuplicate(ndkInstance, pubkey, recipeForm.sourceUrl, place.identifier);
         assertStillHere();
         if (dup) {
           recipeDuplicateHref = dup;
           errEl.textContent = 'You already published a recipe from this source URL.';
-          if (!showPreview) paintPane('recipes', false);
+          setPreview('write'); // where the other one is linked
           return;
         }
       }
@@ -6113,15 +6519,46 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
       const { getAuthManager } = await import('$lib/authManager');
       const authManager = getAuthManager();
-      if (authManager) await authManager.ensureNip46SignerReady();
+      if (authManager) await askSigner(authManager.ensureNip46SignerReady());
       await assertMountOwnerForSign();
       assertStillHere();
+
+      const isEdit = isRecipeEdit(recipeForm, pubkey);
+      // A new recipe that was sent before may be out, and changed since.
+      const mayReplace = isEdit || !!recipeForm.basis?.sent?.length;
+      const maySend = async () => {
+        const found = await beforePublishing(ndkInstance!, place.address, recipeForm.basis ?? {}, silentBefore);
+        assertStillHere();
+        // A new recipe isn't held back by relays that don't answer.
+        if (found.status === 'newest' || (!isEdit && found.status === 'not-checked')) return true;
+        stopped.push(found);
+        return false;
+      };
+      if (mayReplace) {
+        if (!(await maySend())) return;
+        await assertMountOwnerForSign();
+        assertStillHere();
+      }
 
       const event = new NDKEvent(ndkInstance!);
       event.kind = 30023;
       event.content = md;
       event.tags = tags;
       addClientTagToEvent(event);
+
+      if (mayReplace) {
+        event.created_at = Math.max(Math.floor(Date.now() / 1000), newestDate(recipeForm.basis) + 1);
+        // An anonymous post puts a throwaway key on ndk.signer for a moment.
+        const swap = authManager?.getSignerSwap();
+        await askSigner(event.sign(swap ? (swap.signer as NDKSigner) : ndkInstance!.signer));
+        // A signer can take minutes, and a newer version may have been saved since.
+        assertStillHere();
+        if (signerAsks() && !(await maySend())) return;
+        if (event.pubkey !== pubkey || me() !== pubkey) {
+          throw new Error('Account changed before it was sent. Your draft is saved.');
+        }
+        recipeForm.basis = withSent(recipeForm.basis, { id: event.id, at: event.created_at });
+      }
 
       // Persist draft right before publishing (for non-fork) so publishQueue can clean it up on retry success.
       let draftRef: { id: string; updatedAt: number } | undefined;
@@ -6135,11 +6572,24 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           recipeForm.draftId = saved.draftId;
           recipeForm.address = saved.draft.address;
           draftRef = { id: saved.draftId, updatedAt: saved.draft.updatedAt };
-          opts.onRecipeDraftChange?.(saved.draftId);
+          if (saved.stored) tellRecipeDraft(saved.draftId);
         }
       }
 
+      // An edit is signed already. Signed here, not in the queue: one the signer never answered isn't
+      // queued, so it can't go out later on its own.
+      if (!mayReplace) {
+        await assertMountOwnerForSign();
+        assertStillHere();
+        await askSigner(event.sign());
+        assertStillHere();
+      }
+
       const publishResult = await publishQueue.publishWithRetry(event, 'all', draftRef);
+      // It may have reached a relay all the same.
+      if (!publishResult.success && !mayReplace && event.sig && event.created_at) {
+        setRecipeBasis(withSent(recipeForm.basis, { id: event.id, at: event.created_at }));
+      }
       const naddr = nip19.naddrEncode({
         identifier: place.identifier,
         pubkey: event.pubkey || pubkey,
@@ -6153,7 +6603,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         recipePublished = { naddr, title: recipeForm.title.trim() || 'Untitled recipe' };
         recipeQueued = null;
         recipeForm.draftId = null;
-        opts.onRecipeDraftChange?.(null);
+        tellRecipeDraft(null);
         tabDirty = false;
         closedByPost = true;
         showToast('success', 'Recipe published!');
@@ -6169,8 +6619,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           naddr,
           title: recipeForm.title.trim() || 'Untitled recipe'
         };
-        // The queue has the changes now.
-        forkEdited = false;
         savedEl.replaceChildren();
         if (!destroyed) {
           errEl.textContent = draftRef
@@ -6197,6 +6645,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         postLabel.textContent = postLabelText();
         refreshPostState();
         paintDraftsCount();
+        if (stopped[0]) askAboutEdit(stopped[0]);
       }
     }
   }
@@ -6210,6 +6659,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       await checkAndPost();
     } finally {
       checkingPost = false;
+      if (!destroyed) paintSwitch();
     }
   }
 
@@ -6250,12 +6700,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       return;
     }
-    if (currentTab === 'recipes') {
-      void publishRecipeNow();
-      return;
-    }
-    if (currentTab === 'reads') {
-      void publishArticleNow();
+    if (currentTab === 'recipes' || currentTab === 'reads') {
+      if (!reviewing) startReview();
+      else if (Date.now() - reviewedAt < REVIEW_HOLD_MS) return;
+      else if (currentTab === 'recipes') void publishRecipeNow();
+      else void publishArticleNow();
       return;
     }
     if (rescheduling && scheduledAt === null) {
@@ -6435,12 +6884,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** Whatever goes wrong on the way, it is said and the composer is let go. */
   async function publishNow(fingerprint = '') {
     if (destroyed || posting) return;
+    const mine = sendCount + 1;
     try {
       await buildAndPublish(fingerprint);
     } catch (e) {
       failedToSend(String((e as Error)?.message || e));
     } finally {
-      if (posting) {
+      // On /create the next post can be on its way by now: that one isn't ours to let go.
+      if (posting && sendCount === mine) {
         setPosting(false);
         if (!destroyed) {
           postLabel.textContent = postLabelText();
@@ -6657,7 +7108,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       try {
         const { getAuthManager } = await import('$lib/authManager');
         const authManager = getAuthManager();
-        if (authManager) await authManager.ensureNip46SignerReady();
+        if (authManager) await askSigner(authManager.ensureNip46SignerReady());
         await assertMountOwnerForSign();
         assertStillHere();
 
@@ -6668,6 +7119,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           content: replyContent,
           extraTags: replyExtraTags,
           signingStrategy: 'explicit-with-timeout',
+          askSigner,
           beforeSign: async () => {
             await assertMountOwnerForSign();
             assertStillHere();
@@ -6697,9 +7149,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         }
       } catch (e) {
         console.error('[monocomposer] reply post failed:', e);
+        const why = e instanceof PostCommentError && e.code === 'sign-failed' ? e.cause : e;
         const msg =
-          e instanceof Error && /Account changed|^Not published/i.test(e.message)
-            ? e.message
+          why instanceof SignerSilentError ||
+          (why instanceof Error && /Account changed|^Not published/i.test(why.message))
+            ? why.message
             : "Couldn't post reply — please try again.";
         if (!destroyed) errEl.textContent = msg;
         showToast('error', msg);
@@ -6752,7 +7206,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       try {
         const { getAuthManager } = await import('$lib/authManager');
         const authManager = getAuthManager();
-        if (authManager) await authManager.ensureNip46SignerReady();
+        if (authManager) await askSigner(authManager.ensureNip46SignerReady());
         await assertMountOwnerForSign();
         assertStillHere();
 
@@ -6770,7 +7224,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           {
             signForSchedule: async (eventToSign, at) => {
               await assertMountOwnerForSign();
-              return signForSchedule(eventToSign, at);
+              return askSigner(signForSchedule(eventToSign, at));
             },
             scheduleEvent: async (signedEv, schedOpts) => {
               await assertMountOwnerForSign();
@@ -6844,20 +7298,38 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const opId = addPendingOp('Posting...');
       let sendingId: string | null = null;
       let closedEarly = false;
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        setPosting(false);
+        if (!destroyed) {
+          postLabel.textContent = postLabelText();
+          refreshPostState();
+        }
+      };
       const closeOnce = () => {
         if (closedEarly) return;
         closedEarly = true;
         rememberPosted(fingerprint);
         clearAfterPublish();
-        if (!destroyed && opts.onClose) {
+        if (destroyed) return;
+        if (opts.onClose) {
           closedByPost = true;
           opts.onClose();
+        } else {
+          // On /create it stays open. The post is safe, so it's ready for the
+          // next one, however long the signer takes.
+          release();
         }
       };
+      // Once it's ready for the next post, that one's messages aren't written over.
+      const stillHere = () => !destroyed && !opts.onClose && !posting;
+      const fail = (msg: string) => (released ? showToast('error', msg) : failedToSend(msg));
       try {
         const { getAuthManager } = await import('$lib/authManager');
         const authManager = getAuthManager();
-        if (authManager) await authManager.ensureNip46SignerReady();
+        if (authManager) await askSigner(authManager.ensureNip46SignerReady());
         await assertMountOwnerForSign();
         assertStillHere();
 
@@ -6887,31 +7359,27 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             noteLink ? { label: 'View', href: noteLink } : undefined
           );
           closeOnce();
-          if (!destroyed && !opts.onClose) errEl.textContent = wasPoll ? 'Poll posted.' : 'Note published.';
+          if (stillHere()) errEl.textContent = wasPoll ? 'Poll posted.' : 'Note published.';
         } else if (result.queued) {
           showToast('info', QUEUED_COPY, 5000);
           closeOnce();
-          if (!destroyed && !opts.onClose) errEl.textContent = QUEUED_COPY;
+          if (stillHere()) errEl.textContent = QUEUED_COPY;
         } else {
-          failedToSend(result.error || 'Failed to publish.');
+          fail(result.error || 'Failed to publish.');
         }
       } catch (e) {
-        failedToSend(String((e as Error).message || e));
+        fail(String((e as Error).message || e));
       } finally {
         if (sendingId) endSendingPost(sendingId);
         removePendingOp(opId);
-        setPosting(false);
-        if (!destroyed) {
-          postLabel.textContent = postLabelText();
-          refreshPostState();
-        }
+        release();
       }
       return;
     }
 
     await assertMountOwnerForSign();
     assertStillHere();
-    const signed = (await signAuth(template, mountOwner)) as SidecarEvent;
+    const signed = await askSigner(signAuth(template, mountOwner) as Promise<SidecarEvent>);
     assertStillHere();
     await actuallyPublish(signed, fingerprint, activeRelayMode);
   }
@@ -7028,17 +7496,20 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       markMiningFound();
       // A long mine re-stamps created_at; the mined tags carry the nonce.
-      signed = (await signAuth(
-        {
-          ...template,
-          tags: mined.event.tags,
-          created_at: mined.event.created_at
-        },
-        postingOwner
-      )) as SidecarEvent;
+      signed = await signerAnswer(
+        signAuth(
+          {
+            ...template,
+            tags: mined.event.tags,
+            created_at: mined.event.created_at
+          },
+          postingOwner
+        ) as Promise<SidecarEvent>
+      );
     } catch (e) {
       endMiningOp();
       if (isPowCanceled(e)) showToast('info', 'Mining stopped. Your draft is saved.', 5000);
+      else if (e instanceof SignerSilentError) showToast('error', "Your signing app didn't answer, so nothing was sent. Your draft is saved.");
       else showToast('error', `${String((e as Error).message || e)}. Your draft is saved.`);
       return;
     }
@@ -7289,6 +7760,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   function paintOptionChips() {
     paintWait();
+    paintSwitch();
     const activePow = scheduledAt === null && powBits !== null;
     const anyActive = isSensitive || activePow || scheduledAt !== null;
     moreDotEl.hidden = !anyActive;
@@ -7807,7 +8279,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const fromSettings = isPowBits(t.powBits) ? t.powBits : null;
     if (fromSettings !== powSettingSeen) {
       powSettingSeen = fromSettings;
-      powBits = fromSettings;
+      powBits = opts.initialPow !== undefined ? opts.initialPow : fromSettings;
     }
     paintOptionChips();
     if (!moreLayer.hidden && moreView !== 'schedule') renderMoreOptions();
@@ -7967,7 +8439,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     head.className = 'mono-zap-poll-head';
     const left = document.createElement('span');
     left.className = 'mono-zap-poll-label';
-    left.append(ph(LightningIcon, 16, 'fill'), document.createTextNode('Zap Poll'));
+    left.append(ph(ZapIcon, 16, 'fill'), document.createTextNode('Zap Poll'));
     const toggle = document.createElement('input');
     toggle.type = 'checkbox';
     toggle.checked = isZap;
@@ -9110,11 +9582,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     pane.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
+        recipeForm.isFork = false;
         const ok = saveNow(true);
-        if (recipeIsUnsavable()) {
-          showToast('info', "Changes to a published recipe aren't saved as a draft. Publish to keep them.");
-          return;
-        }
         if (ok) showToast('success', 'Draft saved');
       }
     });
@@ -9122,10 +9591,34 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return pane;
   }
 
+  /** The draft on the real recipe page. Changes to a published recipe aren't a draft, so have none. */
+  function openFullRecipePreview() {
+    if (stillPosting() || recipeForm.isFork) return;
+    if (uploadsInFlight > 0) {
+      errEl.textContent = 'Wait for your upload to finish first.';
+      return;
+    }
+    if (!saveRecipeNow(false) || !recipeForm.draftId) {
+      errEl.textContent = 'Could not save this draft to preview it.';
+      return;
+    }
+    const path = draftPreviewPath(recipeForm.draftId);
+    opts.onClose?.();
+    void goto(path);
+  }
+
   function renderRecipePreview(preview: HTMLElement) {
     preview.replaceChildren();
     const wrap = document.createElement('article');
     wrap.className = 'mono-read-preview';
+    if (!recipeForm.isFork && mountOwner && recipeHasContent()) {
+      const full = document.createElement('button');
+      full.type = 'button';
+      full.className = 'mono-rcp-published-secondary mono-rcp-full-preview';
+      full.textContent = 'View as finished recipe';
+      full.addEventListener('click', openFullRecipePreview);
+      wrap.appendChild(full);
+    }
     const coverUrl = recipeForm.images[0]?.trim() || '';
     if (coverUrl) {
       const cover = recipeMediaEl(coverUrl, recipeForm.imageAlts[coverUrl] || recipeForm.title || 'Recipe cover');
@@ -9670,7 +10163,48 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   // ── tabs and panes ───────────────────────────────────────────
 
+  function startReview() {
+    const problem = postValidation();
+    if (problem) {
+      errEl.textContent = problem;
+      return;
+    }
+    editorScroll = scrollRoot ? scrollRoot.scrollTop : window.scrollY;
+    setPreview('preview');
+    reviewing = true;
+    reviewedAt = Date.now();
+    errEl.textContent = '';
+    reviewTitle.textContent = currentTab === 'recipes' ? 'Review your recipe' : 'Review your article';
+    paintReview();
+    (scrollRoot ?? window).scrollTo(0, 0);
+    reviewTitle.focus({ preventScroll: true });
+  }
+
+  /** Back to writing, or on to something else: publishing takes another look. */
+  function endReview() {
+    if (!reviewing) return;
+    reviewing = false;
+    paintReview();
+  }
+
+  function paintReview() {
+    sheetEl.classList.toggle('mono-reviewing', reviewing);
+    reviewHead.hidden = !reviewing;
+    reviewBack.hidden = !reviewing;
+    setBottomDockClaim(reviewDock, reviewing);
+    postLabel.textContent = postLabelText();
+    refreshPostState();
+    syncDockState();
+  }
+
+  reviewBack.addEventListener('click', () => {
+    setPreview('write');
+    (scrollRoot ?? window).scrollTo(0, editorScroll);
+    postBtn.focus({ preventScroll: true });
+  });
+
   function setPreview(which: 'write' | 'preview') {
+    endReview();
     showPreview = which === 'preview';
     // The preview draws the attachments full size, so the strip of small
     // ones (and a description being written) steps aside until Write.
@@ -9728,6 +10262,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function paintPane(tab: MonoTab, keepPreview: boolean) {
+    endReview();
     // Notes and Polls each bring back their own draft.
     if (tab === 'notes' || tab === 'polls') swapEditorTo(tab);
     currentTab = tab;
@@ -9868,6 +10403,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   // ── post button state ────────────────────────────────────────
   function refreshPostState() {
+    paintSwitch();
     paintTags();
     if (currentTab === 'recipes') {
       postBtn.disabled =
@@ -9875,7 +10411,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         uploadsInFlight > 0 ||
         !!recipePublished ||
         // On its way already, and unchanged since.
-        (!!recipeForm.isFork && !!recipeQueued && !forkEdited) ||
+        (!!recipeForm.isFork && !!recipeQueued) ||
         recipeMissingFields().length > 0;
       return;
     }
@@ -9942,7 +10478,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
 
     if (currentTab === 'recipes') {
-      if (!mayLeaveRecipe()) return;
       const hadContent = recipeHasContent();
       if (hadContent && !recipeForm.isFork) {
         const ok = saveNow(true);
@@ -10043,7 +10578,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   unsentLink.addEventListener('click', (e) => {
     if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // a new tab: nothing closes
     e.preventDefault();
-    if (stillPosting() || !mayLeaveRecipe()) return;
+    if (stillPosting()) return;
     opts.onClose?.();
     void goto(SCHEDULED_PATH);
   });
@@ -10119,9 +10654,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const tallest = parseFloat(getComputedStyle(dialogEl).maxHeight) || Infinity;
       dialogEl.classList.toggle('reaches-bottom', dialogEl.offsetHeight >= tallest - 1);
     }
-    const notesActive =
-      currentTab === 'notes' && !page.querySelector('.compose-drafts-pane');
-    if (!notesActive) {
+    // A note's footer, and a review's: Publish and Back stay on screen however long the piece is.
+    const docks =
+      (currentTab === 'notes' || reviewing) && !page.querySelector('.compose-drafts-pane');
+    if (!docks) {
       footEl.classList.remove('is-docked');
       dialogEl?.style.removeProperty('--dialog-scroll-end');
       return;
@@ -10333,13 +10869,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (!(currentTab === 'reads' ? saveArticleNow(false) : saveRecipeNow(false))) return;
     // Saved, for the account that wrote it: closing has nothing left to save.
     tabDirty = false;
-    if (hasContent && !recipeIsUnsavable()) parkedDirtyHasContent = true;
+    if (hasContent && !recipeUntouched()) parkedDirtyHasContent = true;
   });
   const stopRecipeGaveUp = publishQueue.onRecipeGaveUp((gaveUpAddress) => {
     if (!recipeQueued || gaveUpAddress !== recipeQueued.address) return;
     const hadDraft = recipeQueued.draftId !== null;
     recipeQueued = null;
-    if (!hadDraft) forkEdited = true;
     errEl.textContent = hadDraft
       ? "We couldn't confirm that your recipe was sent. It's saved in your drafts."
       : "We couldn't confirm that your recipe was sent. Your changes are still here: publish again to retry.";
@@ -10359,6 +10894,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     else if (recipeEdited) {
       recipeForm.draftId = null;
       recipeForm.address = undefined;
+      recipeForm.basis = { isNew: true };
       recipeBase = '';
       // Once the sync has stored what it brought.
       queueMicrotask(() => saveRecipeNow(false));
@@ -10416,7 +10952,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       recipePublished = { naddr: done.naddr, title: done.title };
       recipeForm.draftId = null;
       if (currentTab === 'recipes') closedByPost = true;
-      opts.onRecipeDraftChange?.(null);
+      tellRecipeDraft(null);
       if (currentTab === 'recipes') {
         if (showPreview) showPreview = false;
         paintPane('recipes', false);
@@ -10482,7 +11018,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // The draft on screen is a poll (options filled in): it opens where it
   // was being written, not on Notes with its poll out of sight.
   setPane(currentTab);
-  if (isReplyMode) {
+  if (isReplyMode || opts.quoteWasReply) {
     queueMicrotask(() => editorApi.focus());
   }
   if (openScheduleOnBoot?.open) {
@@ -10510,7 +11046,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       // resurrect a remotely deleted draft), then push what changed.
       // Closing a reschedule abandons the temporary copy cleanly without
       // saving a duplicate draft.
-      if (!closedByPost && !rescheduling) {
+      if (!closedByPost && !switchedAway && !rescheduling) {
         const currentDirty = tabDirty || draftTimer !== null;
         const hadUnsavedEdits = currentDirty || parkedDirtyHasContent;
         const syncRemote =
@@ -10541,6 +11077,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         }
       }
       destroyed = true;
+      setBottomDockClaim(reviewDock, false);
       unregisterForms();
       openEditors.delete(openEditor);
       if (draftTimer) {
@@ -10557,6 +11094,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (articleSlugCheckTimer) clearTimeout(articleSlugCheckTimer);
       stopBeforeOwner();
       stopRecipeGaveUp();
+      closeEditDialog();
       unsubRecipeDrafts();
       unsubConverted();
       unsubMentions();
@@ -10604,7 +11142,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     },
     /** Load a specific recipe draft by id (or blank when null/'__new__'). */
     openRecipeDraft(draftId: string | null) {
-      if (stillPosting() || !mayLeaveRecipe()) return;
+      if (stillPosting()) return;
       closeDraftsPane();
       if (currentTab === 'recipes' && recipeHasContent() && !recipePublished && !recipeForm.isFork) {
         saveRecipeNow(false);
@@ -10639,8 +11177,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     saveRecipeDraftNow(): boolean {
       if (recipePublished) return true;
       return !recipeForm.isFork && saveRecipeNow(true);
-    },
-    /** Changes to a published recipe that leaving would lose. */
-    hasUnsavedFork
+    }
   };
 }

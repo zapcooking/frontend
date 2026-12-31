@@ -59,7 +59,7 @@
   import DotsThreeIcon from 'phosphor-svelte/lib/DotsThreeOutline';
   import PaperclipIcon from 'phosphor-svelte/lib/Paperclip';
   import PaperPlaneIcon from 'phosphor-svelte/lib/PaperPlaneTilt';
-  import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+  import RefreshIcon from './icons/RefreshIcon.svelte';
   import CameraIcon from 'phosphor-svelte/lib/Camera';
   import ImageIcon from 'phosphor-svelte/lib/Image';
   import LinkIcon from 'phosphor-svelte/lib/LinkSimple';
@@ -644,7 +644,7 @@
                           on:click={() => retryCheffy()}
                           disabled={$cheffyLoading}
                         >
-                          <ArrowsClockwiseIcon size={13} /> Try again
+                          <RefreshIcon size={13} /> Try again
                         </button>
                       {/if}
                     </div>
@@ -794,7 +794,7 @@
                 disabled={isScanning}
               >
                 {#if isScanning}
-                  <ArrowsClockwiseIcon size={20} class="animate-spin" />
+                  <RefreshIcon size={20} class="animate-spin" />
                 {:else}
                   <PaperclipIcon size={20} />
                 {/if}
@@ -820,7 +820,7 @@
               on:click={submitComposer}
             >
               {#if $cheffyLoading}
-                <ArrowsClockwiseIcon size={18} class="animate-spin" />
+                <RefreshIcon size={18} class="animate-spin" />
               {:else}
                 <PaperPlaneIcon size={18} weight="fill" />
               {/if}

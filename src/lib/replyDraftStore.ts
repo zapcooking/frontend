@@ -83,16 +83,28 @@ function loadRecords(): Map<string, ReplyDraftRecord> {
   return map;
 }
 
-function persist(map: Map<string, ReplyDraftRecord>): void {
-  if (!hasLocalStorage()) return;
+function write(map: Map<string, ReplyDraftRecord>): boolean {
+  if (!hasLocalStorage()) return false;
   try {
-    const obj: Record<string, ReplyDraftRecord> = {};
-    for (const [id, rec] of map) obj[id] = rec;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(obj));
-    replyDraftsStore.set([...map.values()].sort((a, b) => b.savedAt - a.savedAt));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(map)));
+    return true;
   } catch (error) {
     console.warn('[ReplyDrafts] Failed to save drafts:', error);
+    return false;
   }
+}
+
+/** False when the change could not be written: the storage is full, or blocked. */
+function persist(): boolean {
+  if (write(records)) {
+    stored = new Map(records);
+    notStored.clear();
+    // A draft there is no room for must not hold up the rest: one that was sent would come back.
+  } else if (!notStored.size || !write(stored)) {
+    return false;
+  }
+  replyDraftsStore.set([...records.values()].sort((a, b) => b.savedAt - a.savedAt));
+  return true;
 }
 
 /** Live list of the member's reply drafts, newest first. */
@@ -105,14 +117,54 @@ export const replyDraftsStore = writable<ReplyDraftRecord[]>([]);
  */
 export const replyDraftResumeTarget = writable<string | null>(null);
 
-function init(): Map<string, ReplyDraftRecord> {
-  const map = loadRecords();
-  // Persist the pruned result so aged-out records don't linger in storage.
-  persist(map);
-  return map;
+/** Saves the storage had no room for. They are only on this page. */
+const notStored = new Map<string, ReplyDraftRecord>();
+/** What the storage holds. */
+let stored = loadRecords();
+/** That, and what it had no room for. */
+let records = new Map(stored);
+// Persist the pruned result so aged-out records don't linger in storage.
+persist();
+
+/**
+ * The drafts as they are now. Another tab may have saved or deleted some since this page
+ * loaded, and every save writes the whole list, so it's read again before each use. What was
+ * known before stays when the storage can't be read.
+ */
+function current(): Map<string, ReplyDraftRecord> {
+  if (!hasLocalStorage()) return records;
+  try {
+    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as Record<string, unknown>;
+    stored = new Map(
+      Object.values(parsed)
+        .filter(isValidRecord)
+        .map((rec) => [rec.targetId, rec])
+    );
+    records = new Map(stored);
+    for (const rec of notStored.values()) {
+      if (rec.savedAt >= (stored.get(rec.targetId)?.savedAt ?? 0)) records.set(rec.targetId, rec);
+    }
+  } catch (error) {
+    console.warn('[ReplyDrafts] Failed to read drafts:', error);
+  }
+  return records;
 }
 
-let records = init();
+/** False when it could not be stored. It stays on this page then. */
+function keep(rec: ReplyDraftRecord): boolean {
+  records.set(rec.targetId, rec);
+  stored.set(rec.targetId, rec);
+  const written = persist();
+  if (written) notStored.delete(rec.targetId);
+  else notStored.set(rec.targetId, rec);
+  return written;
+}
+
+function drop(targetId: string): void {
+  records.delete(targetId);
+  stored.delete(targetId);
+  notStored.delete(targetId);
+}
 
 function draftPreview(text: string, media: MediaAttachment[], poll: PollConfig | null): string {
   const t = text.trim();
@@ -130,7 +182,7 @@ export function hasReplyDraftContent(
   return Boolean(text.trim() || media.length > 0 || poll);
 }
 
-/** Upsert a draft for `targetId`. An empty draft deletes the record. */
+/** Upsert a draft for `targetId`. An empty draft deletes the record. False when it could not be kept. */
 export function saveReplyDraft(
   targetId: string,
   pubkey: string,
@@ -142,11 +194,11 @@ export function saveReplyDraft(
     tab?: 'notes' | 'polls';
     send?: SendChoices;
   }
-): void {
-  if (!targetId || !pubkey) return;
+): boolean {
+  if (!targetId || !pubkey) return false;
   if (!hasReplyDraftContent(draft.text, draft.media, draft.poll)) {
     deleteReplyDraft(targetId);
-    return;
+    return true;
   }
   const rec: ReplyDraftRecord = {
     targetId,
@@ -160,17 +212,21 @@ export function saveReplyDraft(
     preview: draftPreview(draft.text, draft.media, draft.poll),
     // Strictly increasing per target, so two saves inside one millisecond
     // still read as different revisions (see replyDraftRevision).
-    savedAt: Math.max(Date.now(), (records.get(targetId)?.savedAt ?? 0) + 1)
+    savedAt: Math.max(Date.now(), (current().get(targetId)?.savedAt ?? 0) + 1)
   };
-  records.set(targetId, rec);
-  persist(records);
+  return keep(rec);
 }
 
 /** The draft for `targetId` when it belongs to `pubkey`, else null. */
 export function getReplyDraft(targetId: string, pubkey: string | null | undefined): ReplyDraftRecord | null {
-  const rec = records.get(targetId);
+  const rec = current().get(targetId);
   if (!rec || !pubkey || rec.pubkey !== pubkey) return null;
   return rec;
+}
+
+/** The draft for `targetId`, whichever account or tab wrote it. */
+export function anyReplyDraft(targetId: string): ReplyDraftRecord | null {
+  return current().get(targetId) ?? null;
 }
 
 /**
@@ -180,11 +236,13 @@ export function getReplyDraft(targetId: string, pubkey: string | null | undefine
  * newer record alone either way.
  */
 export function replyDraftRevision(targetId: string): number | null {
-  return records.get(targetId)?.savedAt ?? null;
+  return current().get(targetId)?.savedAt ?? null;
 }
 
 export function deleteReplyDraft(targetId: string): void {
-  if (records.delete(targetId)) persist(records);
+  if (!current().has(targetId)) return;
+  drop(targetId);
+  persist();
 }
 
 /**
@@ -205,19 +263,21 @@ export function prunePublishedReplyDrafts(
   match: (draft: ReplyDraftRecord) => boolean
 ): string[] {
   const dropped: string[] = [];
-  for (const [id, rec] of records) {
+  for (const [id, rec] of current()) {
     if (match(rec)) {
-      records.delete(id);
+      drop(id);
       dropped.push(id);
     }
   }
-  if (dropped.length > 0) persist(records);
+  if (dropped.length > 0) persist();
   return dropped;
 }
 
 export function clearReplyDrafts(): void {
+  notStored.clear();
+  stored = new Map();
   records = new Map();
-  persist(records);
+  persist();
 }
 
 /**
@@ -290,8 +350,7 @@ export function patchReplyDraftUploadedMedia(
   });
 
   if (!changed) return false;
-  records.set(targetId, { ...rec, media: nextMedia });
-  persist(records);
+  keep({ ...rec, media: nextMedia });
   return true;
 }
 

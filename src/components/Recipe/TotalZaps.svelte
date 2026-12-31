@@ -3,9 +3,10 @@
   import type { NDKEvent, NDKSubscription } from '@nostr-dev-kit/ndk';
   import { onMount, onDestroy } from 'svelte';
   import { formatAmount } from '$lib/utils';
+  import { isSelfZap } from '$lib/zapOffer';
   import { extractZapAmountSats } from '$lib/zapAmount';
   import { fetchZapTally } from '$lib/recipeZaps';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../icons/ZapIcon.svelte';
   import { browser } from '$app/environment';
 
   export let event: NDKEvent;
@@ -15,6 +16,9 @@
   let hasUserZapped = false;
   let subscription: NDKSubscription | null = null;
   let mounted = false;
+
+  // Your own recipe can't be zapped by you: dimmed until it has a zap to show.
+  $: dimmed = isSelfZap(event?.pubkey, $userPublickey) && !loading && totalZapAmount === 0;
 
   async function loadZaps() {
     if (!event?.id || !mounted) return;
@@ -103,7 +107,7 @@
   });
 </script>
 
-<div class="flex items-center gap-1.5">
-  <LightningIcon size={24} class={totalZapAmount > 0 ? 'text-yellow-500' : 'text-caption'} weight={hasUserZapped ? "fill" : "regular"} />
+<div class="flex items-center gap-1.5" class:opacity-50={dimmed}>
+  <ZapIcon size={24} class={totalZapAmount > 0 ? 'text-yellow-500' : 'text-caption'} weight={hasUserZapped ? "fill" : "regular"} />
   <span class="text-caption">{#if loading}...{:else}{formatAmount(totalZapAmount)}{/if}</span>
 </div>

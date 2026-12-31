@@ -8,6 +8,8 @@
    * place to change values.
    */
   import { createEventDispatcher, tick } from 'svelte';
+  import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
+  import WarningIcon from 'phosphor-svelte/lib/Warning';
   import { userPublickey } from '$lib/nostr';
   import {
     autoMemorySetting,
@@ -31,12 +33,18 @@
   import { formatSwap, type UsualSwap } from '$lib/kitchenProfile/swaps';
   import { keepers, keepersFlag, removeAllKeepers } from '$lib/stores/keepers';
   import { CARB_LINE_SCOPE, KITCHEN_PROFILE_SCOPES, learnedFrom } from '$lib/kitchenProfile/memory';
+  import { cookingSyncFlag, cookingSyncOn, cookingSyncProblem } from '$lib/cookingSync/flag';
+  import { cookingSync, everSynced, forgetEverywhere } from '$lib/stores/cookingSync';
   import WeeknightLimitSuggestion from './WeeknightLimitSuggestion.svelte';
+  import './preferences.css';
 
   const dispatch = createEventDispatcher<{ editswap: UsualSwap }>();
 
+  const FAILED = "Couldn't update this device.";
   let status: string | null = null;
   let confirming = false;
+  let forgotEverywhere = false;
+  let heading: HTMLElement;
   let forgetButton: HTMLButtonElement;
   let cancelButton: HTMLButtonElement;
 
@@ -49,28 +57,32 @@
     picks > 0 ||
     Boolean($kitchenSignals.dismissedWeeknightLimit) ||
     keeperCount > 0;
+  /** Forgetting may reach the cook's other devices, even with nothing on this one. */
+  $: synced = $cookingSyncFlag && $cookingSync.mode !== 'never';
+  $: syncing = $cookingSync.mode === 'on';
 
   function forget(field: KitchenProfileField) {
     status = clearKitchenProfileFieldValue(field)
       ? `Cheffy forgot ${KITCHEN_PROFILE_LABELS[field]}.`
-      : "Couldn't update this device.";
+      : FAILED;
   }
 
   function forgetSwap(swap: UsualSwap) {
-    status = forgetUsualSwap(swap)
-      ? `Cheffy forgot ${formatSwap(swap)}.`
-      : "Couldn't update this device.";
+    status = forgetUsualSwap(swap) ? `Cheffy forgot ${formatSwap(swap)}.` : FAILED;
   }
 
   // The question is about the Keepers of the account that asked it.
-  $: if (keeperCount === 0) confirming = false;
+  $: if (keeperCount === 0 && !synced) confirming = false;
   $: closeConfirm($userPublickey);
   function closeConfirm(_account: string) {
     confirming = false;
+    status = null;
+    forgotEverywhere = false;
   }
 
   async function askOrForget() {
-    if (keeperCount === 0) return forgetAll();
+    // Always asked when other devices could be cleared too (cooking sync, section 9C).
+    if (keeperCount === 0 && !everSynced()) return forgetAll();
     status = null;
     confirming = true;
     await tick();
@@ -83,6 +95,28 @@
     forgetButton?.focus();
   }
 
+  /** The pressed button is gone, so the heading gets the focus. */
+  async function focusHeading() {
+    await tick();
+    // The list is still there after a failure, and the message is below it.
+    heading?.focus({ preventScroll: status === FAILED });
+  }
+
+  /** On a device that has ever synced. */
+  function forgetOn(where: 'device' | 'all') {
+    confirming = false;
+    forgotEverywhere = false;
+    if (!forgetEverywhere(where)) status = FAILED;
+    else if (where === 'device') {
+      status = 'Cheffy forgot everything on this device. Your synced copy stays.';
+    } else {
+      forgotEverywhere = true;
+      status =
+        'Cheffy forgot everything on this device. Every other device that has synced will clear when it next opens, unless you turned sync off there with “On this device”.';
+    }
+    void focusHeading();
+  }
+
   function forgetAll() {
     confirming = false;
     const withKeepers = keeperCount > 0;
@@ -91,7 +125,8 @@
     status =
       forgetKitchenMemory() && keepersGone
         ? `Cheffy forgot everything it remembered on this device${withKeepers ? ', including your Keepers' : ''}.`
-        : "Couldn't update this device.";
+        : FAILED;
+    void focusHeading();
   }
 </script>
 
@@ -101,11 +136,25 @@
   aria-labelledby="wcr-title"
 >
   <div>
-    <h2 id="wcr-title" class="text-base font-semibold" style="color: var(--color-text-primary);">
+    <h2
+      id="wcr-title"
+      class="text-base font-semibold scroll-mt-24"
+      style="color: var(--color-text-primary);"
+      tabindex="-1"
+      bind:this={heading}
+    >
       What Cheffy remembers
     </h2>
+    {#if $cookingSyncProblem}
+      <p class="text-sm" data-testid="memory-sync-problem">
+        <a class="pref-link" href="#cooking-sync">Sync needs your attention.</a>
+      </p>
+    {/if}
     <p class="text-xs text-caption">
-      {#if $cheffyAutoMemoryAvailable}
+      {#if $cookingSyncOn}
+        Kept for this account and synced with your other devices. Your dietary goal and swaps stay
+        on this device. One-time requests (“for 6 tonight”) are never remembered.
+      {:else if $cheffyAutoMemoryAvailable}
         Kept on this device for this account. One-time requests (“for 6 tonight”) are never
         remembered.
       {:else}
@@ -182,7 +231,7 @@
               {/each}
             </ul>
           {:else}
-            <div class="flex items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-x-3">
               <span class="text-sm" style="color: var(--color-text-primary)">
                 <span class="font-medium">{KITCHEN_PROFILE_LABELS[field]}:</span>
                 {formatKitchenProfileValue(field, $savedKitchenProfile[field])}
@@ -222,23 +271,91 @@
     </p>
   {/if}
 
-  {#if hasAnything}
+  {#if status}
+    <div
+      class="pref-note"
+      class:done={status !== FAILED}
+      class:warns={status === FAILED}
+      data-testid="forget-result"
+    >
+      <svelte:component
+        this={status === FAILED ? WarningIcon : CheckCircleIcon}
+        size="1.25rem"
+        aria-hidden="true"
+      />
+      <p role="status">
+        {status}
+        {#if forgotEverywhere && synced && !$cookingSync.busy && !$cookingSync.idsWaiting}
+          We’ve asked relays to delete the old copy. Some may keep an encrypted copy.
+        {/if}
+      </p>
+    </div>
+  {/if}
+  {#if hasAnything || synced}
     <div>
-      {#if confirming}
-        <div role="group" aria-labelledby="forget-question" data-testid="forget-confirm">
-          <p id="forget-question" class="text-sm" style="color: var(--color-text-primary)">
-            Forget everything, including your {keeperCount}
-            {keeperCount === 1 ? 'Keeper' : 'Keepers'}? This can’t be undone.
+      {#if confirming && synced}
+        <div
+          role="group"
+          aria-labelledby="forget-question"
+          class="pref-danger"
+          data-testid="forget-confirm-synced"
+        >
+          <p id="forget-question">
+            {#if syncing}
+              <strong>Forget everything?</strong> This clears this device now, and every other device
+              that has synced when it next opens, Keepers included.
+            {:else}
+              <strong>Forget everything where?</strong> “On all my devices” also clears every other device
+              that has synced when it next opens, Keepers included.
+            {/if}
+            <strong>This can’t be undone.</strong> Only a device where you turned sync off with “On this
+            device” keeps what it has.
           </p>
-          <div class="flex flex-wrap gap-4">
+          <div class="flex flex-wrap gap-3">
+            {#if syncing}
+              <button type="button" class="pref-button deletes" on:click={() => forgetOn('all')}
+                >Yes, forget everything</button
+              >
+            {:else}
+              <button
+                type="button"
+                class="pref-button deletes-too wide"
+                on:click={() => forgetOn('device')}>On this device</button
+              >
+              <button
+                type="button"
+                class="pref-button deletes-too wide"
+                on:click={() => forgetOn('all')}>On all my devices</button
+              >
+            {/if}
             <button
               type="button"
-              class="min-h-11 text-sm font-medium text-caption hover:underline"
-              on:click={forgetAll}>Yes, forget everything</button
+              class="pref-button cancel"
+              class:wide={!syncing}
+              aria-describedby="forget-question"
+              bind:this={cancelButton}
+              on:click={cancelForget}>Cancel</button
+            >
+          </div>
+        </div>
+      {:else if confirming}
+        <div
+          role="group"
+          aria-labelledby="forget-question"
+          class="pref-danger"
+          data-testid="forget-confirm"
+        >
+          <p id="forget-question">
+            Forget everything, including your {keeperCount}
+            {keeperCount === 1 ? 'Keeper' : 'Keepers'}? <strong>This can’t be undone.</strong>
+          </p>
+          <div class="flex flex-wrap gap-3">
+            <button type="button" class="pref-button deletes" on:click={forgetAll}
+              >Yes, forget everything</button
             >
             <button
               type="button"
-              class="min-h-11 text-sm font-medium text-caption hover:underline"
+              class="pref-button cancel"
               aria-describedby="forget-question"
               bind:this={cancelButton}
               on:click={cancelForget}>Cancel</button
@@ -262,7 +379,11 @@
       {/if}
     </div>
   {/if}
-  {#if status}
-    <p class="text-sm text-caption" role="status">{status}</p>
-  {/if}
 </section>
+
+<style>
+  /* Focused by the page, not by the keyboard. */
+  h2:focus {
+    outline: none;
+  }
+</style>

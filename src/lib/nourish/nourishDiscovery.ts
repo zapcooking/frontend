@@ -31,6 +31,7 @@ import { NOURISH_SERVICE_PUBKEY, NOURISH_LABEL_NAMESPACE } from './types';
 import type { NourishLabel, NourishScores } from './types';
 import { parseNourishEvent, type NourishRelayResult } from './nourishRelay';
 import { isHiddenRecipeATag } from '$lib/consts';
+import { isDiscoveryExcluded } from '$lib/discovery/exclusion';
 
 const PANTRY_RELAY = 'wss://pantry.zap.cooking';
 const FETCH_TIMEOUT_MS = 8000;
@@ -418,7 +419,8 @@ async function fetchNourishEvents(
   return nourishEvents;
 }
 
-function parseAnalyses(nourishEvents: Iterable<NDKEvent>): AnalysisRow[] {
+/** Exported for tests. */
+export function parseAnalyses(nourishEvents: Iterable<NDKEvent>): AnalysisRow[] {
   const analyses: AnalysisRow[] = [];
 
   for (const event of nourishEvents) {
@@ -432,6 +434,8 @@ function parseAnalyses(nourishEvents: Iterable<NDKEvent>): AnalysisRow[] {
     const coord = parseCoordinate(aTag);
     if (!coord || coord.kind !== 30023) continue;
     if (isHiddenRecipeATag(aTag)) continue;
+    // Before the ranking is cut to its top N, so other cooks take the places.
+    if (isDiscoveryExcluded(coord.pubkey)) continue;
 
     const recipePubkey = coord.pubkey;
     const recipeDTag = coord.identifier;

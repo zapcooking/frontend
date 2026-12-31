@@ -4,9 +4,9 @@
   import { browser } from '$app/environment';
   import TagLinks from './TagLinks.svelte';
   import { ndk, userPublickey } from '$lib/nostr';
-  import BookmarkIcon from 'phosphor-svelte/lib/BookmarkSimple';
+  import BookmarkIcon from '../icons/BookmarkIcon.svelte';
   import PrinterIcon from 'phosphor-svelte/lib/Printer';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../icons/ZapIcon.svelte';
   import ShareIcon from 'phosphor-svelte/lib/Share';
   import DotsThreeIcon from 'phosphor-svelte/lib/DotsThree';
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
@@ -69,6 +69,7 @@
   import ZapModal from '../ZapModal.svelte';
   import { requestProvider } from 'webln';
   import { canOneTapZap, sendOneTapZap } from '$lib/oneTapZap';
+  import { zapMayStillGoThrough } from '$lib/zapPending';
   import { nip19 } from 'nostr-tools';
   import Modal from '../Modal.svelte';
   import AuthorProfile from '../AuthorProfile.svelte';
@@ -76,6 +77,8 @@
   import { formatCoordinate } from '$lib/coordinate';
   import { recipeCategories, recipePublishedAt, recipeSourceUrl } from '$lib/recipeAddress';
   import { onMount, onDestroy } from 'svelte';
+  import RecipeEditDialog from '../RecipeEditDialog.svelte';
+  import { openedUnchecked } from '$lib/recipeBasis';
   import { resolveProfileByPubkey } from '$lib/profileResolver';
   import { buildCanonicalRecipeShareUrl } from '$lib/utils/share';
   import DirectionsPhases from './DirectionsPhases.svelte';
@@ -114,6 +117,19 @@
 
   export let event: NDKEvent;
   export let naddr: string = '';
+  /**
+   * `event` is an unpublished draft: the recipe itself looks and works as it will
+   * once published, without what needs it on relays (likes, comments, zaps, saving).
+   */
+  export let preview = false;
+
+  // A draft is private: translating would send its text to the translation service.
+  $: translating = !!$translateOption.lang && !preview;
+
+  /** Open the print options. */
+  export function openPrint() {
+    printModalOpen = true;
+  }
 
   // Compute naddr if not provided
   $: computedNaddr =
@@ -141,6 +157,9 @@
   let deleteConfirmOpen = false;
   let isDeleting = false;
   let isEditingRecipe = false;
+  /** Tapped Edit, and it was deleted somewhere else. */
+  let editDeleted = false;
+  let left = false;
   let reportOpen = false;
   let nourishModalOpen = false;
   let nourishPreviewScore: number | null = null;
@@ -151,7 +170,7 @@
   // Load Nourish score preview (non-blocking, client-only)
   let lastNourishEventId: string | null = null;
 
-  $: if (browser && event && isActualRecipe) {
+  $: if (browser && event && isActualRecipe && !preview) {
     loadNourishPreview();
   }
 
@@ -208,7 +227,7 @@
   // Only recipes should show "Add to Grocery List"
   // Sous Chef cooking (flag off by default): public recipes with directions.
   $: canCookWithSousChef =
-    $sousChefCookFlag && isActualRecipe && event.kind === 30023 && directionsPhases.length > 0;
+    !preview && $sousChefCookFlag && isActualRecipe && event.kind === 30023 && directionsPhases.length > 0;
 
   function cookWithSousChef() {
     // The multiplier picked on the ingredient list, as Ingredients.svelte stores it.
@@ -242,7 +261,7 @@
   $: platedRecipe = platedRecipeOf(event as { kind?: number; pubkey?: string; tags?: string[][] });
   // Only recipes can be plated: an article gets no prompt and no row (its
   // plated posts stay normal comments — CommentCard's platedCard checks too).
-  $: plateable = PLATED_ENABLED && !!plateableRecipe(event);
+  $: plateable = !preview && PLATED_ENABLED && !!plateableRecipe(event);
 
   // Go live with this recipe attached. Shown to everyone: a confirmed
   // non-member sees a Cook+ label and is taken to the membership page;
@@ -259,7 +278,7 @@
     const params = new URLSearchParams({ a: platedRecipe.address, title: recipeTitle });
     goto(`/live/new?${params.toString()}`);
   }
-  $: if ($ndk) {
+  $: if ($ndk && !preview) {
     const root = event;
     commentSub = commentSlot.retarget(platedRecipe?.address ?? root.id, () =>
       createCommentSubscription($ndk, root, { closeOnEose: false, applyMuteFilter: false })
@@ -305,6 +324,7 @@
   afterNavigate(followPlatedHash);
 
   onDestroy(() => {
+    left = true;
     cancelPlatedLink?.();
     unsubMembership();
     if (copyTimeout) clearTimeout(copyTimeout);
@@ -327,6 +347,7 @@
   $: recipeImage = event.tags.find((t) => t[0] === 'image')?.[1] || getPlaceholderImage(event.id);
 
   onMount(async () => {
+    if (preview) return;
     // Check if author has a lightning address
     try {
       const profile = await resolveProfileByPubkey(event.author.pubkey, $ndk);
@@ -344,7 +365,7 @@
   }
 
   async function handleZapClick() {
-    if (!authorCanReceiveZaps) return;
+    if (!authorCanReceiveZaps || isOwner) return;
 
     if (canOneTapZap()) {
       isZapping = true;
@@ -360,7 +381,7 @@
             zapSuccess = false;
             handleZapComplete();
           }, 1500);
-        } else {
+        } else if (!zapMayStillGoThrough(result)) {
           console.log('[Recipe] One-tap zap failed, opening modal. Error:', result.error);
           zapModal = true;
         }
@@ -437,31 +458,49 @@
   async function handleEdit() {
     if (isEditingRecipe) return;
 
-    menuOpen = false;
     isEditingRecipe = true;
 
     try {
-      // Extract recipe data from event tags
-      const title = event.tagValue('title') || event.tagValue('d') || '';
-      const images = event.getMatchingTags('image').map((t) => t[1]) || [];
-      const summary = event.tagValue('summary') || '';
+      const shown = event;
+      let latest = shown;
+      let unchecked = false;
+      // Publishing the edit replaces the recipe, so start from its newest version.
+      const isPublic = shown.kind === 30023 && !!shown.tagValue('d');
+      if (isPublic) {
+        const { beforeEditing } = await import('$lib/recipeVersions');
+        const address = `30023:${shown.pubkey}:${shown.tagValue('d')}`;
+        const found = await beforeEditing($ndk, address, shown);
+        // They left, or went to another recipe.
+        if (left || event.pubkey !== shown.pubkey || event.tagValue('d') !== shown.tagValue('d')) return;
+        if (found.status === 'deleted') {
+          editDeleted = true;
+          return;
+        }
+        if (found.status === 'newer') latest = new NDKEvent($ndk, found.event);
+        unchecked = found.status === 'not-checked';
+      }
 
-      const dTag = event.tagValue('d');
+      // Extract recipe data from event tags
+      const title = latest.tagValue('title') || latest.tagValue('d') || '';
+      const images = latest.getMatchingTags('image').map((t) => t[1]) || [];
+      const summary = latest.tagValue('summary') || '';
+
+      const dTag = latest.tagValue('d');
 
       // Parse markdown content to extract structured data (use lenient parser for editing)
-      const info = parseMarkdownForEditing(event.content, { keepEveryLine: true });
+      const info = parseMarkdownForEditing(latest.content, { keepEveryLine: true });
 
       const draftData = {
         title,
         images,
         // Published again here, so the edit replaces this recipe whatever its title is now.
         address:
-          dTag && event.kind === 30023
-            ? formatCoordinate({ kind: 30023, pubkey: event.pubkey, identifier: dTag })
+          dTag && latest.kind === 30023
+            ? formatCoordinate({ kind: 30023, pubkey: latest.pubkey, identifier: dTag })
             : undefined,
         // Keep NIP-92 alt text so editing doesn't strip it on republish
-        imageAlts: Object.fromEntries(imetaAltByUrl(event)),
-        tags: recipeCategories(event.tags),
+        imageAlts: Object.fromEntries(imetaAltByUrl(latest)),
+        tags: recipeCategories(latest.tags),
         summary,
         chefsnotes: info.chefNotes || '',
         preptime: info.information?.prepTime || '',
@@ -471,12 +510,15 @@
         directions: info.directions,
         additionalMarkdown: info.additionalMarkdown || '',
         otherSections: info.otherSections,
-        sourceUrl: recipeSourceUrl(event.tags),
-        publishedAt: recipePublishedAt(event.tags)
+        sourceUrl: recipeSourceUrl(latest.tags),
+        publishedAt: recipePublishedAt(latest.tags),
+        basis: isPublic ? { version: { id: latest.id, at: latest.created_at ?? 0 } } : undefined
       };
 
       // Save draft - returns the saved draft directly, no need to wait
       const { draftId } = saveDraft(draftData, undefined, false);
+
+      if (unchecked && draftId) openedUnchecked.add(draftId);
 
       // Navigate to edit page
       goto(`/create?draft=${draftId}`);
@@ -485,6 +527,7 @@
       alert('Failed to open recipe for editing. Please try again.');
     } finally {
       isEditingRecipe = false;
+      menuOpen = false;
     }
   }
 
@@ -759,6 +802,14 @@
   </Modal>
 {/if}
 
+{#if editDeleted}
+  <RecipeEditDialog
+    found={{ status: 'deleted', at: 0 }}
+    opening
+    onClose={() => (editDeleted = false)}
+  />
+{/if}
+
 <!-- Delete Confirmation Modal -->
 {#if deleteConfirmOpen}
   <Modal bind:open={deleteConfirmOpen} noHeader>
@@ -803,6 +854,7 @@
           <AuthorProfile pubkey={event.author.pubkey} timestamp={event.created_at} toKitchenPage />
 
           <!-- Right: Go live and Save -->
+          {#if !preview}
           <div class="flex gap-2 items-center">
             {#if isActualRecipe && platedRecipe}
               <button
@@ -820,6 +872,7 @@
             {/if}
             <SaveButton {event} size="md" variant="primary" />
           </div>
+          {/if}
         </div>
       </div>
       <SensitiveCover event={isActualRecipe ? null : event}>
@@ -957,6 +1010,7 @@
       {/if}
       </SensitiveCover>
       <!-- Reactions and actions -->
+      {#if !preview}
       <div class="flex flex-col gap-1 print:hidden -mt-2">
         <RecipeReactionPills {event} />
         <TopZappers {event} refreshKey={zapRefreshKey} />
@@ -966,26 +1020,34 @@
               <TotalLikes {event} />
             </div>
             <div class="post-action-btn">
-              <TotalComments {event} />
+              {#key commentSub}
+                <TotalComments {event} comments={shownComments} />
+              {/key}
             </div>
             <div class="post-action-btn">
               <NoteRepost {event} />
             </div>
             <button
               class="post-action-btn {authorCanReceiveZaps
-                ? 'cursor-pointer'
+                ? isOwner
+                  ? 'cursor-default'
+                  : 'cursor-pointer'
                 : 'cursor-not-allowed opacity-50'} {isZapping ? 'cursor-wait' : ''}"
               on:click={handleZapClick}
-              disabled={!authorCanReceiveZaps || isZapping || zapSuccess}
-              title={authorCanReceiveZaps ? 'Zap this recipe' : 'Author has no lightning address'}
+              disabled={!authorCanReceiveZaps || isOwner || isZapping || zapSuccess}
+              title={isOwner
+                ? "You can't zap your own recipe"
+                : authorCanReceiveZaps
+                  ? 'Zap this recipe'
+                  : 'Author has no lightning address'}
             >
               {#if isZapping}
                 <div class="flex gap-1.5 items-center text-primary">
-                  <LightningIcon size={24} weight="fill" class="animate-spin" />
+                  <ZapIcon size={24} weight="fill" class="animate-spin" />
                 </div>
               {:else if zapSuccess}
                 <div class="flex gap-1.5 items-center text-yellow-500 font-medium">
-                  <LightningIcon size={24} weight="fill" class="animate-pulse" />
+                  <ZapIcon size={24} weight="fill" class="animate-pulse" />
                   +{zapSuccessAmount}
                 </div>
               {:else}
@@ -1078,7 +1140,7 @@
                       goto(`/boost?recipe=${computedNaddr}`);
                     }}
                   >
-                    <LightningIcon size={18} />
+                    <ZapIcon size={18} />
                     Boost this recipe
                   </button>
                 {/if}
@@ -1180,6 +1242,7 @@
           </div>
         </div>
       </div>
+      {/if}
 
       {#if plateable && platedRecipe && shownComments}
         <PlatedBy
@@ -1230,7 +1293,7 @@
       {/if}
 
       <!-- Nourish Section — recipe intelligence, part of the recipe body -->
-      {#if isActualRecipe}
+      {#if isActualRecipe && !preview}
         <div class="nourish-section print:hidden">
           {#if nourishPreviewScore !== null}
             <NourishPill
@@ -1255,7 +1318,7 @@
       <!-- Content before Directions -->
       {#if markdownBeforeDirections}
         <div class="prose" use:proseImageLightbox={openImageModal}>
-          {#if $translateOption.lang}
+          {#if translating}
             {#await translate($translateOption, parsedBeforeDirections)}
               ...
             {:then result}
@@ -1305,18 +1368,18 @@
       {/if}
 
       {#if ingredients.length > 0}
-        <Ingredients parts={ingredients} recipeId={event.id} />
+        <Ingredients parts={ingredients} recipeId={preview ? '' : event.id} />
       {/if}
 
       <!-- Directions with checkboxes -->
       {#if directionsPhases.length > 0}
-        <DirectionsPhases phases={directionsPhases} recipeId={event.id} />
+        <DirectionsPhases phases={directionsPhases} recipeId={preview ? '' : event.id} />
       {/if}
 
       <!-- Content after Directions -->
       {#if markdownAfterDirections}
         <div class="prose" use:proseImageLightbox={openImageModal}>
-          {#if $translateOption.lang}
+          {#if translating}
             {#await translate($translateOption, parsedAfterDirections)}
               ...
             {:then result}
@@ -1352,9 +1415,11 @@
       {#if plateable}
         <PlateItPrompt recipeEvent={event} onPosted={handlePlated} />
       {/if}
-      {#key commentSub}
-        <CommentThread variant="recipe" {event} subscription={shownComments} />
-      {/key}
+      {#if !preview}
+        {#key commentSub}
+          <CommentThread variant="recipe" {event} subscription={shownComments} />
+        {/key}
+      {/if}
     </div>
 
     {#if imageModalOpen}

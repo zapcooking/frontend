@@ -31,6 +31,7 @@
   import CookPlusPromoBar from '../components/CookPlusPromoBar.svelte';
   import AppBanner from '../components/AppBanner.svelte';
   import InboxNotice from '../components/InboxNotice.svelte';
+  import RenewNotice from '../components/membership/RenewNotice.svelte';
   import { loginOverlayOpen } from '$lib/stores/loginOverlay';
   import { syncSignedIn } from '$lib/auth/requireAuth';
   import { bottomDockOccupied } from '$lib/stores/bottomDock';
@@ -106,6 +107,7 @@
   } from '$lib/stores/kitchenProfile';
   import { sousChefCookFlag } from '$lib/souschef/cook/flag';
   import { keepersFlag } from '$lib/stores/keepers';
+  import { cookingSyncFlag } from '$lib/cookingSync/flag';
   import { tasteTestFlag } from '$lib/tasteTest/state';
   import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
   import { kitchenPagesFlag } from '$lib/stores/kitchenPages';
@@ -312,6 +314,28 @@
   $: sousChefCookFlag.set(data?.sousChefCookEnabled === 'true');
   // Keepers: off unless PUBLIC_KEEPERS_ENABLED is 'true', and only with Sous Chef cooking.
   $: keepersFlag.set(data?.keepersEnabled === 'true' && data?.sousChefCookEnabled === 'true');
+  // Syncing cooking preferences: off unless PUBLIC_COOKING_SYNC_ENABLED is 'true', and
+  // only with cooking preferences. Nothing is started while it's off.
+  $: cookingSyncFlag.set(
+    data?.cookingSyncEnabled === 'true' && data?.kitchenProfileEnabled === 'true'
+  );
+  onMount(() => {
+    let stop = () => {};
+    let gone = false;
+    const unsubscribe = cookingSyncFlag.subscribe((on) => {
+      stop();
+      stop = () => {};
+      if (!on) return;
+      void import('$lib/stores/cookingSync').then(({ startCookingSync }) => {
+        if (!gone && $cookingSyncFlag) stop = startCookingSync(window);
+      });
+    });
+    return () => {
+      gone = true;
+      unsubscribe();
+      stop();
+    };
+  });
   // Dinner changes: off unless PUBLIC_DINNER_CHANGES_ENABLED is 'true'.
   $: dinnerChangesFlag.set(data?.dinnerChangesEnabled === 'true');
   // Taste Test: off unless PUBLIC_TASTE_TEST_ENABLED is 'true'.
@@ -781,11 +805,12 @@
       <!-- Floating controls yield to a page-owned bottom bar (see
            $lib/stores/bottomDock) so nothing overlaps it.
            They also hide while the wallet is open: on phones they would cover
-           the wallet's own buttons. -->
-      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$monoComposerOpen && !$bottomDockOccupied && !$walletModalOpen}
+           the wallet's own buttons. In cooking preferences they'd cover what
+           a button there just did. -->
+      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$page.url.pathname.startsWith('/my-kitchen/preferences') && !$monoComposerOpen && !$bottomDockOccupied && !$walletModalOpen}
         <CreateButton />
       {/if}
-      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$bottomDockOccupied && !$walletModalOpen}
+      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$page.url.pathname.startsWith('/my-kitchen/preferences') && !$bottomDockOccupied && !$walletModalOpen}
         <ScrollToTopButton />
       {/if}
       {#if !kitchenMode}
@@ -896,6 +921,7 @@
         <CookPlusPromoBar membershipEnabled={data.membershipEnabled === 'true'} />
         <AppBanner enabled={data.appBannerEnabled === 'true'} />
         <InboxNotice />
+        <RenewNotice />
       {/if}
       <SignOutWarning />
       <OtherTabAccountNotice />

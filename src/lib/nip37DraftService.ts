@@ -38,6 +38,7 @@ import {
 import { isUnapproved } from '$lib/askAgain';
 import { getOutboxRelays } from '$lib/relayListCache';
 import type { RecipeDraft } from '$lib/draftStore';
+import { parseRecipeBasis } from '$lib/recipeBasis';
 import type { OtherSection } from '$lib/parser';
 import type { ArticleDraft } from '$lib/articleEditor';
 import { hasRecipeDraftContent, hasArticleDraftContent } from '$lib/draftContent';
@@ -539,6 +540,8 @@ function exactParts(tags: string[][], content: string): Partial<RecipeDraft> {
         (s: Partial<OtherSection> | null) => isText(s?.after) && isText(s.text)
       );
     }
+    const basis = parseRecipeBasis(kept?.basis);
+    if (basis) exact.basis = basis;
   } catch {
     // Not readable: the text has the rest.
   }
@@ -587,8 +590,8 @@ function buildRecipeTags(draft: RecipeDraft, content: string): string[][] {
   // The text is for other apps. It can't say where every part belongs, loses blank lines,
   // and has the cook's own headings in the notes one size smaller. So web also keeps the parts
   // exactly. Encrypted like the rest.
-  const { chefsnotes, ingredients, directions, additionalMarkdown, otherSections } = draft;
-  const exact = { chefsnotes, ingredients, directions, additionalMarkdown, otherSections };
+  const { chefsnotes, ingredients, directions, additionalMarkdown, otherSections, basis } = draft;
+  const exact = { chefsnotes, ingredients, directions, additionalMarkdown, otherSections, basis };
   tags.push([EXACT_TAG, JSON.stringify(exact), textHash(content)]);
 
   return tags;

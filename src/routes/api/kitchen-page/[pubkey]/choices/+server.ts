@@ -29,7 +29,12 @@ export const GET: RequestHandler = async ({ params, platform }) => {
   ]);
   return json(
     {
-      recipes: all.recipes.map(({ coordinate, title, image }) => ({ coordinate, title, image })),
+      recipes: all.recipes.map(({ coordinate, title, image, original }) => ({
+        coordinate,
+        title,
+        image,
+        original
+      })),
       packs: packs.packs.map(({ coordinate, title, image, recipeCount }) => ({
         coordinate,
         title,

@@ -1,11 +1,12 @@
 # Kitchen page settings (v1)
 
-> **Status: approved by Seth on 2026-12-20.** This is a public Nostr format, so any change to it
+> **Status: approved by Seth on 2026-12-20,** and `links` and `more` on 2026-12-27. This is a public Nostr format, so any change to it
 > needs Prep's review and then Seth's approval. The website saves
 > it from My Kitchen → My page, which is only there for allowed accounts while pages are on.
 
 A cook's public page is at `zap.cooking/kitchen/<name>`. This record holds what the cook chose for
-it: whether it's on, and which recipes and Recipe Packs lead it. The cook signs it.
+it: whether it's on, which recipes and Recipe Packs lead it, and links to their blog and other
+places. The cook signs it.
 
 | Field   | Value                                                                     |
 | ------- | ------------------------------------------------------------------------- |
@@ -19,7 +20,15 @@ it: whether it's on, and which recipes and Recipe Packs lead it. The cook signs 
   "schemaVersion": 1,
   "page": "on",
   "featured": ["30023:<cook's pubkey>:<recipe d tag>"],
-  "collections": ["30004:<cook's pubkey>:<pack d tag>"]
+  "collections": ["30004:<cook's pubkey>:<pack d tag>"],
+  "links": [
+    {
+      "title": "Lemon soup",
+      "image": "https://myblog.example/soup.jpg",
+      "url": "https://myblog.example/lemon-soup/"
+    }
+  ],
+  "more": [{ "title": "My newsletter", "url": "https://news.example/join" }]
 }
 ```
 
@@ -44,6 +53,18 @@ it: whether it's on, and which recipes and Recipe Packs lead it. The cook signs 
 8. If too few relays answer to tell, that's an error, not "no page". Never save over settings that
    couldn't be loaded. Don't count an empty answer from `nostr.wine`, which refuses records from
    people who aren't its paying members.
+9. `links` has up to 50 recipes on the cook's own blog, in order, that open there. `more` has up to
+   4 other places of theirs. Both are optional. Each entry needs a `title` and a `url`; `image` may
+   be empty or missing. Shorten a title past 120 characters in `links`, or 60 in `more`. Addresses are
+   plain `https` ones of up to 500 characters, without a port or password. Ignore entries that break
+   this, and repeats of an address.
+10. **Anyone can sign a link to anywhere, so only show `links` that are on a blog known to be the
+    cook's,** where the plain and `www` versions of a hostname are the same blog. The website asks
+    our server, for every visit. If the blog isn't connected, it hides them. If that couldn't be
+    checked, it shows them without saying the blog is connected.
+11. A link isn't a recipe. It never has the blog's description, ingredients or steps in it.
+12. Keep the content under 36,000 bytes when saving. Some relays refuse events over 64 KB, and signer
+    apps get them encrypted, which is about half as big again. Turning a page off has no limit.
 
 ## Where to save it
 
@@ -52,6 +73,21 @@ On the cook's own write relays, plus `wss://nos.lol`, `wss://relay.primal.net` a
 
 The cook's name on zap.cooking and the proof that a blog is theirs stay on our server. They aren't
 in this record, because anyone could sign a claim about themselves.
+
+## Links and where a visit came from
+
+The website normally hides it (`noreferrer`). Links to the cook's connected blog are the exception: on
+their page, in their bio and in `links`, that blog is told the visit came from `https://zap.cooking/`,
+and not which page. We record nothing.
+
+## The private list
+
+A cook chooses `links` from a list only they can open, on our server
+(`src/lib/blogImport/list.server.ts`, migration 0018). It has titles, dates, and photo and page
+addresses, never recipe text. It's deleted by the cook, with their account, or 30 days after it was
+last shown. `workers/cron` does the last one, and is deployed separately from the website: **deploy it
+and see its hourly job run before loading a real cook's list.** What's in this record doesn't depend on
+the list.
 
 ## Why kind 30078
 
