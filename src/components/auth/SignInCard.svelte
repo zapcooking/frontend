@@ -80,8 +80,9 @@
   let bunkerConnecting = false;
 
   // Universal NIP-46 pairing states
+  const WAITING_FOR_APPROVAL = 'Waiting for approval…';
   let nip46PairingUri = '';
-  let nip46PairingStatus = 'Waiting for approval…';
+  let nip46PairingStatus = WAITING_FOR_APPROVAL;
   let nip46PairingError = '';
   // A phone can't scan its own screen: there the pairing sheet opens the
   // signer app instead of showing a QR code. Tablets keep the code.
@@ -90,6 +91,21 @@
     !!window.matchMedia?.(
       '(pointer: coarse) and (max-width: 640px), (pointer: coarse) and (max-height: 480px)'
     ).matches;
+  const touch = browser && !!window.matchMedia?.('(pointer: coarse)').matches;
+  const android = browser && /android/i.test(navigator.userAgent);
+  // Store pages, not primal.net: Primal opens its own site's links itself.
+  const getSignerApps = android
+    ? [
+        { name: 'Amber', url: 'https://zapstore.dev/apps/com.greenart7c3.nostrsigner' },
+        { name: 'Primal', url: 'https://play.google.com/store/apps/details?id=net.primal.android' }
+      ]
+    : [{ name: 'Primal', url: 'https://apps.apple.com/app/primal/id1673134518' }];
+  // The approval is here, and the signer app still has to say who is signing in.
+  $: pairingApproved = nip46UniversalModal && authState.isLoading;
+  $: pairingStatusShown =
+    pairingApproved && nip46PairingStatus === WAITING_FOR_APPROVAL
+      ? 'Approved. Waiting for your signer app…'
+      : nip46PairingStatus;
 
   // Google Drive backup states. The entry point is only shown when a web
   // OAuth client is configured; unset PUBLIC_GOOGLE_WEB_CLIENT_ID hides the
@@ -373,7 +389,7 @@
     if (authManager.hasPendingNip46Pairing?.()) {
       console.log('[Login] Found pending NIP-46 pairing, restarting listener...');
       nip46UniversalModal = true;
-      nip46PairingStatus = 'Waiting for approval…';
+      nip46PairingStatus = WAITING_FOR_APPROVAL;
       offerTryAgainIn(TRY_AGAIN_AFTER_RETURN_MS);
       authManager.restartNip46ListenerIfPending().catch((e: Error) => {
         console.error('[Login] Failed to restart NIP-46 listener:', e);
@@ -595,7 +611,7 @@
       nip46UniversalModal = true;
       const result = await authManager.startNip46PairingUniversal();
       nip46PairingUri = result.uri;
-      nip46PairingStatus = 'Waiting for approval…';
+      nip46PairingStatus = WAITING_FOR_APPROVAL;
       offerTryAgainIn(TRY_AGAIN_MS);
     } catch (error) {
       console.error('[NIP-46] Failed to start universal pairing:', error);
@@ -634,7 +650,7 @@
     bunkerError = '';
     bunkerConnecting = false;
     nip46PairingUri = '';
-    nip46PairingStatus = 'Waiting for approval…';
+    nip46PairingStatus = WAITING_FOR_APPROVAL;
     nip46PairingError = '';
   }
 </script>
@@ -829,9 +845,10 @@
           </div>
           {/if}
           <div class="text-center">
-            <p class="text-sm font-medium mb-1" style="color: var(--color-text-primary)">{nip46PairingStatus}</p>
+            <p class="text-sm font-medium mb-1" style="color: var(--color-text-primary)" role="status">{pairingStatusShown}</p>
             <p class="text-xs text-caption">
-              {#if onPhone}Approve in your signer app, then come back here.
+              {#if pairingApproved}If this takes long, open your signer app again.
+              {:else if onPhone}Approve in your signer app, then come back here.
               {:else}Approve the connection in your signer app (Amber){/if}
             </p>
           </div>
@@ -852,17 +869,31 @@
       {:else if nip46PairingStatus}
         <div class="flex items-center justify-center gap-2 py-8">
           <div class="animate-spin h-5 w-5 border-2 border-primary border-t-transparent rounded-full"></div>
-          <p class="text-sm" style="color: var(--color-text-primary)">{nip46PairingStatus}</p>
+          <p class="text-sm" style="color: var(--color-text-primary)">{pairingStatusShown}</p>
         </div>
       {/if}
-      {#if offerTryAgain}
+      {#if offerTryAgain && !pairingApproved}
         <div class="flex flex-col items-center gap-2 text-center" role="status">
           <p class="text-xs text-caption">
             Approved already? It may not have reached us. Try again, and approve once more.
           </p>
-          <Button on:click={startUniversalPairing} disabled={authState.isLoading} primary={false} class="w-full">
+          <Button on:click={startUniversalPairing} primary={false} class="w-full">
             Try again
           </Button>
+        </div>
+      {/if}
+      {#if touch && !pairingApproved}
+        <div class="text-center text-sm">
+          <p class="text-xs text-caption">No signer app yet?</p>
+          {#each getSignerApps as app (app.name)}
+            <a
+              href={app.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-block whitespace-nowrap px-3 py-2 font-medium underline"
+              style="color: var(--color-text-primary)">Get {app.name}</a
+            >
+          {/each}
         </div>
       {/if}
     </div>
@@ -1231,7 +1262,7 @@
     </p>
 
     {#if suggestSigners || showMissingSignerNotice}
-      <SignerApps />
+      <SignerApps {touch} {android} on:pair={startUniversalPairing} />
     {/if}
 
     <footer class="signin-footer">

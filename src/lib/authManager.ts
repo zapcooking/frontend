@@ -1344,6 +1344,10 @@ export class AuthManager {
       }
       console.log('[NIP-46] Secret validated successfully');
 
+      // Several stored answers can arrive together and all pass the check above. Only
+      // one may sign in: another that fails later would end the session.
+      if (this.completingPairing === localPubkey) return;
+
       try {
         this.completingPairing = localPubkey;
         await this.completeNip46PairingWithSignerPubkey(signerPubkey);

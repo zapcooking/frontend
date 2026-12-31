@@ -29,8 +29,9 @@ import SignInCard from './SignInCard.svelte';
 const PAIRING = `nostrconnect://${'cd'.repeat(32)}?relay=wss%3A%2F%2Fr.example&secret=s`;
 const signer = { getPublicKey() {}, signEvent() {} };
 let card: SignInCard | null = null;
+let authState: any;
 async function open() {
-  const authState = {
+  authState = {
     isAuthenticated: false,
     user: null,
     publicKey: '',
@@ -59,6 +60,7 @@ afterEach(() => {
   vi.useRealTimers();
   delete (window as any).nostr;
   delete (window as any).matchMedia;
+  vi.restoreAllMocks();
 });
 
 it('lists them, each opening its own site in a new tab', async () => {
@@ -154,4 +156,58 @@ it('offers another try after a reload that found no approval', async () => {
   tryAgain()!.click();
   await vi.advanceTimersByTimeAsync(20);
   expect(document.querySelector('.qr-container svg')).not.toBe(null);
+});
+
+/** Everything that leads to an app's own site or store, by its text. */
+const links = () =>
+  [...document.querySelectorAll<HTMLAnchorElement>('a[target=_blank]')].map((a) => ({
+    text: a.textContent!.trim(),
+    href: a.href
+  }));
+async function onPhone(userAgent: string) {
+  (window as any).matchMedia = () => ({ matches: true });
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
+  await open();
+}
+async function pressLogo(name: string) {
+  document.querySelector<HTMLElement>(`.signers button[aria-label="Sign in with ${name}"]`)!.click();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+it("signs in with Primal on an iPhone, and never leads to primal.net, which Primal opens itself", async () => {
+  await onPhone('Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)');
+  expect(document.querySelector('.signers button[aria-label="Sign in with Amber"]')).toBe(null);
+  await pressLogo('Primal');
+  expect(h.pairings).toBe(1);
+  expect(opener()!.getAttribute('href')).toBe(`${PAIRING}1`);
+  expect(links().filter((l) => l.href.includes('primal.net'))).toEqual([]);
+  const get = links().filter((l) => l.text.startsWith('Get '));
+  expect(get.map((l) => l.text)).toEqual(['Get Primal']);
+  expect(get[0].href).toContain('https://apps.apple.com/');
+});
+
+it('signs in with Primal or Amber on Android, with a link to get either', async () => {
+  await onPhone('Mozilla/5.0 (Linux; Android 15; Pixel 8)');
+  await pressLogo('Amber');
+  expect(opener()!.getAttribute('href')).toBe(`${PAIRING}1`);
+  await pressLogo('Primal');
+  expect(opener()!.getAttribute('href')).toBe(`${PAIRING}2`);
+  expect(links().filter((l) => l.href.includes('primal.net'))).toEqual([]);
+  expect(links().map((l) => l.text).filter((t) => t.startsWith('Get '))).toEqual(['Get Amber', 'Get Primal']);
+});
+
+it('says the approval arrived while the signer app has yet to answer', async () => {
+  (window as any).matchMedia = () => ({ matches: true });
+  await pair();
+  vi.useFakeTimers();
+  await comeBack();
+  card!.$set({ authState: { ...authState, isLoading: true } });
+  await vi.advanceTimersByTimeAsync(5);
+  expect(document.body.textContent).toContain('Approved. Waiting for your signer app…');
+  expect(tryAgain()).toBeUndefined();
+  // The signer app never answered.
+  card!.$set({ authState: { ...authState, isLoading: false } });
+  await vi.advanceTimersByTimeAsync(5);
+  expect(document.body.textContent).toContain('Waiting for approval…');
+  expect(tryAgain()).toBeTruthy();
 });

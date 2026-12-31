@@ -220,3 +220,65 @@ it('stops asking once signed in', async () => {
   await wait(400);
   expect(relay.asked).toBe(before);
 });
+
+it('two stored answers that arrive together start one sign-in', async () => {
+  // This signer says who is signing in only once.
+  relay.onRequest = (method, answer) => {
+    requests.push(method);
+    if (method !== 'get_public_key') answer('ack');
+    else if (requests.filter((r) => r === method).length === 1) answer(userPubkey);
+  };
+  const approve = await pair();
+  // Reading an answer takes a moment, so the second is here before the first is read.
+  const slow = auth as unknown as { decryptNip44: (...a: string[]) => Promise<string> };
+  const read = slow.decryptNip44.bind(auth);
+  let reading = 0;
+  let together = 0;
+  slow.decryptNip44 = async (...args) => {
+    together = Math.max(together, ++reading);
+    await wait(100);
+    reading--;
+    return read(...args);
+  };
+  show(true);
+  relay.lost = true;
+  approve();
+  approve();
+  relay.lost = false;
+  show(false);
+  await vi.waitFor(() => expect(signedIn()).toBe(true), { timeout: 4000 });
+  await wait(300);
+  expect(together).toBe(2);
+  expect(requests.filter((r) => r === 'connect')).toHaveLength(1);
+  expect(requests.filter((r) => r === 'get_public_key')).toHaveLength(1);
+});
+
+it('asks again after a sign-in that failed, if a relay came back meanwhile', async () => {
+  let fail = () => {};
+  const complete = vi
+    .spyOn(auth, 'completeNip46PairingWithSignerPubkey')
+    .mockImplementationOnce(() => new Promise((_, no) => (fail = () => no(new Error('no answer')))));
+  const approve = await pair();
+  approve();
+  await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(1), { timeout: 4000 });
+  const before = relay.asked;
+  relay.drop();
+  await wait(20);
+  for (const r of ndk.pool.relays.values()) void r.connect();
+  await connected();
+  await wait(500);
+  expect(relay.asked).toBe(before);
+  fail();
+  await vi.waitFor(() => expect(signedIn()).toBe(true), { timeout: 4000 });
+});
+
+it('stops watching the relays once the link has expired', async () => {
+  const watching = () => !!(auth as unknown as { stopWatchingPairing: unknown }).stopWatchingPairing;
+  await pair();
+  expect(watching()).toBe(true);
+  localStorage.removeItem('nostrcooking_nip46_pending');
+  relay.drop();
+  await wait(20);
+  for (const r of ndk.pool.relays.values()) void r.connect();
+  await vi.waitFor(() => expect(watching()).toBe(false), { timeout: 4000 });
+});
