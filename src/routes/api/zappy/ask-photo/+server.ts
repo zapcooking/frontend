@@ -45,6 +45,7 @@ import { verifyNip98 } from '$lib/nip98.server';
 import { countRequest } from '$lib/rateCounter.server';
 import { CHEFFY_TRY_AGAIN_LINE } from '$lib/cheffy';
 import { createAiClient, safeErrorSummary } from '$lib/server/ai';
+import { isMembershipFlagEnabled } from '$lib/server/ai/rateLimits.server';
 import {
   CHEFFY_PHOTO_ASK_INSTRUCTION,
   PHOTO_ASK_DEFAULT_QUESTION,
@@ -142,8 +143,20 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     // Membership gate (any active membership). FAILS CLOSED on
     // membership-service problems — see the header comment and issue
     // #512 before "fixing" this to match scan.
-    const MEMBERSHIP_ENABLED = platform?.env?.MEMBERSHIP_ENABLED || env.MEMBERSHIP_ENABLED;
-    if (MEMBERSHIP_ENABLED?.toLowerCase() === 'true') {
+    const membershipOn = isMembershipFlagEnabled(platform);
+    if (!membershipOn) {
+      if (!import.meta.env.DEV) {
+        console.error('[Photo Ask] MEMBERSHIP_ENABLED is not true');
+        return json(
+          {
+            ok: false,
+            code: 'MEMBERSHIP_UNAVAILABLE',
+            error: "Cheffy can't check your membership right now. Please try again shortly."
+          },
+          { status: 503 }
+        );
+      }
+    } else {
       const API_SECRET = platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET;
       if (!API_SECRET) {
         // Gating on but no secret is a deploy misconfiguration; treat it

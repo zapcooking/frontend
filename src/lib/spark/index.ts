@@ -7,6 +7,8 @@
 
 import type {
   BreezSdk,
+  GetInfoResponse,
+  Payment,
   PrepareSendPaymentResponse,
   TokenBalance
 } from '@breeztech/breez-sdk-spark/web';
@@ -25,7 +27,9 @@ import {
 } from './sdkRequests';
 export { buildSendPaymentRequest } from './sdkRequests';
 import { waitForSparkPayment, type SparkPaymentLike } from './paymentWait';
-import { BREEZ_COMPLETION_TIMEOUT_SECS } from '$lib/wallet/paymentOutcome';
+import { SYNC_LOG_FILTER, syncLogger, watchSync } from './syncLog';
+import { NotSentError, type OnchainWallet } from '$lib/wallet/onchainSend';
+import { BREEZ_COMPLETION_TIMEOUT_SECS, errorAfterSend } from '$lib/wallet/paymentOutcome';
 import { assertStillSignedInAs } from '$lib/otherTabAccount';
 import { browser } from '$app/environment';
 import { writable, get } from 'svelte/store';
@@ -228,8 +232,13 @@ async function initWasm(): Promise<void> {
   }
 
   try {
-    const { default: init } = await import('@breeztech/breez-sdk-spark/web');
-    await init();
+    const sdk = await import('@breeztech/breez-sdk-spark/web');
+    await sdk.default();
+    try {
+      await sdk.initLogging(syncLogger, SYNC_LOG_FILTER);
+    } catch {
+      // The wallet works without it. Only the on-chain checks that read it won't count.
+    }
     _wasmInitialized = true;
     logger.info('[Spark] WASM module initialized');
   } catch (error) {
@@ -290,6 +299,16 @@ async function setupEventListener(): Promise<void> {
   if (_sdkInstance === sdk) _eventListenerId = id;
 }
 
+function usdbOf({ tokenBalances }: Pick<GetInfoResponse, 'tokenBalances'>) {
+  const balances: TokenBalance[] =
+    tokenBalances instanceof Map
+      ? Array.from(tokenBalances.values())
+      : Array.isArray(tokenBalances)
+        ? tokenBalances
+        : (Object.values(tokenBalances || {}) as TokenBalance[]);
+  return balances.find((entry) => entry?.tokenMetadata?.identifier === USDB_TOKEN_IDENTIFIER);
+}
+
 async function refreshBalanceInternal(): Promise<void> {
   const sdk = _sdkInstance;
   if (!sdk) return;
@@ -299,14 +318,7 @@ async function refreshBalanceInternal(): Promise<void> {
     if (_sdkInstance !== sdk) return;
     const balanceValue = info.balanceSats ?? 0;
     walletBalance.set(BigInt(balanceValue));
-    const tokenBalances = info.tokenBalances;
-    const balances: TokenBalance[] =
-      tokenBalances instanceof Map
-        ? Array.from(tokenBalances.values())
-        : Array.isArray(tokenBalances)
-          ? tokenBalances
-          : (Object.values(tokenBalances || {}) as TokenBalance[]);
-    const usdb = balances.find((entry: any) => entry?.tokenMetadata?.identifier === USDB_TOKEN_IDENTIFIER);
+    const usdb = usdbOf(info);
     let active = false;
     try {
       const settings = await sdk.getUserSettings();
@@ -812,6 +824,8 @@ export async function sendPayment(
 ): Promise<any> {
   if (!_sdkInstance) throw new Error('Spark SDK is not initialized');
 
+  // Once true, an error may come after the money left (see errorAfterSend).
+  let sending = false;
   try {
     sparkLoading.set(true);
     const parsedInput = await _sdkInstance.parse(destination);
@@ -834,6 +848,7 @@ export async function sendPayment(
       const problem = lnurlPrepareProblem(prepareResponse, amountSats);
       if (problem) throw new Error(problem);
 
+      sending = true;
       const response = await _sdkInstance.lnurlPay({ prepareResponse });
       // lnurlPay returns while the payment is still in flight; wait for the
       // outcome as bolt11 sends do, so a settled payment isn't left pending.
@@ -847,6 +862,10 @@ export async function sendPayment(
     const prepareResponse = await _sdkInstance.prepareSendPayment(
       prepareSendRequest(destination, amountSats)
     );
+    // Those go through `onchainWallet`, which can tell what happened to them.
+    if (prepareResponse.paymentMethod.type === 'bitcoinAddress')
+      throw new Error('To pay on-chain, enter only the Bitcoin address.');
+    sending = true;
     const payment = await _sdkInstance.sendPayment(
       buildSendPaymentRequest(parsedInput.type, prepareResponse)
     );
@@ -854,7 +873,7 @@ export async function sendPayment(
     return payment;
   } catch (error) {
     logger.error('[Spark] Payment failed:', String(error));
-    throw error;
+    throw sending ? errorAfterSend(error) : error;
   } finally {
     sparkLoading.set(false);
   }
@@ -1122,46 +1141,93 @@ export async function prepareOnchainSend(
   }
 }
 
+const SYNC_WAIT_MS = 60_000;
+const PAYMENTS_PER_PAGE = 100;
+
 /**
- * Send an on-chain Bitcoin payment.
- * @param prepareResponse The response from prepareOnchainSend
- * @param speed The confirmation speed to use ('fast', 'medium', or 'slow')
- * @returns The payment result
+ * The connected wallet, as `$lib/wallet/onchainSend` uses it. It stays that
+ * wallet: once another one is connected, it sends nothing.
  */
-export async function sendOnchain(
-  prepareResponse: PrepareSendPaymentResponse,
-  speed: 'fast' | 'medium' | 'slow' = 'medium'
-): Promise<any> {
-  if (!_sdkInstance) {
-    throw new Error('Spark SDK is not initialized');
-  }
+export async function onchainWallet(): Promise<OnchainWallet<PrepareSendPaymentResponse>> {
+  const sdk = _sdkInstance;
+  const stillConnected = () => {
+    if (!sdk || _sdkInstance !== sdk) throw new NotSentError('The wallet is not connected');
+    return sdk;
+  };
+  const identity = (await stillConnected().getInfo({ ensureSynced: false })).identityPubkey;
+  if (!identity) throw new NotSentError('The wallet is not ready yet');
 
-  try {
-    sparkLoading.set(true);
+  return {
+    identity,
+    usdToken: USDB_TOKEN_IDENTIFIER,
 
-    const request = onchainSendRequest(prepareResponse, speed);
+    async balances() {
+      const info = await stillConnected().getInfo({ ensureSynced: false });
+      return { sats: BigInt(info.balanceSats), usd: BigInt(usdbOf(info)?.balance ?? 0) };
+    },
 
-    logger.info(
-      '[Spark] Sending on-chain payment with request:',
-      JSON.stringify(
-        request,
-        (key, value) => (typeof value === 'bigint' ? value.toString() : value),
-        2
-      )
-    );
+    async paymentsSince(fromTimestamp) {
+      const all: Payment[] = [];
+      for (;;) {
+        const { payments } = await stillConnected().listPayments({
+          fromTimestamp,
+          offset: all.length,
+          limit: PAYMENTS_PER_PAGE,
+          sortAscending: true
+        });
+        all.push(...payments);
+        if (payments.length < PAYMENTS_PER_PAGE) return all;
+      }
+    },
 
-    const response = await _sdkInstance.sendPayment(request);
+    async find(paymentId) {
+      try {
+        return (await stillConnected().getPayment({ paymentId })).payment;
+      } catch (error) {
+        const text = error instanceof Error ? error.message : String(error);
+        if (text.includes(`Payment with id '${paymentId}' not found`)) return null;
+        throw error;
+      }
+    },
 
-    logger.info('[Spark] On-chain payment sent:', undefined, response);
+    async sync() {
+      const from = Math.floor(Date.now() / 1000);
+      const log = watchSync(identity);
+      try {
+        const { lastSyncError, lastSyncedAt } = await withTimeout(
+          stillConnected().syncWallet({}),
+          SYNC_WAIT_MS,
+          'syncWallet'
+        );
+        return !lastSyncError && (lastSyncedAt ?? 0) >= from && log.seen();
+      } finally {
+        log.stop();
+        void refreshBalanceInternal();
+      }
+    },
 
-    await refreshBalanceInternal();
-    return response?.payment || response;
-  } catch (error) {
-    logger.error('[Spark] Failed to send on-chain payment:', String(error));
-    throw error;
-  } finally {
-    sparkLoading.set(false);
-  }
+    async prepare(address, amountSats) {
+      stillConnected();
+      return prepareOnchainSend(address, amountSats);
+    },
+
+    async send(prepareResponse, key) {
+      // Always 'fast': Spark cooperative exits currently have fixed fees.
+      const request = onchainSendRequest(prepareResponse, 'fast', key);
+      const connected = stillConnected();
+      sparkLoading.set(true);
+      try {
+        const { payment } = await connected.sendPayment(request);
+        void refreshBalanceInternal();
+        return payment;
+      } catch (error) {
+        logger.error('[Spark] On-chain send returned an error:', String(error));
+        throw error;
+      } finally {
+        sparkLoading.set(false);
+      }
+    }
+  };
 }
 
 /**

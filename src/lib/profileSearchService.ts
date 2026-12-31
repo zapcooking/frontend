@@ -2,6 +2,7 @@ import { nip19 } from 'nostr-tools';
 import { browser } from '$app/environment';
 import { getPrimalCache, type PrimalProfile } from '$lib/primalCache';
 import { searchNames } from '$lib/nameSearch';
+import { isSecretKeyInput } from '$lib/nip19Input';
 
 export interface SearchProfile {
   pubkey: string;
@@ -130,6 +131,11 @@ export async function searchProfiles(
   options: SearchProfilesOptions = {}
 ): Promise<SearchProfile[]> {
   if (!browser || !query) {
+    return [];
+  }
+
+  // A secret key is never a name: look nothing up and send nothing.
+  if (isSecretKeyInput(query)) {
     return [];
   }
 

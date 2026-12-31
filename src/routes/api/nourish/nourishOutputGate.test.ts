@@ -13,11 +13,11 @@ import { MARK, memberEnv, providerFetch } from '$lib/server/ai/eval/featureCases
 
 const mocks = vi.hoisted(() => ({
   verifyNip98: vi.fn(),
-  hasActiveMembership: vi.fn(),
+  checkMembership: vi.fn(),
   publishNourishEvent: vi.fn()
 }));
 vi.mock('$lib/nip98.server', () => ({ verifyNip98: mocks.verifyNip98 }));
-vi.mock('$lib/membershipApi.server', () => ({ hasActiveMembership: mocks.hasActiveMembership }));
+vi.mock('$lib/membershipApi.server', () => ({ checkMembership: mocks.checkMembership }));
 vi.mock('$lib/nourish/nourishPublisher.server', () => ({
   publishNourishEvent: mocks.publishNourishEvent
 }));
@@ -73,7 +73,7 @@ const INPUT = { title: 'Stew', ingredients: ['1 cup beans'], tags: [], servings:
 beforeEach(() => {
   for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => {});
   mocks.verifyNip98.mockReset().mockResolvedValue({ ok: true, pubkey: MARK.pubkey });
-  mocks.hasActiveMembership.mockReset().mockResolvedValue(true);
+  mocks.checkMembership.mockReset().mockResolvedValue({ state: 'active', found: true });
   mocks.publishNourishEvent.mockReset().mockResolvedValue(true);
 });
 afterEach(() => {

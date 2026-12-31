@@ -23,7 +23,7 @@ const baseUrl = process.env.TEST_URL || 'http://localhost:8788';
 // Placeholder values the client renders before its NDK fetch settles. If a
 // crawler sees these, the server-side injection did NOT run.
 const PLACEHOLDER_TITLE = 'Recipe';
-const PLACEHOLDER_DESC = 'A recipe shared on zap.cooking - Food. Friends. Freedom.';
+const PLACEHOLDER_DESC = 'A recipe shared on zap.cooking - Food is Open Source';
 
 function extract(html) {
   return {

@@ -75,6 +75,49 @@ describe('parseNip19Input', () => {
   });
 });
 
+describe('isSecretKeyInput', () => {
+  // Made-up strings in the right shape, not real keys.
+  const body = 'q9x8gf2tvdw0s3jn54khce6mua7l';
+  for (const key of [`nsec1${body}${body}qq`, `ncryptsec1${body.repeat(5)}`]) {
+    const name = key.slice(0, key.indexOf('1'));
+    const texts = {
+      alone: key,
+      capitals: key.toUpperCase(),
+      'mixed casing': key[0].toUpperCase() + key.slice(1),
+      'behind nostr:': `nostr:${key}`,
+      'behind web+nostr:': `web+nostr:${key}`,
+      'behind an at sign': `@${key}`,
+      'behind an at sign and nostr:': `@nostr:${key}`,
+      'after other words': `sourdough bread ${key}`,
+      'before other words': `${key} sourdough`,
+      'on a second line': `sourdough\n${key}`,
+      'in quotes': `"${key}"`,
+      'inside a link': `https://zap.cooking/search?q=${key}`,
+      'right behind a word': `key${key}`,
+      'cut off': key.slice(0, 20),
+      'cut off after one character': key.slice(0, name.length + 2),
+      'with a wrong character': `${key.slice(0, 12)}b!${key.slice(14)}`
+    };
+    for (const [how, text] of Object.entries(texts)) {
+      it(`finds ${name} ${how}`, () => {
+        expect(isSecretKeyInput(text)).toBe(true);
+        expect(parseNip19Input(text)).toBeNull();
+      });
+    }
+  }
+
+  it('leaves names, addresses and public identifiers alone', () => {
+    const pubkey = '85df822a86599ffbe8143db1e1e1bf2d162fa60fc685c65515963e67cfd7499f';
+    for (const text of [
+      '', 'sourdough', 'nsec', 'ncryptsec', 'what is an nsec1', '30 sec 1 egg', 'seth@zap.cooking',
+      '_@zap.cooking', pubkey, NPUB, NOTE, NEVENT, `nostr:${NPUB}`, `@${NPUB}`,
+      nip19.nprofileEncode({ pubkey, relays: ['wss://nos.lol'] })
+    ]) {
+      expect(isSecretKeyInput(text), text).toBe(false);
+    }
+  });
+});
+
 describe('addressPath / naddr routing by kind', () => {
   const PUBKEY = '85df822a86599ffbe8143db1e1e1bf2d162fa60fc685c65515963e67cfd7499f';
   const naddr = (kind: number) =>

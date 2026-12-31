@@ -206,6 +206,7 @@ export function withVote(results: PollResults, pubkey: string, optionIds: string
 
 // ═══════════════════════════════════════════════════════════════
 // KIND 6969 — ZAP POLLS (Primal convention)
+// Read only: they can be seen here, but no longer made or voted on.
 // ═══════════════════════════════════════════════════════════════
 
 export interface ZapPollOption {
@@ -215,14 +216,6 @@ export interface ZapPollOption {
 
 export interface ZapPollData {
   question: string;
-  options: ZapPollOption[];
-  pollType: PollType;
-  closedAt?: number;
-  valueMinimum?: number;
-  valueMaximum?: number;
-}
-
-export interface ZapPollConfig {
   options: ZapPollOption[];
   pollType: PollType;
   closedAt?: number;
@@ -280,29 +273,6 @@ export function parseZapPollFromEvent(event: NDKEvent): ZapPollData | null {
   if (options.length < 2) return null;
 
   return { question: event.content, options, pollType, closedAt, valueMinimum, valueMaximum };
-}
-
-/** Build tags for a kind:6969 zap poll event */
-export function buildZapPollTags(config: ZapPollConfig): string[][] {
-  const tags: string[][] = [];
-
-  for (const option of config.options) {
-    tags.push(['poll_option', option.id, option.label]);
-  }
-
-  tags.push(['polltype', config.pollType]);
-
-  if (config.closedAt) {
-    tags.push([ZAP_POLL_CLOSED_AT_TAG, String(config.closedAt)]);
-  }
-  if (config.valueMinimum != null) {
-    tags.push(['value_minimum', String(config.valueMinimum)]);
-  }
-  if (config.valueMaximum != null && config.valueMaximum > 0) {
-    tags.push(['value_maximum', String(config.valueMaximum)]);
-  }
-
-  return tags;
 }
 
 /** Aggregate parsed zap votes into ZapPollResults */
