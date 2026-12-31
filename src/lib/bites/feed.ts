@@ -11,7 +11,6 @@
  *   deleted, hidden or got a content warning, so those copies are looked for too.
  */
 import { verifyEvent } from 'nostr-tools';
-import { isShownToOwnerOnly } from '$lib/blockedAccounts';
 import { DIVINE_VIDEO_RELAY, KIND_ADDRESSABLE_SHORT, KIND_VIDEO_SHORT, dTagOf } from '$lib/nip71';
 import { collect, type Filter, type NostrEvent } from '$lib/relayCollect';
 import {
@@ -55,8 +54,6 @@ export interface Bite {
   event: NostrEvent;
   /** Relays it was seen on, for links. */
   relays: string[];
-  /** Shown to its creator only. */
-  ownerOnly: boolean;
 }
 
 export interface BitesState {
@@ -298,12 +295,7 @@ export class BitesFeed {
         if (this.copiesOf(event).some((c) => !this.checked.has(clipKey(c)))) continue;
       }
       this.shown.add(key);
-      bites.push({
-        key,
-        event,
-        relays: [...(this.seenOn.get(event.id) ?? [])],
-        ownerOnly: [event, ...this.copiesOf(event)].some(isShownToOwnerOnly)
-      });
+      bites.push({ key, event, relays: [...(this.seenOn.get(event.id) ?? [])] });
     }
     return bites;
   }

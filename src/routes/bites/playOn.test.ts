@@ -3,7 +3,7 @@
 /** /bites, the real page and player: one tap, then the next clips play as they come into view. */
 import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { get, type Writable } from 'svelte/store';
+import type { Writable } from 'svelte/store';
 
 // Node gets Svelte's server build, where onMount does nothing.
 // @ts-expect-error Svelte ships no types for this path.
@@ -12,7 +12,6 @@ vi.mock('svelte', () => import('svelte/internal'));
 const h = vi.hoisted(() => ({
   bites: [] as unknown[],
   reported: null as unknown as Writable<ReadonlySet<string>>,
-  report: null as unknown as { $$: { callbacks: Record<string, (() => void)[]> } },
   load: null as unknown as () => void
 }));
 const nothing = vi.hoisted(() => async () => ({
@@ -26,17 +25,7 @@ vi.mock('../../components/PanLoader.svelte', () => nothing());
 vi.mock('../../components/bites/BiteDeleteModal.svelte', () => nothing());
 vi.mock('../../components/bites/BiteRecipeLink.svelte', () => nothing());
 vi.mock('../../components/bites/BiteShareButton.svelte', () => nothing());
-vi.mock('../../components/FreshReportModal.svelte', async () => {
-  const { default: Nothing } = await nothing();
-  return {
-    default: class extends Nothing {
-      constructor(options: ConstructorParameters<typeof Nothing>[0]) {
-        super(options);
-        h.report = this as never;
-      }
-    }
-  };
-});
+vi.mock('../../components/FreshReportModal.svelte', () => nothing());
 vi.mock('$lib/nostr', async () => {
   const { writable } = await import('svelte/store');
   return { ndk: writable({}), userPublickey: writable('') };
@@ -72,18 +61,21 @@ vi.mock('$lib/bites/feed', () => ({
       this.options.onChange({ bites: h.bites, loading: false, done: true, answered: true });
     }
     stop() {}
-    recheck() {
-      void this.more();
-    }
+    recheck() {}
   }
 }));
 
 import { userPublickey } from '$lib/nostr';
-import { hiddenListChanges } from '$lib/blockedAccounts';
 import { muteListStore } from '$lib/muteListStore';
-import type { MuteListState } from '$lib/muteListStore';
 import type { MuteList } from '$lib/muteFilter';
 import Page from './+page.svelte';
+
+interface MuteListState {
+  muteList: MuteList | null;
+  loading: boolean;
+  error: string | null;
+  lastFetched: number | null;
+}
 
 const HEIGHT = 100;
 const ME = 'e'.repeat(64);
@@ -109,8 +101,7 @@ let hidden = false;
 let component: Page | null = null;
 
 const author = (i: number) => String(i).repeat(64);
-const bite = (i: number, ownerOnly = false) => ({
-  ownerOnly,
+const bite = (i: number) => ({
   key: `clip-${i}`,
   relays: [],
   event: {
@@ -159,14 +150,8 @@ async function lookAway(away: boolean) {
   document.dispatchEvent(new Event('visibilitychange'));
   await settle();
 }
-/** The report dialog says it went out. */
-const reportSent = async () => {
-  for (const tell of h.report.$$.callbacks.reported) tell();
-  await settle();
-};
-
 beforeEach(() => {
-  h.bites = [1, 2, 3, 4, 5].map((i) => bite(i));
+  h.bites = [1, 2, 3, 4, 5].map(bite);
   h.load = vi.fn();
   h.reported.set(new Set());
   userPublickey.set('');
@@ -211,7 +196,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('nothing muted, nothing reported', () => {
+describe('one tap, then the next clips', () => {
   it('plays nothing until the first tap, then each clip as it comes into view', async () => {
     await open();
     expect(waits()).toBe(true);
@@ -225,16 +210,6 @@ describe('nothing muted, nothing reported', () => {
     expect(nowPlaying()).toBe('4');
     await swipeTo(0);
     expect(nowPlaying()).toBe('1');
-  });
-
-  it('is the same signed in, once the empty mute list is here', async () => {
-    userPublickey.set(ME);
-    mutes.set(loaded());
-    await open();
-    expect(h.load).toHaveBeenCalled();
-    await tap();
-    await swipeTo(1);
-    expect(nowPlaying()).toBe('2');
   });
 
   it('starts over when the page is opened again', async () => {
@@ -279,6 +254,11 @@ describe('nothing muted, nothing reported', () => {
     refuse = () => true;
     await swipeTo(1);
     expect(waits()).toBe(true);
+    // Another tab and back doesn't start it either.
+    refuse = () => false;
+    await lookAway(true);
+    await lookAway(false);
+    expect(waits()).toBe(true);
   });
 
   it('goes on after another tab, unless the clip was paused', async () => {
@@ -300,132 +280,61 @@ describe('nothing muted, nothing reported', () => {
   });
 });
 
-describe('each clip waits for its own tap', () => {
-  const eachWaits = async () => {
-    await tap();
-    expect(onPage().length).toBe(1);
-    await swipeTo(1);
-    expect(waits()).toBe(true);
-    await tap();
-    expect(onPage().length).toBe(1);
-    await swipeTo(2);
-    expect(waits()).toBe(true);
-  };
-
-  it('with reduced motion', async () => {
-    reducedMotion = true;
-    await open();
-    await eachWaits();
-  });
-
-  it('with something reported, signed out too', async () => {
-    h.reported.set(new Set(['something']));
-    await open();
-    await eachWaits();
-  });
-
+describe('for everyone', () => {
   for (const [what, state] of Object.entries({
+    'nothing muted': loaded(),
     'something muted': loaded({ words: [{ type: 'word', value: 'liver' }] }),
     'a mute list that is still loading': { ...NOT_LOADED, loading: true },
-    'a mute list that failed to load': { ...loaded(), error: 'no', lastFetched: null },
-    "a mute list that can't be decrypted": loaded({ unreadable: true })
+    'a mute list that failed to load': { ...loaded(), error: 'no', lastFetched: null }
   })) {
-    it(`with ${what}`, async () => {
+    it(`signed in, with ${what}`, async () => {
       userPublickey.set(ME);
       mutes.set(state);
       await open();
-      await eachWaits();
+      expect(waits()).toBe(true);
+      await tap();
+      await swipeTo(1);
+      expect(nowPlaying()).toBe('2');
     });
   }
-});
 
-describe('something changes along the way', () => {
-  it('waits from the next clip on after a mute, and the muted clip is gone', async () => {
+  it('with a reported clip and a muted person, whose clips stay out', async () => {
     userPublickey.set(ME);
-    mutes.set(loaded());
-    await open();
-    await tap();
-    await swipeTo(1);
-    mutes.set(loaded({ pubkeys: [{ type: 'pubkey', value: author(3) }] }));
-    await settle();
-    expect(nowPlaying()).toBe('2');
-    await swipeTo(2);
-    expect(slide().textContent).toContain('caption 4');
-    expect(waits()).toBe(true);
-  });
-
-  it('does not start the clip that takes the place of a muted or reported one', async () => {
-    userPublickey.set(ME);
-    mutes.set(loaded());
-    await open();
-    await tap();
-    mutes.set(loaded({ pubkeys: [{ type: 'pubkey', value: author(1) }] }));
-    await settle();
-    expect(slide().textContent).toContain('caption 2');
-    expect(waits()).toBe(true);
-
-    mutes.set(loaded());
-    h.reported.set(new Set());
-    await settle();
-    await swipeTo(1);
-    await swipeTo(2);
-    expect(onPage().length).toBe(1);
+    mutes.set(loaded({ pubkeys: [{ type: 'pubkey', value: author(2) }] }));
     h.reported.set(new Set([bite(3).event.id]));
-    await settle();
-    expect(slide().textContent).toContain('caption 4');
-    expect(waits()).toBe(true);
-  });
-
-  it('counts from the next clip on in the other cases, and goes back when they end', async () => {
-    const feedNow = async (ownerOnly: boolean) => {
-      h.bites = [1, 2, 3, 4, 5].map((i) => bite(i, ownerOnly && i === 5));
-      hiddenListChanges.update((n) => n + 1);
-      await settle();
-    };
-    userPublickey.set(ME);
-    mutes.set(loaded());
     await open();
     await tap();
-    await feedNow(true);
     expect(nowPlaying()).toBe('1');
     await swipeTo(1);
-    expect(waits()).toBe(true);
-    await feedNow(false);
-    expect(waits()).toBe(true);
-    await swipeTo(2);
-    expect(nowPlaying()).toBe('3');
+    expect(nowPlaying()).toBe('4');
+    expect(scroller().textContent).not.toMatch(/caption [23]/);
   });
 
-  it('waits after a report that is only known to this visit', async () => {
+  it('goes on after a mute, a report or signing in along the way', async () => {
     await open();
     await tap();
-    await reportSent();
-    expect(get<ReadonlySet<string>>(h.reported).size).toBe(0);
-    await swipeTo(1);
-    expect(waits()).toBe(true);
-  });
-
-  it('asks for the mute list after signing in, and waits until it is here', async () => {
-    await open();
     expect(h.load).not.toHaveBeenCalled();
-    await tap();
     userPublickey.set(ME);
     await settle();
     expect(h.load).toHaveBeenCalledTimes(1);
     expect(nowPlaying()).toBe('1');
+    mutes.set(loaded({ pubkeys: [{ type: 'pubkey', value: author(1) }] }));
+    await settle();
+    expect(nowPlaying()).toBe('2');
+    h.reported.set(new Set([bite(3).event.id]));
+    await settle();
     await swipeTo(1);
-    expect(waits()).toBe(true);
-    // Here now, and empty: the clip in view still waits, the next one plays.
-    mutes.set(loaded());
-    await settle();
-    expect(waits()).toBe(true);
-    slide().querySelector<HTMLElement>('[aria-label^="Turn sound"]')!.click();
-    await settle();
-    expect(waits()).toBe(true);
-    await lookAway(true);
-    await lookAway(false);
-    expect(waits()).toBe(true);
-    await swipeTo(2);
-    expect(nowPlaying()).toBe('3');
+    expect(nowPlaying()).toBe('4');
+  });
+
+  it('except with reduced motion: then each clip waits for its own tap', async () => {
+    reducedMotion = true;
+    await open();
+    for (const i of [0, 1, 2]) {
+      await swipeTo(i);
+      expect(waits()).toBe(true);
+      await tap();
+      expect(nowPlaying()).toBe(String(i + 1));
+    }
   });
 });

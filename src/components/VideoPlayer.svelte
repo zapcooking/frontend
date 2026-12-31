@@ -22,7 +22,7 @@
   export let feed = false;
   export let active = false;
   export let muted = true;
-  /** Start without a tap. Looked at only when the clip becomes `active`. */
+  /** Start without a tap when the clip becomes `active`. */
   export let playOn = false;
   /** Crop the picture to fill the box, instead of showing all of it. */
   export let crop = false;
@@ -39,7 +39,6 @@
   let blocked = false;
   /** It may play: tapped, or started by `playOn`. */
   let started = false;
-  let wasActive = false;
   /** The viewer paused it. */
   let stopped = false;
   let loadTimer: ReturnType<typeof setTimeout> | undefined;
@@ -110,13 +109,12 @@
       clearTimeout(loadTimer);
       el.pause();
     } else {
-      if (!wasActive && playOn) started = true;
+      if (playOn) started = true;
       if (el.paused) {
         if (!started) blocked = true;
         else if (!stopped) void start();
       }
     }
-    wasActive = on;
   }
   $: follow(videoEl, active, muted);
 

@@ -3,7 +3,7 @@ import { getPublicKey } from 'nostr-tools';
 import type { CollectResult, Filter, NostrEvent } from '$lib/relayCollect';
 import { deletionTemplate } from '$lib/eventDeletion';
 import { BitesFeed, BITE_SOURCES, PAGE_SIZE, type BitesState } from './feed';
-import { setHiddenList, setOwnPubkey } from '$lib/blockedAccounts';
+import { setHiddenList } from '$lib/blockedAccounts';
 import { hashOf } from '$lib/hiddenList';
 import { HIDDEN_BITES } from './hidden';
 import { NOW, ana, ben, clip, sign } from './testClip';
@@ -121,55 +121,6 @@ describe('the Bites feed', () => {
     });
     await f.it.more(5);
     expect(f.ids()).toEqual([stays.id]);
-  });
-
-  it('tells the page about the other cases where each clip waits for a tap', async () => {
-    const me = getPublicKey(ana);
-    const url = 'https://v.example/two.mp4';
-    const nothing = { accounts: [], posts: [], addresses: [] };
-    const mine = clip({ d: 'mine' });
-    const short = clip({ kind: 22, url });
-    // No cooking tag, so the kind 22 one is what shows.
-    const copy = clip({ d: 'copy', url, t: ['holiday'] });
-    const theirs = clip({ key: ben, d: 'theirs' });
-    const f = feed({ [A]: [mine, short, theirs], [B]: [copy] });
-    const marked = () => {
-      f.it.recheck();
-      return f
-        .get()
-        .bites.filter((b) => b.ownerOnly)
-        .map((b) => b.event.id);
-    };
-    try {
-      setOwnPubkey(me);
-      await f.it.more(5);
-      const all = f.ids();
-      expect(all.length).toBe(3);
-      expect(marked()).toEqual([]);
-      for (const [list, expected] of [
-        [{ ...nothing, accounts: [hashOf(me)] }, [mine.id, short.id]],
-        [{ ...nothing, posts: [hashOf(mine.id)] }, [mine.id]],
-        [{ ...nothing, addresses: [hashOf(`34236:${me}:mine`)] }, [mine.id]],
-        [{ ...nothing, addresses: [hashOf(`34236:${me}:copy`)] }, [short.id]]
-      ] as const) {
-        setHiddenList(list as never);
-        expect(marked()).toEqual(expected);
-        expect(f.ids()).toEqual(all);
-        setHiddenList(nothing);
-        expect(marked()).toEqual([]);
-      }
-      // Someone else's leaves the feed, for whoever is signed in or not.
-      setHiddenList({ ...nothing, accounts: [hashOf(getPublicKey(ben))] });
-      expect(marked()).toEqual([]);
-      expect(f.ids()).toEqual(all.filter((id) => id !== theirs.id));
-      setHiddenList({ ...nothing, accounts: [hashOf(me)] });
-      setOwnPubkey('');
-      expect(marked()).toEqual([]);
-      expect(f.ids()).toEqual([theirs.id]);
-    } finally {
-      setOwnPubkey('');
-      setHiddenList(nothing);
-    }
   });
 
   describe('a kind 22 clip and its 34236 copy', () => {

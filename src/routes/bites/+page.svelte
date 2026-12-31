@@ -19,7 +19,6 @@
   import { hiddenListChanges } from '$lib/blockedAccounts';
   import { hiddenListReady } from '$lib/hiddenListClient';
   import { BitesFeed, type Bite, type BitesState } from '$lib/bites/feed';
-  import { oneTapIsEnough } from '$lib/bites/playOn';
   import { biteHref } from '$lib/bites/links';
   import {
     bitePosting,
@@ -59,8 +58,6 @@
   let muted = true;
   /** The viewer tapped a clip since the page opened. */
   let tapped = false;
-  /** Reported since the page opened. `$reportedPosts` has only some reports. */
-  let reported = false;
   let online = true;
   let pageVisible = true;
   let reducedMotion = false;
@@ -80,15 +77,8 @@
         content: `${b.event.tags.find((t) => t[0] === 'title')?.[1] ?? ''}\n${b.event.content}`
       })
   );
-  $: playOn =
-    tapped &&
-    !reducedMotion &&
-    oneTapIsEnough({
-      signedIn: !!$userPublickey,
-      mutes: $muteListStore,
-      reported: reported || $reportedPosts.size > 0,
-      ownerOnly: wanted.some((b) => b.ownerOnly)
-    });
+  /** One tap, then the next clips play by themselves. */
+  $: playOn = tapped && !reducedMotion;
   $: void show(wanted);
   $: if (feed && !state.loading && !state.done && shown.length - index < AHEAD) feed.more(AHEAD);
 
@@ -290,10 +280,7 @@
 <FreshReportModal
   bind:open={reportOpen}
   post={reporting?.event ?? null}
-  on:reported={() => {
-    reported = true;
-    if (reporting) drop(reporting);
-  }}
+  on:reported={() => reporting && drop(reporting)}
 />
 <BiteDeleteModal
   bind:open={deleteOpen}

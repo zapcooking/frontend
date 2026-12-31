@@ -192,17 +192,6 @@ export function isBlockedEvent(event: BlockableEvent | null | undefined): boolea
   return shown.some(isHiddenThing);
 }
 
-/** Shown here only because it's by whoever is signed in. */
-export function isShownToOwnerOnly(event: BlockableEvent): boolean {
-  if (!own || lower(event.pubkey) !== own) return false;
-  const { id, address } = itself(event);
-  return (
-    listed(accounts, own) ||
-    listed(posts, lower(id)) ||
-    (!!address && listed(addresses, addressOf(...address)))
-  );
-}
-
 /**
  * Posts dropped so far, by id. A link that holds only a post's id can't be
  * recognised until the post arrives; $lib/blockedLinks reads this. So do the
