@@ -1,8 +1,9 @@
 /**
- * Prompt-formatting checks for POST /api/nourish: recipe fields are inserted
- * literally into the scoring prompt without changing prompt length.
+ * Prompt-formatting checks for POST /api/nourish: verified recipe fields are
+ * inserted literally into the scoring prompt without changing prompt length.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { finalizeEvent } from 'nostr-tools';
 import { createRateDatabase } from '../../../test/rateDatabase';
 import { CORE_NOURISH_DIMENSIONS } from '$lib/nourish/scoreSheet';
 
@@ -18,8 +19,28 @@ import { POST } from './+server';
 
 const ENDPOINT = 'https://zap.cooking/api/nourish';
 const MEMBER = 'a'.repeat(64);
+const AUTHOR_SK = Uint8Array.from({ length: 32 }, (_, i) => i + 53);
 const fetchMock = vi.fn();
 let db: ReturnType<typeof createRateDatabase>;
+
+class EmptyRelaySocket {
+	static readonly OPEN = 1;
+	readyState = 1;
+	onopen: (() => void) | null = null;
+	onmessage: ((msg: { data: string }) => void) | null = null;
+	onerror: (() => void) | null = null;
+	onclose: (() => void) | null = null;
+	constructor() {
+		queueMicrotask(() => this.onopen?.());
+	}
+	send(raw: string) {
+		const [type, subId] = JSON.parse(raw);
+		if (type === 'REQ') {
+			queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(['EOSE', subId]) }));
+		}
+	}
+	close() {}
+}
 
 const validSheet = (() => {
 	const base: Record<string, unknown> = {};
@@ -28,6 +49,37 @@ const validSheet = (() => {
 	}
 	return { ...base, summary: 'ok', improvements: [], ingredients: [] };
 })();
+
+function makeSignedRecipe(opts: {
+	dTag: string;
+	title: string;
+	servings: string;
+	tags: string[];
+	ingredients: string[];
+}) {
+	return finalizeEvent(
+		{
+			kind: 30023,
+			created_at: 1700000100,
+			tags: [
+				['d', opts.dTag],
+				['title', opts.title],
+				...opts.tags.map((t) => ['t', t])
+			],
+			content: [
+				'## Details',
+				`- 🍽️ Servings: ${opts.servings}`,
+				'',
+				'## Ingredients',
+				...opts.ingredients.map((i) => `- ${i}`),
+				'',
+				'## Directions',
+				'1. Simmer until tender.'
+			].join('\n')
+		},
+		AUTHOR_SK
+	);
+}
 
 function makeEvent(body: unknown) {
 	return {
@@ -50,6 +102,7 @@ function makeEvent(body: unknown) {
 beforeEach(() => {
 	vi.stubEnv('DEV', false);
 	vi.stubGlobal('fetch', fetchMock);
+	vi.stubGlobal('WebSocket', EmptyRelaySocket);
 	vi.spyOn(console, 'log').mockImplementation(() => {});
 	vi.spyOn(console, 'warn').mockImplementation(() => {});
 	vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -76,27 +129,23 @@ describe('POST /api/nourish prompt text insertion', () => {
 		const plain = 'a'.repeat(200);
 		const special = '$`'.repeat(100);
 
-		const plainRes = await POST(
-			makeEvent({
-				eventId: 'e'.repeat(64),
-				title: plain,
-				servings: plain,
-				tags: [plain],
-				ingredients: [plain]
-			})
-		);
-		expect(plainRes.status).toBe(200);
+		const plainRecipe = makeSignedRecipe({
+			dTag: 'plain-prompt-check',
+			title: plain,
+			servings: plain,
+			tags: [plain],
+			ingredients: [plain]
+		});
+		const specialRecipe = makeSignedRecipe({
+			dTag: 'special-prompt-check',
+			title: special,
+			servings: special,
+			tags: [special],
+			ingredients: [special]
+		});
 
-		const specialRes = await POST(
-			makeEvent({
-				eventId: 'f'.repeat(64),
-				title: special,
-				servings: special,
-				tags: [special],
-				ingredients: [special]
-			})
-		);
-		expect(specialRes.status).toBe(200);
+		expect((await POST(makeEvent({ recipeEvent: plainRecipe }))).status).toBe(200);
+		expect((await POST(makeEvent({ recipeEvent: specialRecipe }))).status).toBe(200);
 
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 		const firstPrompt = String(
@@ -112,15 +161,14 @@ describe('POST /api/nourish prompt text insertion', () => {
 
 	it('does not re-expand placeholder tokens present in earlier fields', async () => {
 		const literalTitle = 'Soup {{ingredients}}';
-		const res = await POST(
-			makeEvent({
-				eventId: 'd'.repeat(64),
-				title: literalTitle,
-				servings: '2',
-				tags: ['soup'],
-				ingredients: ['1 cup lentils']
-			})
-		);
+		const recipe = makeSignedRecipe({
+			dTag: 'placeholder-check',
+			title: literalTitle,
+			servings: '2',
+			tags: ['soup'],
+			ingredients: ['1 cup lentils']
+		});
+		const res = await POST(makeEvent({ recipeEvent: recipe }));
 		expect(res.status).toBe(200);
 
 		const prompt = String(
