@@ -97,8 +97,23 @@ export class UnclearAnswerError extends Error {
 }
 
 /** Errors that say the connection or the wait ended, not that the payment was refused. */
-const UNCLEAR =
-  /deadline exceeded|in transition|(network|transport) ?error|connection (was )?(error|closed|reset|refused|lost|failed|aborted)|(failed|unable) to (connect|fetch)/i;
+const UNCLEAR = new RegExp(
+  [
+    'deadline ?exceeded',
+    'context cancell?ed',
+    'in transition',
+    '(network|transport|service connectivity) ?error',
+    '\\bconnect error',
+    'transport is closing',
+    'connection (was )?(error|closed|reset|refused|lost|failed|aborted)',
+    '(failed|unable) to (connect|fetch)',
+    'error sending request',
+    // Safari's words for a request that broke off.
+    '\\bload failed\\b',
+    '\\bEOF\\b'
+  ].join('|'),
+  'i'
+);
 
 /**
  * An error from a wallet that was already asked to pay. Unclear ones become
