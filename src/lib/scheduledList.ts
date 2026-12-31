@@ -9,7 +9,7 @@ import type { Event as NostrEvent } from 'nostr-tools';
 import type { MediaAttachment } from './composerMedia';
 import type { SendChoices } from './composerDrafts';
 import { isImageUrl, isVideoUrl } from './imageUrls';
-import type { PollConfig, ZapPollConfig, PollType } from './polls';
+import type { PollConfig, PollType } from './polls';
 import { POLL_ENDS_AT_TAG, ZAP_POLL_CLOSED_AT_TAG } from './polls';
 import type { ScheduledItem, ScheduleRelayMode } from './scheduleClient';
 import { parseReschedulingTarget, type ReschedulingTarget } from './composerSchedule';
@@ -188,7 +188,6 @@ export function failedExplanation(item: Pick<ScheduledItem, 'lastError' | 'relay
 /** What the composer needs beyond its stored draft to reopen a scheduled post. */
 export interface ComposerRestore {
   poll: PollConfig | null;
-  zapPoll: ZapPollConfig | null;
   relayMode: ScheduleRelayMode;
   /** Marked as sensitive (NIP-36). */
   sensitive: boolean;
@@ -271,7 +270,6 @@ export function restoreForComposer(
   }
 
   let poll: PollConfig | null = null;
-  let zapPoll: ZapPollConfig | null = null;
   const duration = (closeAt: number | undefined) =>
     closeAt === undefined ? undefined : nowSeconds + Math.max(60, closeAt - event.created_at);
   if (event.kind === 1068) {
@@ -283,13 +281,13 @@ export function restoreForComposer(
       endsAt: duration(tagNumber(event, POLL_ENDS_AT_TAG))
     };
   } else if (event.kind === 6969) {
-    zapPoll = {
+    // Zap polls can no longer be made: the question comes back as an ordinary poll.
+    poll = {
       options: event.tags.filter((t) => t[0] === 'poll_option' && t[1] && t[2]).map((t) => ({ id: t[1], label: t[2] })),
       pollType: pollType(event),
-      closedAt: duration(tagNumber(event, ZAP_POLL_CLOSED_AT_TAG)),
-      valueMinimum: tagNumber(event, 'value_minimum'),
-      valueMaximum: tagNumber(event, 'value_maximum')
+      endsAt: duration(tagNumber(event, ZAP_POLL_CLOSED_AT_TAG))
     };
+    notRestored.push('Zap polls are no longer supported. This one comes back as a regular poll, where people vote without zapping.');
   } else if (event.kind !== 1) {
     notRestored.push(
       'This post was made in another app and is a kind the web composer does not write. It will come back as a plain note.'
@@ -314,7 +312,6 @@ export function restoreForComposer(
     draft: { content, media, ...(Object.keys(send).length ? { send } : {}), ...(rescheduling ? { rescheduling } : {}) },
     restore: {
       poll,
-      zapPoll,
       relayMode: item.relayMode,
       sensitive,
       publishAt: item.publishAt,

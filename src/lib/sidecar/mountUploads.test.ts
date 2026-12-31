@@ -410,7 +410,7 @@ describe('an upload and a draft that was not saved yet', () => {
     first.destroy();
     localStorage.setItem(draftKey(NOTE_DRAFT, h.pubkey), JSON.stringify({ content: 'The unsent post', media: [] }));
     const restore = {
-      poll: null, zapPoll: null, relayMode: 'all' as const, sensitive: false, publishAt: 0, openPicker: false, rescheduling: null
+      poll: null, relayMode: 'all' as const, sensitive: false, publishAt: 0, openPicker: false, rescheduling: null
     };
     const handle = await mount({ tab: 'notes', initialRestore: restore });
     choose(
@@ -1673,7 +1673,7 @@ describe('one draft in the place of another', () => {
       tab,
       onClose: () => {},
       initialRestore: {
-        poll: null, zapPoll: null, relayMode: 'all', sensitive: false, publishAt, openPicker: false,
+        poll: null, relayMode: 'all', sensitive: false, publishAt, openPicker: false,
         rescheduling: { id: 'e'.repeat(64), publishAt }
       } as never
     });
@@ -2219,7 +2219,7 @@ describe('what Post sends', () => {
       tab: 'notes',
       live: true,
       initialRestore: {
-        poll: null, zapPoll: null, relayMode: 'all', sensitive: false, publishAt, openPicker: false,
+        poll: null, relayMode: 'all', sensitive: false, publishAt, openPicker: false,
         rescheduling: { id: 'e'.repeat(64), publishAt, relayMode: 'all', relays: [] }
       }
     });
@@ -2452,7 +2452,7 @@ describe('what Post sends', () => {
     const handle = await mount({
       tab: 'notes',
       initialRestore: {
-        poll: null, zapPoll: null, relayMode: 'pantry', sensitive: false, publishAt: 0, openPicker: false, rescheduling: null
+        poll: null, relayMode: 'pantry', sensitive: false, publishAt: 0, openPicker: false, rescheduling: null
       }
     });
     choose(

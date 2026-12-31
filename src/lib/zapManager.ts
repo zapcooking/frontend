@@ -290,7 +290,7 @@ export class ZapManager {
       zapRequest.tags.push(['anon']);
     }
 
-    // Add any extra tags (e.g., poll_option for zap polls)
+    // Add any extra tags (e.g. the theme an unlock pays for)
     if (request.extraTags) {
       for (const tag of request.extraTags) {
         zapRequest.tags.push(tag);
