@@ -10,7 +10,7 @@
   } from '$lib/lazarus/recovery';
   import type { LazarusKindProfile } from '$lib/lazarus/registry';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
-  import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
+  import RefreshIcon from './icons/RefreshIcon.svelte';
 
   /**
    * The delta-review panel, rendered inline directly beneath the version row
@@ -267,7 +267,7 @@
       >Restore without confirming current</button>
     {/if}
     <button type="button" class="lz-cancel" on:click={() => dispatch('restore')}>
-      <ArrowClockwiseIcon size={14} />
+      <RefreshIcon size={14} />
       Retry the restore
     </button>
   {/if}

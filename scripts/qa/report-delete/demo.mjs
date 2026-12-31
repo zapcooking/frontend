@@ -614,6 +614,7 @@ const steps = {
       naddr: '',
       count: 1,
       reasons: { [reason]: 1 },
+      apps: { android: 1 },
       first: at,
       last: at,
       notes: [{ at, reason, text }],
@@ -646,6 +647,7 @@ const steps = {
     const open = section('Open reports').locator('li');
     await open.first().waitFor();
     check('illegal content is first', /Illegal content/.test(await open.first().innerText()));
+    check('it says which app', await shows(open.first(), 'Sent from: Android app'));
     check('its note is closed at first', !(await words(page, 'Please look').isVisible()));
     await open.first().locator('summary').click();
     check('…and opens on a click', await words(page, 'Please look').isVisible());

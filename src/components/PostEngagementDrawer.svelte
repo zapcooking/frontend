@@ -2,10 +2,10 @@
   import { slide } from 'svelte/transition';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import AppWindowIcon from 'phosphor-svelte/lib/AppWindow';
-  import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+  import RepostIcon from './icons/RepostIcon.svelte';
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
   import ClockIcon from 'phosphor-svelte/lib/Clock';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from './icons/ZapIcon.svelte';
   import SmileyIcon from 'phosphor-svelte/lib/Smiley';
   import { ndk } from '$lib/nostr';
   import { mutedPubkeys } from '$lib/muteListStore';
@@ -126,7 +126,7 @@
         {#if details.zaps.length > 0}
           <section class="detail-section" aria-labelledby={`zaps-${event.id}`}>
             <h3 id={`zaps-${event.id}`} class="section-heading zap-heading">
-              <LightningIcon size={18} weight="fill" />
+              <ZapIcon size={18} weight="fill" />
               <span>Zaps</span>
               <span class="section-count">{details.zaps.length}</span>
             </h3>
@@ -155,7 +155,7 @@
         {#if details.reposts.length > 0}
           <section class="detail-section" aria-labelledby={`reposts-${event.id}`}>
             <h3 id={`reposts-${event.id}`} class="section-heading repost-heading">
-              <ArrowsClockwiseIcon size={18} weight="bold" />
+              <RepostIcon size={18} weight="bold" />
               <span>Reposts</span>
               <span class="section-count">{details.reposts.length}</span>
             </h3>

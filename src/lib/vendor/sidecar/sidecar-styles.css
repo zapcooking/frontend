@@ -721,7 +721,14 @@ html.reduce-balance-motion .nip65-suggest-toggle svg { transition: none; }
   -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent 100%);
   mask-image: linear-gradient(to bottom, #000 72%, transparent 100%);
 }
-.show-toggle { background: none; border: none; color: var(--lav); font-size: 13px; font-weight: 600; padding: 4px 0; cursor: pointer; }
+.show-toggle { background: none; border: none; color: var(--lav); font-size: 13px; font-weight: 600; padding: 4px 0; cursor: pointer; white-space: nowrap; }
+/* More with a triangle pointing down, Less with it pointing up. */
+.show-toggle::after {
+  content: ""; display: inline-block; vertical-align: 0.1em; margin-inline-start: 5px;
+  width: 8px; height: 5px; background: currentColor; clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+.show-toggle[aria-expanded="true"]::after { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+@media (forced-colors: active) { .show-toggle::after { background: ButtonText; forced-color-adjust: none; } }
 
 /* compact buttons (backup rows) */
 .mini {
@@ -2455,12 +2462,13 @@ html[dir="rtl"] .zap-activity-title { letter-spacing: 0; }
    at the end. A row of its own under the quote, never beside the name, so neither
    squeezes the other at panel width. Empty when there is nothing to show, and then it
    takes no room. */
-.reply-target-foot { display: flex; align-items: center; gap: 12px; }
+.reply-target-foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; } /* what does not fit goes under, uncut */
+.quote-block .reply-target-foot { margin-top: 4px; }
 .reply-target-foot:empty { display: none; }
 /* Show more keeps its size; the link gives way, and within the link only the client's
    name does (fillOpenInClient). A custom client's name is whatever its owner typed, so a
    long one is cut at its own end rather than pushing past the block. */
-.reply-target-foot .show-toggle { margin-top: 0; flex-shrink: 0; }
+.reply-target-foot .show-toggle { margin-top: 0; flex-shrink: 0; font-size: 12px; }
 .reply-target-open {
   display: inline-flex;
   margin-inline-start: auto;
@@ -2478,6 +2486,14 @@ html[dir="rtl"] .zap-activity-title { letter-spacing: 0; }
   cursor: pointer;
 }
 .reply-target-open:hover { text-decoration: underline; }
+/* "Quote instead" / "Reply instead", in the same type as More. */
+.mode-switch-btn {
+  flex-shrink: 0; max-width: 100%; padding: 4px 0; border: 0; background: none; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 600; color: var(--lav); white-space: nowrap;
+}
+.mode-switch-btn:hover { text-decoration: underline; }
+/* AWAY FROM MORE, which only folds the words: this one changes what is being posted. It ends the row. */
+.reply-target-foot .mode-switch-btn { margin-inline-start: auto; }
 /* pre: the space between the words and the name is part of the sentence, and a flex
    item would drop it. */
 .open-in-words { flex-shrink: 0; white-space: pre; }
@@ -4601,10 +4617,10 @@ html.reduce-balance-motion .compose-media-upload.is-busy { animation: none; opac
 .compose-media-toggle-label.is-uploading,
 .attach-group-toggle .is-uploading { color: var(--lav); }
 /* A picture going up from the attachments list: its thumbnail takes the Media button's moving
-   stripes over a scrim, so the picture itself says it is busy. Clicks pass through to its
-   buttons; with motion reduced, the stripes hold still. */
+   stripes over a scrim, across its lower third, so it says it is busy and can still be seen.
+   Clicks pass through to its buttons; with motion reduced, the stripes hold still. */
 .compose-thumb.is-uploading::after {
-  content: ''; position: absolute; inset: 0; pointer-events: none;
+  content: ''; position: absolute; inset: auto 0 0; height: calc(100% / 3); pointer-events: none;
   background:
     repeating-linear-gradient(-45deg, rgba(var(--accent-rgb), 0.5) 0 8px, transparent 8px 16px),
     rgba(0, 0, 0, 0.35);
@@ -4865,7 +4881,7 @@ html.compose-booting .compose-brand { visibility: hidden; }
 .compose-page .reply-target-body { font-size: 15px; line-height: 1.55; }
 .compose-page .reply-target-name { font-size: 14px; }
 .compose-page .reply-target-av { width: 24px; height: 24px; }
-.compose-page .reply-target-open { font-size: 14px; }
+.compose-page .reply-target-foot :is(.show-toggle, .reply-target-open, .mode-switch-btn) { font-size: 14px; }
 /* Inline code tracks its own line, so it needs nothing here; a fence does not, and at
    11.5px it would read as smaller than the prose around it rather than as code. */
 .compose-page pre.note-code code { font-size: 13px; }

@@ -311,6 +311,14 @@ it("a queue that can't be read isn't shown as an empty one", async () => {
   await expect(countOpenReports(broken)).rejects.toThrow('KV is down');
 });
 
+it('counts the apps the reports came from', async () => {
+  for (const app of ['web', 'web', 'ios', '']) {
+    await report('spam', app ? { app } : {});
+    pass();
+  }
+  expect((await readReportQueue(kv)).open).toMatchObject([{ count: 4, apps: { web: 2, ios: 1 } }]);
+});
+
 it('shows a checked address before any other, whichever came first', async () => {
   const checked = { naddr: 'naddr1qqqqqqqqqqqq', addressChecked: true as const };
   const orders = [

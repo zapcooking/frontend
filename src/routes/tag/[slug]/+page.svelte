@@ -5,6 +5,7 @@
   import Feed from '../../../components/Feed.svelte';
   import PanLoader from '../../../components/PanLoader.svelte';
   import { validateMarkdownTemplate } from '$lib/recipeValidator';
+  import { isDiscoveryExcluded } from '$lib/discovery/exclusion';
   import { recipeTags, RECIPE_TAG_PREFIX_NEW, RECIPE_TAG_PREFIX_LEGACY } from '$lib/consts';
   import { goto } from '$app/navigation';
   import { onDestroy } from 'svelte';
@@ -46,6 +47,7 @@ async function loadData() {
     subscription = $ndk.subscribe(filter, { closeOnEose: true });
 
     subscription.on("event", (ev: NDKEvent) => {
+      if (isDiscoveryExcluded(ev.pubkey)) return;
       if (validateMarkdownTemplate(ev.content) != null) {
         events.push(ev);
         events = events;

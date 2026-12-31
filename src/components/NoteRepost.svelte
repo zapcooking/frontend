@@ -9,8 +9,8 @@
   import { firstValidRelayHint, observedEventRelays } from '$lib/relayHints';
   import { isPantryOnly, PANTRY_POST_STAYS } from '$lib/pantryPosts';
   import { showToast } from '$lib/toast';
-  import RepeatIcon from 'phosphor-svelte/lib/Repeat';
-  import ChatIcon from 'phosphor-svelte/lib/Chat';
+  import RepostIcon from './icons/RepostIcon.svelte';
+  import CommentIcon from './icons/CommentIcon.svelte';
   import { clickOutside } from '$lib/clickOutside';
   import {
     getEngagementStore,
@@ -29,6 +29,8 @@
   let showMenu = false;
   /** Read when the menu opens: another relay may have sent the post since. */
   let pantryOnly = false;
+  /** Sent, and no relay has answered yet. */
+  let reposting = false;
 
   function toggleMenu() {
     showMenu = !showMenu;
@@ -46,7 +48,7 @@
     showMenu = false;
 
     if ($store.reposts.userReposted) {
-      console.log('Already reposted');
+      if (!reposting) showToast('info', 'You already reposted this.');
       return;
     }
 
@@ -61,6 +63,7 @@
     }
 
     let repostEvent: NDKEvent | null = null;
+    reposting = true;
 
     try {
       console.log('Creating repost for:', event.id);
@@ -117,6 +120,8 @@
       if (repostEvent.id) {
         markEventAsProcessed(event.id, repostEvent.id);
       }
+      // publish() throws unless a relay accepted it.
+      showToast('success', 'Reposted');
     } catch (error) {
       console.error('Error reposting:', error);
       // Revert optimistic update + clear the optimistic-repost tracking so
@@ -126,6 +131,9 @@
         ...s,
         reposts: { count: s.reposts.count - 1, userReposted: false }
       }));
+      showToast('error', "Couldn't repost. Please try again.");
+    } finally {
+      reposting = false;
     }
   }
 
@@ -166,7 +174,7 @@
         ? 'You reposted this'
         : 'Repost'}
   >
-    <RepeatIcon
+    <RepostIcon
       size={20}
       weight={$store.reposts.userReposted ? 'fill' : 'regular'}
       class={$store.reposts.userReposted ? 'text-green-500' : 'text-caption'}
@@ -188,7 +196,7 @@
           on:click={repost}
           class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2"
         >
-          <RepeatIcon size={16} class="text-caption" />
+          <RepostIcon size={16} class="text-caption" />
           Repost
         </button>
       {/if}
@@ -196,9 +204,9 @@
         on:click={quote}
         class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2"
       >
-        <!-- Same bubble glyph as the action row's comment button (Chat),
+        <!-- Same bubble glyph as the action row's comment button,
              not a raw emoji — the menu matches the bar's icon language. -->
-        <ChatIcon size={16} class="text-caption" />
+        <CommentIcon size={16} class="text-caption" />
         Quote
       </button>
     </div>

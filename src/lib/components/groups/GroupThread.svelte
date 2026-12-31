@@ -151,6 +151,7 @@
 						groupId: msg.groupId,
 						sender: msg.sender,
 						content: msg.content,
+						warning: msg.warning,
 						created_at: msg.created_at,
 						cachedAt: Date.now()
 					}
@@ -366,6 +367,7 @@
 					id={msg.id}
 					sender={msg.sender}
 					content={msg.content}
+					warning={msg.warning}
 					created_at={msg.created_at}
 					status={msg.status}
 					tempId={msg.tempId}

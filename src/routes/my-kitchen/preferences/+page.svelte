@@ -6,6 +6,8 @@
   import KitchenProfileEditor from '../../../components/kitchenProfile/KitchenProfileEditor.svelte';
   import UsualSwapsEditor from '../../../components/kitchenProfile/UsualSwapsEditor.svelte';
   import WhatCheffyRemembers from '../../../components/kitchenProfile/WhatCheffyRemembers.svelte';
+  import { cookingSyncFlag } from '$lib/cookingSync/flag';
+  import '../../../components/kitchenProfile/preferences.css';
   import SlidersIcon from 'phosphor-svelte/lib/SlidersHorizontal';
 
   let swapsEditor: UsualSwapsEditor;
@@ -21,7 +23,7 @@
   <title>Cooking preferences - zap.cooking</title>
 </svelte:head>
 
-<div class="flex flex-col gap-6">
+<div class="cooking-preferences flex flex-col gap-6 max-w-[40rem]">
   <div class="flex items-center gap-3">
     <div
       class="w-12 h-12 rounded-full bg-gradient-to-br from-action to-action flex items-center justify-center flex-shrink-0"
@@ -44,6 +46,11 @@
   {:else if $userPublickey}
     <WhatCheffyRemembers on:editswap={(e) => swapsEditor?.edit(e.detail)} />
     <KitchenProfileEditor />
+    {#if $cookingSyncFlag}
+      {#await import('../../../components/kitchenProfile/CookingSyncSettings.svelte') then settings}
+        <svelte:component this={settings.default} />
+      {/await}
+    {/if}
     {#if $usualSwapsFlag}<UsualSwapsEditor bind:this={swapsEditor} />{/if}
   {/if}
 </div>

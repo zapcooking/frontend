@@ -48,7 +48,7 @@ export interface RelayListCache {
 // ═══════════════════════════════════════════════════════════════
 
 const CONFIG = {
-  DB_NAME: 'zapcooking-relay-list-cache',
+  DB_NAME: 'zapcooking-relay-list-cache-v2',
   DB_VERSION: 1,
   STORE_NAME: 'relay-lists',
   

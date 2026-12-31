@@ -26,6 +26,7 @@
     savedKitchenProfile,
     saveKitchenProfileField
   } from '$lib/stores/kitchenProfile';
+  import { cookingSyncOn } from '$lib/cookingSync/flag';
   import { AUTO_MEMORY_FIELDS } from '$lib/kitchenProfile/autoMemory';
   import {
     KITCHEN_PROFILE_LABELS,
@@ -183,7 +184,9 @@
     {/if}
     {#if offers.length > 0}
       <div class="flex items-center gap-3 text-xs" style="color: var(--color-caption);">
-        <span>Saved on this device only.</span>
+        <span>
+          {$cookingSyncOn ? 'Preferences sync. A dietary goal stays here.' : 'Saved on this device only.'}
+        </span>
         <button type="button" class="underline" on:click={() => (dismissedFor = message)}>
           Not now
         </button>

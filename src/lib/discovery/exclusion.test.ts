@@ -20,6 +20,12 @@ describe('the configured list', () => {
     expect(DISCOVERY_EXCLUDED_PUBKEYS.size).toBe(DISCOVERY_EXCLUSIONS.length);
   });
 
+  it('holds out the recipe archiver, by key', () => {
+    expect(
+      isDiscoveryExcluded('e27610e47414e81cdfc112e19eadb4e6304fc0cb0dfb6b4bee0061ced16969f5')
+    ).toBe(true);
+  });
+
   it('is what the default check reads', () => {
     for (const entry of DISCOVERY_EXCLUSIONS) expect(isDiscoveryExcluded(entry.pubkey)).toBe(true);
     expect(isDiscoveryExcluded(A)).toBe(false);

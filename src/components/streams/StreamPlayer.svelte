@@ -6,7 +6,7 @@
    * comments (NIP-22) are not rendered on stream pages.
    */
   import TextAlignLeftIcon from 'phosphor-svelte/lib/TextAlignLeft';
-  import BookmarkIcon from 'phosphor-svelte/lib/BookmarkSimple';
+  import BookmarkIcon from '../icons/BookmarkIcon.svelte';
   import LiveAvatar from './LiveAvatar.svelte';
   import { pseudonym } from '$lib/streams/parse';
   import { loadSaved, toggleSavedItem } from '$lib/streams/saved';

@@ -6,6 +6,7 @@
 import { NDKArticle, type NDKEvent } from '@nostr-dev-kit/ndk';
 import { nip19 } from 'nostr-tools';
 import { RECIPE_TAGS } from './consts';
+import { isSensitive } from './contentWarning';
 import { validateMarkdownTemplate } from './recipeValidator';
 import { isBlockedFromReads } from './reads/moderationClient';
 import { KNOWN_BROKEN_IMAGE_URL_PATTERNS } from './placeholderImages';
@@ -723,7 +724,7 @@ export function eventToArticleData(event: NDKEvent, skipFoodValidation: boolean 
 // COVER CURATION ALGORITHM
 // ═══════════════════════════════════════════════════════════════
 
-const COVER_CACHE_KEY = 'zapcooking_reads_cover';
+const COVER_CACHE_KEY = 'zapcooking_reads_cover_v2';
 const COVER_CACHE_DURATION = 24 * 60 * 60 * 1000; // 24 hours
 
 interface CoverCache {
@@ -832,8 +833,9 @@ function scoreForVisual(article: ArticleData): number {
  * Returns 6 unique authors: 1 hero, 3 secondary, 2 tertiary
  */
 export function curateCover(articles: ArticleData[], forceRefresh: boolean = false): CuratedCover | null {
-  // Cover requires real images — filter out articles without them
-  articles = articles.filter((a) => a.imageUrl);
+  // Cover requires real images — filter out articles without them, and
+  // those marked as sensitive, which stay in the list below.
+  articles = articles.filter((a) => a.imageUrl && !isSensitive(a.event));
 
   if (articles.length < 6) {
     // Not enough articles for full cover

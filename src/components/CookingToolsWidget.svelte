@@ -29,6 +29,7 @@
     updateTimerSetting,
     saveTimerSettings
   } from '$lib/timerSettings';
+  import { TimerBell } from '$lib/timerBell';
   import { get } from 'svelte/store';
 
   // Converter imports
@@ -78,6 +79,9 @@
   let audioContext: AudioContext | null = null;
   let showSoundPrompt = false;
   let audioStateListenerAttached = false;
+  const bell = new TimerBell();
+  /** The timer the bell is ringing for. */
+  let ringingId: number | null = null;
   let tickInterval: ReturnType<typeof setInterval> | null = null;
   let tick = 0;
 
@@ -190,6 +194,7 @@
     unsubscribeTimers();
     unsubscribeSettings();
     stopTicking();
+    bell.stop();
     teardownMobileOffsetObserver();
     if (browser) {
       window.removeEventListener('resize', handleResize);
@@ -275,6 +280,21 @@
     updateSoundPrompt();
   }
 
+  function ringBell(timerId: number) {
+    initAudio();
+    if (!audioContext) return;
+    // The panel is where the bell is stopped.
+    cookingToolsStore.open('timer');
+    ringingId = timerId;
+    bell.ring(audioContext).catch(() => playTimerDing());
+  }
+
+  function stopBell() {
+    bell.stop();
+    ringingId = null;
+  }
+
+  /** Stands in for the bell when its sound can't be loaded. */
   function playTimerDing() {
     if (!audioContext || !soundEnabled) return;
     const now = audioContext.currentTime;
@@ -307,8 +327,7 @@
       if (timer.status === 'running' && now >= timer.endsAt) {
         markTimerDone(timer.id);
         if (soundEnabled) {
-          initAudio();
-          playTimerDing();
+          ringBell(timer.id);
         }
         // Auto-switch to timer tab and un-minimize when a timer completes
         if (isOpen) {
@@ -544,6 +563,18 @@
   }
 
   // ============ REACTIVE STATEMENTS ============
+  $: if (browser && soundEnabled && timers.some((t) => t.status === 'running')) {
+    bell.load().catch(() => {}); // Tried again when the timer ends.
+  }
+
+  // Deleting the timer, muting, or closing the panel stops the bell.
+  $: if (
+    ringingId !== null &&
+    (!isOpen || !soundEnabled || !timers.some((t) => t.id === ringingId))
+  ) {
+    stopBell();
+  }
+
   $: if (browser) {
     showSoundPrompt =
       isOpen &&

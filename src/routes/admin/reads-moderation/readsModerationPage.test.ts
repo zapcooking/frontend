@@ -79,7 +79,7 @@ it('hides a post by its address only when that was checked, and says when it was
   const at = '2026-12-24T15:00:00.000Z';
   const item = {
     ...{ id: 'other:1', urgent: false, eventId: id, pubkey: author, naddr, count: 1 },
-    ...{ reasons: { spam: 1 }, first: at, last: at, notes: [], moreNotes: 0, open: true }
+    ...{ reasons: { spam: 3 }, apps: { web: 2, ios: 1 }, first: at, last: at, notes: [], moreNotes: 0, open: true }
   };
   const cases = [
     [{ ...item, addressChecked: false }, 'Address, not checked:', nip19.noteEncode(id)],
@@ -94,6 +94,7 @@ it('hides a post by its address only when that was checked, and says when it was
     page.$destroy();
     page = new Page({ target: document.body });
     await says(label);
+    await says('Sent from: website (2), iPhone app');
     button('Hide post everywhere').click();
     await says('from everyone?');
     expect(document.querySelector('.ask .mono')!.textContent).toBe(hides);

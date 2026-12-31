@@ -48,7 +48,8 @@ html:root {
   --color-hashtag-hover-bg: var(--color-action);
   --color-hashtag-hover-text: var(--color-on-action);
   --color-selected-bg: color-mix(in srgb, var(--color-primary) 12%, var(--color-bg-primary));
-  --color-hover-bg: color-mix(in srgb, var(--color-primary) 6%, var(--color-bg-primary));
+  /* A shade of the page itself. The accent color can clash with it: teal on brown turns green. */
+  --color-hover-bg: color-mix(in srgb, var(--color-text-primary) 6%, var(--color-bg-primary));
   --color-skeleton-base: var(--color-card-sunken);
   --color-skeleton-highlight: var(--color-bg-secondary);
   --color-light-accent-gray: var(--color-accent-gray);
@@ -115,9 +116,9 @@ html:root[data-explore-theme='original'] {
      a warmer active navigation icon, and a purple profile halo. */
   --color-feed-tab-start: var(--color-orange-500);
   --color-feed-tab-end: var(--color-amber-500);
-  --color-nav-active: #f97316;
-  --color-create-start: #f97316;
-  --color-create-end: #f59e0b;
+  --color-nav-active: #ea580c;
+  --color-create-start: #d43f00;
+  --color-create-end: #ea580c;
   --color-profile-glow: #a855f7;
   --color-profile-highlight: #a855f7;
   --zap-orange: #ec4700;
@@ -140,6 +141,8 @@ html:root.dark[data-explore-theme='original'] {
   --color-profile-highlight: #c084fc;
   /* A small lift within the original gray palette, with notes on a raised surface. */
   --color-bg-primary: color-mix(in srgb, #111827 70%, #1f2937);
+  /* Stronger here: at 6% it all but matches the cards. */
+  --color-hover-bg: color-mix(in srgb, var(--color-text-primary) 12%, var(--color-bg-primary));
   --color-card-sunken: var(--color-bg-secondary);
   --color-auth-link: #f9a03f;
   --color-hashtag-bg: #37302d;
@@ -669,7 +672,7 @@ html:root:not(.dark)[data-explore-theme='spice-route'] {
   --color-card-sunken: #efc170;
   --color-explore-peach: #f8d9a0;
   --color-explore-sage: #ece2b6;
-  --color-success: #4a6a1f;
+  --color-success: #38521a;
   --color-warning: #7a4400;
   --color-info: #2f5878;
   --color-danger: #a8341c;
@@ -866,8 +869,8 @@ html:root:not(.dark)[data-explore-theme='bbq'] {
   --explore-label-bg: #d9a406;
   --explore-label-ink: #3a2a12;
   --explore-masthead-ink: var(--explore-accent-text);
-  --color-success: #5f7030;
-  --color-warning: #9a6a00;
+  --color-success: #485524;
+  --color-warning: #6b4900;
   --color-info: #3e6382;
   --color-danger: #b03018;
 }

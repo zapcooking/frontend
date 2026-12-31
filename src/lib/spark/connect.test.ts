@@ -31,7 +31,6 @@ vi.mock('$lib/encryptionService', () => ({
 }));
 vi.mock('$lib/sessionCleanup', () => ({ onAccountDataReset: vi.fn() }));
 vi.mock('$lib/wallet/legacyBackupNotice', () => ({ settleLegacySparkBackup: vi.fn() }));
-vi.mock('./backupEventFetch', () => ({ fetchSparkBackupEvents: vi.fn() }));
 vi.mock('./validateMnemonic', () => ({ validateMnemonic: () => true }));
 vi.mock('./storage', () => ({
   prepareMnemonic: async (pubkey: string, phrase: string) => () => {

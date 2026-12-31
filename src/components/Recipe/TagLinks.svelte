@@ -4,7 +4,7 @@
 
   export let event: NDKEvent;
 
-  const tags = recipeCategories(event.tags);
+  $: tags = recipeCategories(event.tags);
 </script>
 
 <div class="flex flex-wrap gap-2 text-[14px]">

@@ -9,7 +9,7 @@
     type MemoryGroup
   } from '$lib/memories';
   import MemoryNoteCard from '../../components/MemoryNoteCard.svelte';
-  import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+  import RefreshIcon from '../../components/icons/RefreshIcon.svelte';
 
   let groups: MemoryGroup[] = [];
   let loading = false;
@@ -137,7 +137,7 @@
         aria-label="Refresh memories from relays"
       >
         <span class:animate-spin={refreshing}>
-          <ArrowsClockwiseIcon size={14} />
+          <RefreshIcon size={14} />
         </span>
         Refresh
       </button>

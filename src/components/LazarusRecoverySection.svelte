@@ -35,7 +35,7 @@
   import { publishLazarusRecovery, LazarusPublishError } from '$lib/lazarus/lazarusPublish';
   import LazarusDeltaPanel from './LazarusDeltaPanel.svelte';
   import LazarusWordmark from './LazarusWordmark.svelte';
-  import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
+  import RefreshIcon from './icons/RefreshIcon.svelte';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
 
@@ -437,7 +437,7 @@
     <div class="lz-scan-row">
       {#if !scan && stage !== 'scanning'}
         <button type="button" class="lz-scan" on:click={() => scanKind()} disabled={stage === 'publishing'}>
-          <ArrowClockwiseIcon size={16} />
+          <RefreshIcon size={16} />
           Scan relay history
         </button>
       {/if}
@@ -507,7 +507,7 @@
           on:click={retryFailedRelays}
           disabled={retryingRelays}
         >
-          <ArrowClockwiseIcon size={14} />
+          <RefreshIcon size={14} />
           {retryingRelays ? 'Retrying…' : `Retry ${failedRelayUrls.length} unreachable relay${failedRelayUrls.length === 1 ? '' : 's'}`}
         </button>
       {/if}

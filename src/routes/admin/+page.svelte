@@ -33,9 +33,27 @@
         </a>
       </li>
       <li>
+        <a href="/admin/survey">
+          <span class="title">Survey answers</span>
+          <span class="desc">Answers from /support/survey; mark each one paid or declined after you zap by hand.</span>
+        </a>
+      </li>
+      <li>
+        <a href="/admin/fresh">
+          <span class="title">Who’s in Fresh</span>
+          <span class="desc">Look up a person, see the picked and blocked lists, and add a cook.</span>
+        </a>
+      </li>
+      <li>
         <a href="/admin/kitchen-blogs">
           <span class="title">Blogs to check</span>
           <span class="desc">Blogs that blocked our check, or that two accounts say are theirs.</span>
+        </a>
+      </li>
+      <li>
+        <a href="/admin/blog-lists">
+          <span class="title">Load a blog’s recipes</span>
+          <span class="desc">Give a cook the list we read from their blog, to choose from.</span>
         </a>
       </li>
       <li>
