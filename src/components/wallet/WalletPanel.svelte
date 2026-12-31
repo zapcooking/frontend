@@ -4802,7 +4802,9 @@
                             "{tx.comment}"
                           </div>
                         {/if}
-                        <div class="text-sm text-amber-500">Sending payment...</div>
+                        <div class="text-sm text-amber-500">
+                          {tx.unsettled ? 'Still pending' : 'Sending payment...'}
+                        </div>
                       </div>
                       <div class="text-right">
                         <div class="font-semibold text-amber-500">
