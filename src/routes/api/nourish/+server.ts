@@ -49,11 +49,17 @@ import { env } from '$env/dynamic/private';
 import { NOURISH_PROMPT_VERSION } from '$lib/nourish/types';
 import { runScoringPipeline } from '$lib/nourish/scoringEngine.server';
 import {
+	MAX_NOURISH_PROMPT_INPUT_BYTES,
 	extractRecipeForScoring,
 	fetchRecipeFromRelays,
 	fetchStoredNourishScore,
+	isNewerRecipeEvent,
+	measureNourishPromptInputBytes,
+	pickMatchingStoredScore,
 	resolveServicePubkey,
-	verifyRecipeEvent
+	verifyRecipeEvent,
+	type ExtractedRecipe,
+	type StoredNourishScore
 } from '$lib/nourish/nourishRecipe.server';
 import { authenticateNourish, requireMembership } from './membershipCheck';
 import { createAiClient, safeErrorSummary } from '$lib/server/ai';
@@ -65,6 +71,33 @@ import {
 
 const MAX_NOURISH_BODY_BYTES = 256 * 1024;
 const HEX_64_RE = /^[a-fA-F0-9]{64}$/;
+
+function jsonStoredScore(s: StoredNourishScore) {
+	return json({
+		success: true,
+		scores: s.scores,
+		improvements: s.improvements,
+		ingredient_signals: s.ingredientSignals,
+		...(s.audienceScores ? { audience_scores: s.audienceScores } : {}),
+		...(s.macros ? { macros: s.macros } : {}),
+		labels: s.labels,
+		promptVersion: s.promptVersion,
+		contentHash: s.contentHash,
+		createdAt: s.createdAt,
+		...(s.updatedAt !== undefined ? { updatedAt: s.updatedAt } : {})
+	});
+}
+
+function jsonTryAgain() {
+	return json(
+		{
+			success: false,
+			code: 'TRY_AGAIN',
+			error: "Nourish scoring isn't available right now. Try again in a bit."
+		},
+		{ status: 503 }
+	);
+}
 
 export const POST: RequestHandler = async ({ request, platform, getClientAddress }) => {
 	try {
@@ -106,15 +139,60 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		const membershipError = await requireMembership(auth.pubkey, platform);
 		if (membershipError) return membershipError;
 
-		// Resolve the verified kind-30023 recipe event (Path A or Path B).
-		let verifiedRecipe;
+		const NOTIFICATION_PRIVATE_KEY =
+			(platform?.env as any)?.NOTIFICATION_PRIVATE_KEY || env.NOTIFICATION_PRIVATE_KEY;
+		const servicePubkey = resolveServicePubkey(NOTIFICATION_PRIVATE_KEY);
+
+		// Resolve the verified kind-30023 recipe event (Path A or Path B) and check
+		// stored service-signed Nourish scores before counting or calling AI.
+		let extracted: ExtractedRecipe;
 		if (body.recipeEvent !== undefined) {
-			verifiedRecipe = verifyRecipeEvent(body.recipeEvent);
-			if (!verifiedRecipe) {
-				return json(
-					{ success: false, error: 'Invalid recipe event' },
-					{ status: 400 }
-				);
+			const sentRecipe = verifyRecipeEvent(body.recipeEvent);
+			if (!sentRecipe) {
+				return json({ success: false, error: 'Invalid recipe event' }, { status: 400 });
+			}
+			const sentExtracted = extractRecipeForScoring(sentRecipe);
+
+			// Read stored score and check fixed relays for a newer recipe version in parallel.
+			const recipeFetchAbort = new AbortController();
+			const storedPromise = fetchStoredNourishScore({
+				recipePubkey: sentExtracted.recipePubkey,
+				recipeDTag: sentExtracted.recipeDTag,
+				contentHash: sentExtracted.contentHash,
+				servicePubkey
+			});
+			const recipeFetchPromise = fetchRecipeFromRelays(
+				sentExtracted.recipePubkey,
+				sentExtracted.recipeDTag,
+				{ signal: recipeFetchAbort.signal }
+			);
+
+			const stored = await storedPromise;
+			if (stored.status === 'hit') {
+				recipeFetchAbort.abort();
+				return jsonStoredScore(stored.score);
+			}
+
+			const recipeFetch = await recipeFetchPromise;
+			const newerRecipe =
+				recipeFetch.recipe && isNewerRecipeEvent(recipeFetch.recipe, sentRecipe)
+					? recipeFetch.recipe
+					: null;
+
+			if (newerRecipe) {
+				extracted = extractRecipeForScoring(newerRecipe);
+				const newerStoredMatch = pickMatchingStoredScore(stored.scores, extracted.contentHash);
+				if (newerStoredMatch) {
+					return jsonStoredScore(newerStoredMatch);
+				}
+				if (stored.status === 'unavailable') {
+					return jsonTryAgain();
+				}
+			} else {
+				if (!recipeFetch.anyRelayFinished || stored.status === 'unavailable') {
+					return jsonTryAgain();
+				}
+				extracted = sentExtracted;
 			}
 		} else {
 			const rawPubkey = typeof body.recipePubkey === 'string' ? body.recipePubkey.trim() : '';
@@ -125,8 +203,11 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 					{ status: 400 }
 				);
 			}
-			verifiedRecipe = await fetchRecipeFromRelays(rawPubkey.toLowerCase(), rawDTag);
-			if (!verifiedRecipe) {
+			const recipeFetch = await fetchRecipeFromRelays(rawPubkey.toLowerCase(), rawDTag);
+			if (!recipeFetch.recipe) {
+				if (!recipeFetch.anyRelayFinished) {
+					return jsonTryAgain();
+				}
 				return json(
 					{
 						success: false,
@@ -135,11 +216,24 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 					{ status: 404 }
 				);
 			}
+
+			extracted = extractRecipeForScoring(recipeFetch.recipe);
+			const stored = await fetchStoredNourishScore({
+				recipePubkey: extracted.recipePubkey,
+				recipeDTag: extracted.recipeDTag,
+				contentHash: extracted.contentHash,
+				servicePubkey
+			});
+			if (stored.status === 'hit') {
+				return jsonStoredScore(stored.score);
+			}
+			if (stored.status === 'unavailable') {
+				return jsonTryAgain();
+			}
 		}
 
-		// Derive all scoring inputs and the content hash from the verified event.
-		const { recipePubkey, recipeDTag, title, ingredients, tags, servings, contentHash } =
-			extractRecipeForScoring(verifiedRecipe);
+		// Derive all scoring inputs and the content hash from the resolved verified event.
+		const { recipePubkey, recipeDTag, title, ingredients, tags, servings, contentHash } = extracted;
 
 		if (ingredients.length === 0) {
 			return json(
@@ -148,43 +242,13 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			);
 		}
 
-		// Check stored service-signed Nourish scores before counting or calling AI.
-		const NOTIFICATION_PRIVATE_KEY =
-			(platform?.env as any)?.NOTIFICATION_PRIVATE_KEY || env.NOTIFICATION_PRIVATE_KEY;
-		const servicePubkey = resolveServicePubkey(NOTIFICATION_PRIVATE_KEY);
-
-		const stored = await fetchStoredNourishScore({
-			recipePubkey,
-			recipeDTag,
-			contentHash,
-			servicePubkey
-		});
-
-		if (stored.status === 'hit') {
-			const s = stored.score;
-			return json({
-				success: true,
-				scores: s.scores,
-				improvements: s.improvements,
-				ingredient_signals: s.ingredientSignals,
-				...(s.audienceScores ? { audience_scores: s.audienceScores } : {}),
-				...(s.macros ? { macros: s.macros } : {}),
-				labels: s.labels,
-				promptVersion: s.promptVersion,
-				contentHash: s.contentHash,
-				createdAt: s.createdAt,
-				...(s.updatedAt !== undefined ? { updatedAt: s.updatedAt } : {})
-			});
-		}
-
-		if (stored.status === 'unavailable') {
+		if (
+			measureNourishPromptInputBytes({ title, servings, tags, ingredients }) >
+			MAX_NOURISH_PROMPT_INPUT_BYTES
+		) {
 			return json(
-				{
-					success: false,
-					code: 'TRY_AGAIN',
-					error: "Nourish scoring isn't available right now. Try again in a bit."
-				},
-				{ status: 503 }
+				{ success: false, error: 'This recipe is too long for Nourish analysis.' },
+				{ status: 400 }
 			);
 		}
 

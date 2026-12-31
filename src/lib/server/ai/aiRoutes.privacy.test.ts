@@ -21,6 +21,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { inspect } from 'node:util';
 import {
+  RECIPE_FETCH_RELAYS,
+  STORED_SCORE_RELAYS
+} from '../../nourish/nourishRecipe.server';
+import {
   ALL_MARKERS,
   FAILURE_MODES,
   FEATURE_CASES,
@@ -409,14 +413,15 @@ describe('Nourish publishing: the real publisher, mocked relay I/O', () => {
   });
 
   it('publisher failure (relay socket throws) logs no identifiers or exception text', async () => {
+    const prePublishSockets = STORED_SCORE_RELAYS.length + RECIPE_FETCH_RELAYS.length;
     let socketsOpened = 0;
     vi.stubGlobal(
       'WebSocket',
       class extends FakeRelaySocket {
         constructor(url: string) {
           socketsOpened += 1;
-          // Let the 3 stored-score lookup sockets complete with EOSE, then fail publish sockets.
-          if (socketsOpened > 3) {
+          // Let pre-score lookup sockets complete with EOSE, then fail publish sockets.
+          if (socketsOpened > prePublishSockets) {
             throw new Error(`connect failed ${url} ${MARK.recipeId}`);
           }
           super(url);

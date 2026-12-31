@@ -9,10 +9,14 @@ import { NOURISH_SCORE_LIMITS } from '$lib/server/ai/rateLimits.server';
 import { computeContentHash, buildNourishDTag } from '$lib/nourish/nourishRelay';
 import { buildNourishEventParts } from '$lib/nourish/nourishPublisher.server';
 import {
+	MAX_NOURISH_PROMPT_INPUT_BYTES,
 	PANTRY_RELAY,
 	PUBLIC_PUBLISH_RELAYS,
 	RECIPE_FETCH_RELAYS,
-	STORED_SCORE_RELAYS
+	STORED_SCORE_RELAYS,
+	extractRecipeForScoring,
+	measureNourishPromptInputBytes,
+	verifyRecipeEvent
 } from '$lib/nourish/nourishRecipe.server';
 import { NOURISH_CACHE_VERSION, NOURISH_PROMPT_VERSION, type NourishScores } from '$lib/nourish/types';
 
@@ -747,5 +751,443 @@ describe('POST /api/nourish body cap and post-lookup counting', () => {
 		);
 		expect(otherIp.status).toBe(200);
 		expect(SERVICE_PK).toMatch(/^[a-f0-9]{64}$/);
+	});
+});
+
+function buildRecipeAtExactBytes(opts: {
+	dTag: string;
+	targetBytes: number;
+	unit?: string;
+	createdAt?: number;
+}) {
+	const unit = opts.unit ?? 'a';
+	const unitBytes = new TextEncoder().encode(unit).length;
+	const base = makeSignedRecipe({
+		dTag: opts.dTag,
+		title: 'Sized Recipe',
+		servings: '4',
+		tags: ['soup'],
+		ingredients: ['x'],
+		createdAt: opts.createdAt
+	});
+	const baseExtracted = extractRecipeForScoring(verifyRecipeEvent(base)!);
+	// Subtract the 1-byte placeholder ingredient 'x' to get exact overhead (`- ` + title/servings/tags).
+	const overhead = measureNourishPromptInputBytes(baseExtracted) - 1;
+	const remaining = opts.targetBytes - overhead;
+	const repeatCount = Math.floor(remaining / unitBytes);
+	const remainder = remaining - repeatCount * unitBytes;
+	const ingredient = unit.repeat(repeatCount) + 'x'.repeat(remainder);
+
+	const recipe = makeSignedRecipe({
+		dTag: opts.dTag,
+		title: 'Sized Recipe',
+		servings: '4',
+		tags: ['soup'],
+		ingredients: [ingredient],
+		createdAt: opts.createdAt
+	});
+	const measured = measureNourishPromptInputBytes(extractRecipeForScoring(verifyRecipeEvent(recipe)!));
+	expect(measured).toBe(opts.targetBytes);
+	return recipe;
+}
+
+describe('POST /api/nourish prompt input byte limit', () => {
+	it('Path A accepts input at the 20,000-byte limit and rejects 20,001 bytes with 400 and no count', async () => {
+		const atLimit = buildRecipeAtExactBytes({
+			dTag: 'path-a-at-limit',
+			targetBytes: MAX_NOURISH_PROMPT_INPUT_BYTES
+		});
+		const overLimit = buildRecipeAtExactBytes({
+			dTag: 'path-a-over-limit',
+			targetBytes: MAX_NOURISH_PROMPT_INPUT_BYTES + 1
+		});
+		installMockRelays(() => ({ mode: 'eose', events: [] }));
+
+		const overRes = await POST(makeEvent({ recipeEvent: overLimit }));
+		expect(overRes.status).toBe(400);
+		expect((await overRes.json()).error).toBe('This recipe is too long for Nourish analysis.');
+		expect(mocks.runScoringPipeline).not.toHaveBeenCalled();
+		expect(mocks.publishNourishEvent).not.toHaveBeenCalled();
+		expect(db.rows('rate_counts')).toHaveLength(0);
+
+		const okRes = await POST(makeEvent({ recipeEvent: atLimit }));
+		expect(okRes.status).toBe(200);
+		expect(mocks.runScoringPipeline).toHaveBeenCalledTimes(1);
+		expect(mocks.publishNourishEvent).toHaveBeenCalledTimes(1);
+	});
+
+	it('Path B enforces the 20,000-byte limit on relay-fetched recipes', async () => {
+		const atLimit = buildRecipeAtExactBytes({
+			dTag: 'path-b-at-limit',
+			targetBytes: MAX_NOURISH_PROMPT_INPUT_BYTES
+		});
+		const overLimit = buildRecipeAtExactBytes({
+			dTag: 'path-b-over-limit',
+			targetBytes: MAX_NOURISH_PROMPT_INPUT_BYTES + 1
+		});
+
+		installMockRelays((url, filter) => {
+			if (Array.isArray(filter.kinds) && filter.kinds.includes(30023) && url === PANTRY_RELAY) {
+				const d = Array.isArray(filter['#d']) ? filter['#d'][0] : '';
+				if (d === 'path-b-over-limit') return { mode: 'eose', events: [overLimit] };
+				if (d === 'path-b-at-limit') return { mode: 'eose', events: [atLimit] };
+			}
+			return { mode: 'eose', events: [] };
+		});
+
+		const overRes = await POST(
+			makeEvent({ recipePubkey: AUTHOR_PK, recipeDTag: 'path-b-over-limit' })
+		);
+		expect(overRes.status).toBe(400);
+		expect((await overRes.json()).error).toBe('This recipe is too long for Nourish analysis.');
+		expect(mocks.runScoringPipeline).not.toHaveBeenCalled();
+		expect(db.rows('rate_counts')).toHaveLength(0);
+
+		const okRes = await POST(
+			makeEvent({ recipePubkey: AUTHOR_PK, recipeDTag: 'path-b-at-limit' })
+		);
+		expect(okRes.status).toBe(200);
+		expect(mocks.runScoringPipeline).toHaveBeenCalledTimes(1);
+	});
+
+	it('counts multi-byte UTF-8 characters by byte length rather than string length', async () => {
+		// 3-byte UTF-8 characters stay far below 20,000 UTF-16 code units while crossing 20,000 bytes.
+		const multiByteAtLimit = buildRecipeAtExactBytes({
+			dTag: 'utf8-at-limit',
+			targetBytes: MAX_NOURISH_PROMPT_INPUT_BYTES,
+			unit: '麺'
+		});
+		const multiByteOverLimit = buildRecipeAtExactBytes({
+			dTag: 'utf8-over-limit',
+			targetBytes: MAX_NOURISH_PROMPT_INPUT_BYTES + 1,
+			unit: '麺'
+		});
+		expect(multiByteOverLimit.content.length).toBeLessThan(MAX_NOURISH_PROMPT_INPUT_BYTES);
+		installMockRelays(() => ({ mode: 'eose', events: [] }));
+
+		const overRes = await POST(makeEvent({ recipeEvent: multiByteOverLimit }));
+		expect(overRes.status).toBe(400);
+		expect(mocks.runScoringPipeline).not.toHaveBeenCalled();
+		expect(db.rows('rate_counts')).toHaveLength(0);
+
+		const okRes = await POST(makeEvent({ recipeEvent: multiByteAtLimit }));
+		expect(okRes.status).toBe(200);
+		expect(mocks.runScoringPipeline).toHaveBeenCalledTimes(1);
+	});
+
+	it('still returns a matching stored score for an oversized recipe without counting or calling AI', async () => {
+		const overLimit = buildRecipeAtExactBytes({
+			dTag: 'stored-over-limit',
+			targetBytes: MAX_NOURISH_PROMPT_INPUT_BYTES + 500
+		});
+		const hash = await computeContentHash(overLimit.content);
+		const stored = makeSignedStoredScore({
+			recipePubkey: AUTHOR_PK,
+			recipeDTag: 'stored-over-limit',
+			contentHash: hash,
+			overallScore: 8
+		});
+
+		installMockRelays((url, filter) => {
+			if (Array.isArray(filter.kinds) && filter.kinds.includes(30078) && url === PANTRY_RELAY) {
+				return { mode: 'eose', events: [stored] };
+			}
+			return { mode: 'eose', events: [] };
+		});
+
+		const res = await POST(makeEvent({ recipeEvent: overLimit }));
+		expect(res.status).toBe(200);
+		expect((await res.json()).scores.overall.score).toBe(8);
+		expect(mocks.runScoringPipeline).not.toHaveBeenCalled();
+		expect(db.rows('rate_counts')).toHaveLength(0);
+	});
+});
+
+describe('POST /api/nourish newer-version resolution, relay unavailability, and Pantry fast-path', () => {
+	it('Path A Step 1: reads stored score and newer recipe versions concurrently in one wait window', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		const recipe = makeSignedRecipe({ dTag: 'concurrent-reads' });
+		const slowRelay = 'wss://nos.lol';
+
+		installMockRelays((url) => {
+			if (url === slowRelay) return { mode: 'hang' };
+			return { mode: 'eose', events: [] };
+		});
+
+		const pending = POST(makeEvent({ recipeEvent: recipe }));
+		// Advancing slightly past a single 3.5s relay timeout finishes both reads if launched concurrently.
+		await vi.advanceTimersByTimeAsync(3600);
+		const res = await pending;
+
+		expect(res.status).toBe(200);
+		expect(mocks.runScoringPipeline).toHaveBeenCalledTimes(1);
+	});
+
+	it('Path A Step 2 & Pantry fast-path: returns a Pantry match immediately even when another relay is silent', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		const older = makeSignedRecipe({
+			dTag: 'pantry-fast-path',
+			title: 'Original Soup',
+			ingredients: ['1 cup carrots'],
+			createdAt: 1700000100
+		});
+		const newer = makeSignedRecipe({
+			dTag: 'pantry-fast-path',
+			title: 'Newer Soup',
+			ingredients: ['2 cups carrots', '1 cup celery'],
+			createdAt: 1700000900
+		});
+		const olderHash = await computeContentHash(older.content);
+		const storedForOlder = makeSignedStoredScore({
+			recipePubkey: AUTHOR_PK,
+			recipeDTag: 'pantry-fast-path',
+			contentHash: olderHash,
+			overallScore: 7
+		});
+
+		installMockRelays((url, filter) => {
+			if (Array.isArray(filter.kinds) && filter.kinds.includes(30078)) {
+				if (url === PANTRY_RELAY) return { mode: 'eose', events: [storedForOlder] };
+				return { mode: 'hang' };
+			}
+			if (Array.isArray(filter.kinds) && filter.kinds.includes(30023)) {
+				if (url === PANTRY_RELAY) return { mode: 'eose', events: [newer] };
+				return { mode: 'hang' };
+			}
+			return { mode: 'hang' };
+		});
+
+		// Resolves without advancing the 3.5s timeout timers at all.
+		const res = await POST(makeEvent({ recipeEvent: older }));
+		expect(res.status).toBe(200);
+		const data = await res.json();
+		expect(data.scores.overall.score).toBe(7);
+		expect(data.contentHash).toBe(olderHash);
+		expect(mocks.runScoringPipeline).not.toHaveBeenCalled();
+		expect(mocks.publishNourishEvent).not.toHaveBeenCalled();
+		expect(db.rows('rate_counts')).toHaveLength(0);
+	});
+
+	it('Path A Step 3: preserves a newer version corrected score when an older signed version is sent', async () => {
+		const older = makeSignedRecipe({
+			dTag: 'version-preserved',
+			title: 'Old Version',
+			ingredients: ['1 cup oats'],
+			createdAt: 1700000100
+		});
+		const newer = makeSignedRecipe({
+			dTag: 'version-preserved',
+			title: 'Current Version',
+			ingredients: ['1 cup oats', '1 banana', '2 tbsp walnuts'],
+			createdAt: 1700000500
+		});
+		const newerHash = await computeContentHash(newer.content);
+		const correctedScore = makeSignedStoredScore({
+			recipePubkey: AUTHOR_PK,
+			recipeDTag: 'version-preserved',
+			contentHash: newerHash,
+			overallScore: 9,
+			createdAt: 1700000600,
+			updatedAt: 1700000700
+		});
+
+		installMockRelays((url, filter) => {
+			if (url === PANTRY_RELAY && Array.isArray(filter.kinds) && filter.kinds.includes(30023)) {
+				return { mode: 'eose', events: [newer] };
+			}
+			if (url === PANTRY_RELAY && Array.isArray(filter.kinds) && filter.kinds.includes(30078)) {
+				return { mode: 'eose', events: [correctedScore] };
+			}
+			return { mode: 'eose', events: [] };
+		});
+
+		const res = await POST(makeEvent({ recipeEvent: older }));
+		expect(res.status).toBe(200);
+		const data = await res.json();
+		expect(data.contentHash).toBe(newerHash);
+		expect(data.scores.overall.score).toBe(9);
+		expect(data.updatedAt).toBe(1700000700);
+		expect(mocks.runScoringPipeline).not.toHaveBeenCalled();
+		expect(mocks.publishNourishEvent).not.toHaveBeenCalled();
+		expect(db.rows('rate_counts')).toHaveLength(0);
+	});
+
+	it('Path A Step 3: scores the newer relay version when no stored score exists for it, and enforces the byte limit on it', async () => {
+		const older = makeSignedRecipe({
+			dTag: 'score-newer-version',
+			title: 'Old Version',
+			ingredients: ['1 cup oats'],
+			createdAt: 1700000100
+		});
+		const newer = makeSignedRecipe({
+			dTag: 'score-newer-version',
+			title: 'Newer Version',
+			ingredients: ['1 cup oats', '1 cup blueberries'],
+			createdAt: 1700000500
+		});
+		const newerHash = await computeContentHash(newer.content);
+
+		installMockRelays((url, filter) => {
+			if (url === PANTRY_RELAY && Array.isArray(filter.kinds) && filter.kinds.includes(30023)) {
+				return { mode: 'eose', events: [newer] };
+			}
+			return { mode: 'eose', events: [] };
+		});
+
+		const res = await POST(makeEvent({ recipeEvent: older }));
+		expect(res.status).toBe(200);
+		const data = await res.json();
+		expect(data.contentHash).toBe(newerHash);
+		expect(mocks.runScoringPipeline).toHaveBeenCalledTimes(1);
+		expect(mocks.runScoringPipeline.mock.calls[0][1]).toMatchObject({
+			title: 'Newer Version',
+			ingredients: ['1 cup oats', '1 cup blueberries']
+		});
+		expect(mocks.publishNourishEvent.mock.calls[0][0]).toMatchObject({
+			contentHash: newerHash
+		});
+
+		// If the newer version on relays exceeds 20,000 bytes, reject with 400 and no extra count.
+		const oversizedNewer = buildRecipeAtExactBytes({
+			dTag: 'score-newer-oversized',
+			targetBytes: MAX_NOURISH_PROMPT_INPUT_BYTES + 1,
+			createdAt: 1700000900
+		});
+		const smallOlder = makeSignedRecipe({
+			dTag: 'score-newer-oversized',
+			title: 'Small Older',
+			ingredients: ['1 apple'],
+			createdAt: 1700000100
+		});
+		mocks.runScoringPipeline.mockClear();
+		const rowsBefore = db.rows('rate_counts').map((r) => ({ ...r }));
+
+		installMockRelays((url, filter) => {
+			if (url === PANTRY_RELAY && Array.isArray(filter.kinds) && filter.kinds.includes(30023)) {
+				return { mode: 'eose', events: [oversizedNewer] };
+			}
+			return { mode: 'eose', events: [] };
+		});
+
+		const overRes = await POST(makeEvent({ recipeEvent: smallOlder }));
+		expect(overRes.status).toBe(400);
+		expect(mocks.runScoringPipeline).not.toHaveBeenCalled();
+		expect(db.rows('rate_counts')).toEqual(rowsBefore);
+	});
+
+	it('Path A Step 4: scores the sent version when at least one relay finishes without a newer version', async () => {
+		const olderOnRelay = makeSignedRecipe({
+			dTag: 'just-edited',
+			title: 'Older Relay Copy',
+			ingredients: ['1 cup rice'],
+			createdAt: 1700000100
+		});
+		const justEdited = makeSignedRecipe({
+			dTag: 'just-edited',
+			title: 'Just Edited Copy',
+			ingredients: ['1 cup brown rice', '1 cup broccoli'],
+			createdAt: 1700000800
+		});
+		const editedHash = await computeContentHash(justEdited.content);
+
+		installMockRelays((url, filter) => {
+			if (Array.isArray(filter.kinds) && filter.kinds.includes(30023)) {
+				if (url === PANTRY_RELAY) return { mode: 'eose', events: [olderOnRelay] };
+				return { mode: 'error' };
+			}
+			return { mode: 'eose', events: [] };
+		});
+
+		const res = await POST(makeEvent({ recipeEvent: justEdited }));
+		expect(res.status).toBe(200);
+		expect((await res.json()).contentHash).toBe(editedHash);
+		expect(mocks.runScoringPipeline).toHaveBeenCalledTimes(1);
+		expect(mocks.runScoringPipeline.mock.calls[0][1]).toMatchObject({
+			title: 'Just Edited Copy',
+			ingredients: ['1 cup brown rice', '1 cup broccoli']
+		});
+	});
+
+	it('Path A Step 5: returns 503 with nothing counted or published when no relay finishes the recipe read', async () => {
+		const recipe = makeSignedRecipe({ dTag: 'recipe-read-down' });
+
+		installMockRelays((_url, filter) => {
+			if (Array.isArray(filter.kinds) && filter.kinds.includes(30023)) {
+				return { mode: 'error' };
+			}
+			return { mode: 'eose', events: [] };
+		});
+
+		const res = await POST(makeEvent({ recipeEvent: recipe }));
+		expect(res.status).toBe(503);
+		expect(await res.json()).toMatchObject({ success: false, code: 'TRY_AGAIN' });
+		expect(mocks.runScoringPipeline).not.toHaveBeenCalled();
+		expect(mocks.publishNourishEvent).not.toHaveBeenCalled();
+		expect(db.rows('rate_counts')).toHaveLength(0);
+	});
+
+	it('Path B returns 503 when no relay finishes, and 404 when at least one relay finishes with no match', async () => {
+		installMockRelays((_url, filter) => {
+			if (Array.isArray(filter.kinds) && filter.kinds.includes(30023)) {
+				return { mode: 'error' };
+			}
+			return { mode: 'eose', events: [] };
+		});
+
+		const unavailableRes = await POST(
+			makeEvent({ recipePubkey: AUTHOR_PK, recipeDTag: 'silent-relays' })
+		);
+		expect(unavailableRes.status).toBe(503);
+		expect(await unavailableRes.json()).toMatchObject({ success: false, code: 'TRY_AGAIN' });
+		expect(mocks.runScoringPipeline).not.toHaveBeenCalled();
+		expect(mocks.publishNourishEvent).not.toHaveBeenCalled();
+		expect(db.rows('rate_counts')).toHaveLength(0);
+
+		installMockRelays((url, filter) => {
+			if (Array.isArray(filter.kinds) && filter.kinds.includes(30023)) {
+				if (url === PANTRY_RELAY) return { mode: 'eose', events: [] };
+				return { mode: 'error' };
+			}
+			return { mode: 'eose', events: [] };
+		});
+
+		const notFoundRes = await POST(
+			makeEvent({ recipePubkey: AUTHOR_PK, recipeDTag: 'confirmed-missing' })
+		);
+		expect(notFoundRes.status).toBe(404);
+		expect(mocks.runScoringPipeline).not.toHaveBeenCalled();
+		expect(db.rows('rate_counts')).toHaveLength(0);
+	});
+
+	it('Path B Pantry fast-path: returns a Pantry stored-score match without waiting on silent public relays', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		const recipe = makeSignedRecipe({ dTag: 'path-b-pantry-fast' });
+		const hash = await computeContentHash(recipe.content);
+		const stored = makeSignedStoredScore({
+			recipePubkey: AUTHOR_PK,
+			recipeDTag: 'path-b-pantry-fast',
+			contentHash: hash,
+			overallScore: 9
+		});
+
+		installMockRelays((url, filter) => {
+			if (Array.isArray(filter.kinds) && filter.kinds.includes(30023)) {
+				if (url === PANTRY_RELAY) return { mode: 'eose', events: [recipe] };
+				return { mode: 'eose', events: [] };
+			}
+			if (Array.isArray(filter.kinds) && filter.kinds.includes(30078)) {
+				if (url === PANTRY_RELAY) return { mode: 'eose', events: [stored] };
+				return { mode: 'hang' };
+			}
+			return { mode: 'eose', events: [] };
+		});
+
+		const res = await POST(
+			makeEvent({ recipePubkey: AUTHOR_PK, recipeDTag: 'path-b-pantry-fast' })
+		);
+		expect(res.status).toBe(200);
+		expect((await res.json()).scores.overall.score).toBe(9);
+		expect(mocks.runScoringPipeline).not.toHaveBeenCalled();
+		expect(db.rows('rate_counts')).toHaveLength(0);
 	});
 });

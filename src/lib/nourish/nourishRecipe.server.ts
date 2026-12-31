@@ -40,6 +40,11 @@ const MAX_DTAG_LENGTH = 200;
 const DEFAULT_RELAY_TIMEOUT_MS = 3500;
 const MAX_EVENTS_PER_RELAY = 20;
 
+/** Maximum combined UTF-8 byte length of verified recipe fields sent into the Nourish prompt. */
+export const MAX_NOURISH_PROMPT_INPUT_BYTES = 20_000;
+
+const utf8Encoder = new TextEncoder();
+
 export const PANTRY_RELAY = 'wss://pantry.zap.cooking';
 export const PUBLIC_PUBLISH_RELAYS: readonly string[] = [
 	'wss://nos.lol',
@@ -99,13 +104,18 @@ export interface StoredNourishScore {
 
 export type StoredScoreReadResult =
 	| { status: 'hit'; score: StoredNourishScore }
-	| { status: 'miss' }
-	| { status: 'unavailable' };
+	| { status: 'miss'; scores: StoredNourishScore[] }
+	| { status: 'unavailable'; scores: StoredNourishScore[] };
+
+export interface RecipeRelayFetchResult {
+	recipe: VerifiedRecipeEvent | null;
+	anyRelayFinished: boolean;
+}
 
 interface SingleRelayQueryResult {
 	url: string;
 	ok: boolean;
-	reason?: 'closed' | 'timeout' | 'error';
+	reason?: 'closed' | 'timeout' | 'error' | 'aborted';
 	events: unknown[];
 }
 
@@ -206,6 +216,27 @@ export function extractRecipeForScoring(verified: VerifiedRecipeEvent): Extracte
 	};
 }
 
+/**
+ * Measure the combined UTF-8 byte length of the verified recipe fields
+ * inserted into the Nourish scoring prompt (`title`, `servings`, `tags`,
+ * and `ingredients`, including list separators added to the prompt).
+ */
+export function measureNourishPromptInputBytes(input: {
+	title: string;
+	servings: string;
+	tags: string[];
+	ingredients: string[];
+}): number {
+	const formattedTags = input.tags.join(', ');
+	const formattedIngredients = input.ingredients.map((i) => `- ${i}`).join('\n');
+	return (
+		utf8Encoder.encode(input.title).length +
+		utf8Encoder.encode(input.servings).length +
+		utf8Encoder.encode(formattedTags).length +
+		utf8Encoder.encode(formattedIngredients).length
+	);
+}
+
 /** Resolve the service pubkey expected to sign stored Nourish events. */
 export function resolveServicePubkey(privateKey?: string): string {
 	if (typeof privateKey === 'string' && privateKey.trim().length > 0) {
@@ -219,14 +250,18 @@ export function resolveServicePubkey(privateKey?: string): string {
 }
 
 /**
- * Query one relay via raw WebSocket until EOSE, CLOSED, error, or timeout.
+ * Query one relay via raw WebSocket until EOSE, CLOSED, error, timeout, or abort.
  * Only an explicit EOSE for this subscription sets `ok: true`.
  */
 function querySingleRelay(
 	url: string,
 	filter: Record<string, unknown>,
-	timeoutMs: number = DEFAULT_RELAY_TIMEOUT_MS
+	timeoutMs: number = DEFAULT_RELAY_TIMEOUT_MS,
+	signal?: AbortSignal
 ): Promise<SingleRelayQueryResult> {
+	if (signal?.aborted) {
+		return Promise.resolve({ url, ok: false, reason: 'aborted', events: [] });
+	}
 	if (typeof WebSocket === 'undefined') {
 		return Promise.resolve({ url, ok: false, reason: 'error', events: [] });
 	}
@@ -237,13 +272,18 @@ function querySingleRelay(
 		let ws: WebSocket | null = null;
 		let settled = false;
 
-		const finish = (ok: boolean, reason?: 'closed' | 'timeout' | 'error') => {
+		const onAbort = () => finish(false, 'aborted');
+
+		const finish = (ok: boolean, reason?: 'closed' | 'timeout' | 'error' | 'aborted') => {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
+			if (signal) {
+				signal.removeEventListener('abort', onAbort);
+			}
 			if (ws) {
 				try {
-					if (ok && ws.readyState === WebSocket.OPEN) {
+					if ((ok || reason === 'aborted') && ws.readyState === WebSocket.OPEN) {
 						ws.send(JSON.stringify(['CLOSE', subId]));
 					}
 				} catch {
@@ -259,6 +299,9 @@ function querySingleRelay(
 		};
 
 		const timer = setTimeout(() => finish(false, 'timeout'), timeoutMs);
+		if (signal) {
+			signal.addEventListener('abort', onAbort, { once: true });
+		}
 
 		try {
 			ws = new WebSocket(url);
@@ -309,20 +352,28 @@ function compareByNewest(a: NostrEvent, b: NostrEvent): number {
 	return a.id < b.id ? 1 : -1;
 }
 
+/** True when `candidate` is strictly newer than `current` by NIP-01 replaceable ordering. */
+export function isNewerRecipeEvent(
+	candidate: VerifiedRecipeEvent,
+	current: VerifiedRecipeEvent
+): boolean {
+	return compareByNewest(candidate.event, current.event) > 0;
+}
+
 /**
  * Fetch a kind-30023 recipe event by address from the fixed relay list,
  * verify every candidate's hash, signature, and coordinate, and return
- * the newest valid event.
+ * the newest valid event along with whether any relay completed with EOSE.
  */
 export async function fetchRecipeFromRelays(
 	recipePubkey: string,
 	recipeDTag: string,
-	opts: { relays?: readonly string[]; timeoutMs?: number } = {}
-): Promise<VerifiedRecipeEvent | null> {
+	opts: { relays?: readonly string[]; timeoutMs?: number; signal?: AbortSignal } = {}
+): Promise<RecipeRelayFetchResult> {
 	const targetPubkey = recipePubkey.trim().toLowerCase();
 	const targetDTag = recipeDTag.trim();
 	if (!LOWER_HEX_64_RE.test(targetPubkey) || !targetDTag || targetDTag.length > MAX_DTAG_LENGTH) {
-		return null;
+		return { recipe: null, anyRelayFinished: false };
 	}
 
 	const relays = opts.relays ?? RECIPE_FETCH_RELAYS;
@@ -334,11 +385,15 @@ export async function fetchRecipeFromRelays(
 	};
 
 	const results = await Promise.all(
-		relays.map((url) => querySingleRelay(url, filter, opts.timeoutMs ?? DEFAULT_RELAY_TIMEOUT_MS))
+		relays.map((url) =>
+			querySingleRelay(url, filter, opts.timeoutMs ?? DEFAULT_RELAY_TIMEOUT_MS, opts.signal)
+		)
 	);
 
 	let newest: VerifiedRecipeEvent | null = null;
+	let anyRelayFinished = false;
 	for (const res of results) {
+		if (res.ok) anyRelayFinished = true;
 		for (const raw of res.events) {
 			const verified = verifyRecipeEvent(raw);
 			if (!verified) continue;
@@ -351,7 +406,7 @@ export async function fetchRecipeFromRelays(
 		}
 	}
 
-	return newest;
+	return { recipe: newest, anyRelayFinished };
 }
 
 /** Parse a verified kind-30078 Nourish event into the API score shape. */
@@ -500,12 +555,52 @@ function compareStoredScores(a: StoredNourishScore, b: StoredNourishScore): numb
 	return a.eventId < b.eventId ? 1 : -1;
 }
 
+function collectVerifiedStoredScores(
+	events: unknown[],
+	servicePubkey: string,
+	expectedDTag: string,
+	targetPromptVersion: string
+): StoredNourishScore[] {
+	const out: StoredNourishScore[] = [];
+	for (const raw of events) {
+		const verified = verifySignedNostrEvent(raw, 30078);
+		if (!verified) continue;
+		if (verified.pubkey !== servicePubkey) continue;
+		if (getDTag(verified.tags) !== expectedDTag) continue;
+
+		const parsed = parseStoredNourishEvent(verified);
+		if (!parsed) continue;
+		if (parsed.promptVersion !== targetPromptVersion) continue;
+		out.push(parsed);
+	}
+	return out;
+}
+
+/** Pick the newest verified stored score matching `contentHash`. */
+export function pickMatchingStoredScore(
+	scores: readonly StoredNourishScore[],
+	contentHash: string
+): StoredNourishScore | null {
+	const target = contentHash.toLowerCase();
+	let bestMatch: StoredNourishScore | null = null;
+	for (const score of scores) {
+		if (score.contentHash.toLowerCase() !== target) continue;
+		if (!bestMatch || compareStoredScores(score, bestMatch) > 0) {
+			bestMatch = score;
+		}
+	}
+	return bestMatch;
+}
+
 /**
  * Check the Pantry and public publish relays for an existing kind-30078
  * Nourish score signed by the service key for this recipe.
  *
+ * Returns immediately if the Pantry holds a matching score, without waiting on
+ * slower public relays. Otherwise waits for all configured relays.
+ *
  * Returns:
- *   - `hit`         if any relay holds a verified score with the same
+ *   - `hit`         if a relay holds a verified score with the same
  *                   `content_hash` and `prompt_version`
  *   - `miss`        if no matching score exists and the Pantry read finished with EOSE
  *   - `unavailable` if no matching score was found and the Pantry read did not finish with EOSE
@@ -523,6 +618,7 @@ export async function fetchStoredNourishScore(opts: {
 	const targetPromptVersion = opts.promptVersion ?? NOURISH_PROMPT_VERSION;
 	const expectedDTag = buildNourishDTag(opts.recipePubkey, opts.recipeDTag);
 	const servicePubkey = opts.servicePubkey.toLowerCase();
+	const timeoutMs = opts.timeoutMs ?? DEFAULT_RELAY_TIMEOUT_MS;
 
 	const filter = {
 		kinds: [30078],
@@ -531,38 +627,63 @@ export async function fetchStoredNourishScore(opts: {
 		limit: 5
 	};
 
-	const results = await Promise.all(
-		relays.map((url) => querySingleRelay(url, filter, opts.timeoutMs ?? DEFAULT_RELAY_TIMEOUT_MS))
-	);
+	const abortController = new AbortController();
+	const queryEntries = relays.map((url) => ({
+		url,
+		promise: querySingleRelay(url, filter, timeoutMs, abortController.signal)
+	}));
 
-	let bestMatch: StoredNourishScore | null = null;
-	for (const res of results) {
-		for (const raw of res.events) {
-			const verified = verifySignedNostrEvent(raw, 30078);
-			if (!verified) continue;
-			if (verified.pubkey !== servicePubkey) continue;
-			if (getDTag(verified.tags) !== expectedDTag) continue;
-
-			const parsed = parseStoredNourishEvent(verified);
-			if (!parsed) continue;
-			if (parsed.contentHash.toLowerCase() !== opts.contentHash.toLowerCase()) continue;
-			if (parsed.promptVersion !== targetPromptVersion) continue;
-
-			if (!bestMatch || compareStoredScores(parsed, bestMatch) > 0) {
-				bestMatch = parsed;
-			}
+	const finishAll = async (): Promise<StoredScoreReadResult> => {
+		const results = await Promise.all(queryEntries.map((entry) => entry.promise));
+		const allScores: StoredNourishScore[] = [];
+		for (const res of results) {
+			allScores.push(
+				...collectVerifiedStoredScores(res.events, servicePubkey, expectedDTag, targetPromptVersion)
+			);
 		}
+
+		const bestMatch = pickMatchingStoredScore(allScores, opts.contentHash);
+		if (bestMatch) {
+			return { status: 'hit', score: bestMatch };
+		}
+
+		const pantryResult = results.find((r) => r.url === PANTRY_RELAY);
+		const authoritativeReadOk = pantryResult ? pantryResult.ok : results.some((r) => r.ok);
+		if (!authoritativeReadOk) {
+			return { status: 'unavailable', scores: allScores };
+		}
+
+		return { status: 'miss', scores: allScores };
+	};
+
+	const pantryEntry = queryEntries.find((entry) => entry.url === PANTRY_RELAY);
+	if (!pantryEntry) {
+		return finishAll();
 	}
 
-	if (bestMatch) {
-		return { status: 'hit', score: bestMatch };
-	}
+	return new Promise<StoredScoreReadResult>((resolve) => {
+		let settled = false;
+		const finish = (result: StoredScoreReadResult) => {
+			if (settled) return;
+			settled = true;
+			resolve(result);
+		};
 
-	const pantryResult = results.find((r) => r.url === PANTRY_RELAY);
-	const authoritativeReadOk = pantryResult ? pantryResult.ok : results.some((r) => r.ok);
-	if (!authoritativeReadOk) {
-		return { status: 'unavailable' };
-	}
+		pantryEntry.promise.then((pantryRes) => {
+			if (settled) return;
+			const pantryScores = collectVerifiedStoredScores(
+				pantryRes.events,
+				servicePubkey,
+				expectedDTag,
+				targetPromptVersion
+			);
+			const pantryMatch = pickMatchingStoredScore(pantryScores, opts.contentHash);
+			if (pantryMatch) {
+				abortController.abort();
+				finish({ status: 'hit', score: pantryMatch });
+			}
+		});
 
-	return { status: 'miss' };
+		finishAll().then(finish);
+	});
 }

@@ -50,6 +50,7 @@
 	let loading = false;
 	let checking = false;
 	let stale = false;
+	let scoredNewerVersion = false;
 	let analyzedAt = 0;
 	let error = '';
 	// In-flight flag for user-triggered rescore (upgrade + refresh button
@@ -115,6 +116,7 @@
 	$: if (!open) {
 		error = '';
 		stale = false;
+		scoredNewerVersion = false;
 		pantryTimeout = false;
 		attemptCount = 0;
 		fetched = false;
@@ -174,6 +176,7 @@
 
 		checking = true;
 		error = '';
+		scoredNewerVersion = false;
 		pantryTimeout = false;
 		let result: ResolveResult = { status: 'miss' };
 		try {
@@ -240,6 +243,7 @@
 		loading = true;
 		error = '';
 		stale = false;
+		scoredNewerVersion = false;
 		try {
 			const info = parseMarkdownForEditing(event.content);
 
@@ -267,6 +271,7 @@
 			scores = data.scores;
 			macros = parseMacrosBlock(data.macros);
 			scoreHash = data.contentHash ?? contentHash;
+			scoredNewerVersion = Boolean(data.contentHash && data.contentHash !== contentHash);
 			analyzedAt = data.createdAt ?? Math.floor(Date.now() / 1000);
 			resolvedPromptVersion = data.promptVersion ?? NOURISH_PROMPT_VERSION;
 			resolvedUpdatedAt = typeof data.updatedAt === 'number' ? data.updatedAt : undefined;
@@ -320,6 +325,7 @@
 		scores = null;
 		macros = undefined;
 		stale = false;
+		scoredNewerVersion = false;
 
 		const { recipePubkey, recipeDTag } = getRecipeCoordinates();
 		const key: NourishCacheKey = {
@@ -408,6 +414,7 @@
 
 		isRescoring = true;
 		error = '';
+		scoredNewerVersion = false;
 		try {
 			// Purge local layers so the fresh server response is what the
 			// card renders next. Pantry gets overwritten server-side via
@@ -446,6 +453,7 @@
 			scores = data.scores;
 			macros = parseMacrosBlock(data.macros);
 			scoreHash = data.contentHash ?? contentHash;
+			scoredNewerVersion = Boolean(data.contentHash && data.contentHash !== contentHash);
 			analyzedAt = data.createdAt ?? Math.floor(Date.now() / 1000);
 			resolvedPromptVersion = data.promptVersion ?? NOURISH_PROMPT_VERSION;
 			resolvedUpdatedAt = typeof data.updatedAt === 'number' ? data.updatedAt : undefined;
@@ -532,6 +540,10 @@
 						Refresh
 					</button>
 				{/if}
+			</div>
+		{:else if scoredNewerVersion}
+			<div class="stale-banner">
+				<p class="stale-text">This profile reflects a newer version of this recipe. Reload the page to view the latest recipe.</p>
 			</div>
 		{/if}
 
