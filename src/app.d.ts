@@ -129,6 +129,8 @@ declare global {
             idFromName(name: string): unknown;
             get(id: unknown): { fetch(input: string, init?: RequestInit): Promise<Response> };
           };
+          /** The survey at /support/survey: open only when exactly "true". Plain var (wrangler.jsonc). */
+          SURVEY_ENABLED?: string;
           /** D1 database for scheduled posts (zapcooking-scheduler). */
           SCHEDULER_DB?: {
             prepare(query: string): {
