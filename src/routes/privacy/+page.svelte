@@ -25,7 +25,7 @@
   <h1 class="text-3xl font-bold mb-8" style="color: var(--color-text-primary)">Privacy Policy</h1>
 
   <div class="flex flex-col gap-6 leading-relaxed" style="color: var(--color-text-primary)">
-    <p class="text-sm opacity-75">Last updated: December 26, 2026</p>
+    <p class="text-sm opacity-75">Last updated: December 30, 2026</p>
 
     <p>Zap Cooking LLC ("Zap Cooking," "we," "our," or "us") respects your privacy and is committed to transparency about how information is handled when you use our website, mobile applications, and related services (collectively, the "Service").</p>
 
@@ -101,6 +101,7 @@
       <li>A reference to any payment you have made, so we can activate your membership</li>
       <li>If you host live streams: a record of each stream, a record that you confirmed you are 18 or older and agreed to the Terms of Service, and whether you have been blocked from hosting (see "Live video" below)</li>
       <li>If you have asked for access to host live streams: your request and our decision</li>
+      <li>If you have answered a survey: your answers (see "Surveys" below)</li>
     </ul>
 
     <p>These contain no name, email address, phone number, card number, or billing address, because we do not collect those. You can request deletion of them at any time — see our <a href="/delete-account" class="text-primary hover:underline">Account and Data Deletion</a> page. A few live-streaming records are kept after an account is deleted: records under review because of a report, records we must preserve by law, and a block from hosting. "Live video" below explains when.</p>
@@ -114,6 +115,18 @@
     <p>Reports about child safety or illegal content outside live streams are different. We keep the ID of the post, if you reported one, the account you reported, the reason, anything you write, whether you used our website, Android app or iPhone app, and the time, and we may keep them longer than 90 days. The report itself has no identifier for who sent it. To limit abuse, we count reports separately, using a pseudonymous identifier derived from your IP address, and delete that count within about a day.</p>
 
     <p>You do not need an account to report a live stream. Reporting a comment in a stream's chat requires you to be signed in: your browser signs the request, and we check the signature but do not store your public key with the report or include it in the alert. For each live stream report, our moderators receive an encrypted Nostr direct message with the reason and a link to the stream, and nothing about you. Child safety and violence reports alert them every time; other reports about the same stream are grouped, with at most one alert per stream every 10 minutes. A report does not end a stream on its own: a moderator reviews it and decides what to do, and can act right away, before a review is complete.</p>
+
+    <h3 class="text-xl font-semibold mt-6 mb-3" style="color: var(--color-text-primary)">1.8 Surveys</h3>
+
+    <p>Sometimes we ask people to answer a short survey on Zap Cooking. Taking part is up to you.</p>
+
+    <p><strong>What we collect.</strong> Your answers, whether you said you're open to a call, and when you sent them. You have to be signed in to answer, and we store your answers with your public key.</p>
+
+    <p><strong>Why.</strong> To learn how people cook and look for recipes, so we can make Zap Cooking better; to check that an account can take part; and to send a zap to the people who do. If you said you're open to a call, we may contact you to arrange one.</p>
+
+    <p><strong>Who sees them.</strong> Only the Zap Cooking team. We don't publish your answers or your public key, and we don't send them to Nostr relays. If we quote an answer, we leave out your public key and name. The zap we send you is public on Nostr, like any zap.</p>
+
+    <p><strong>How long we keep them.</strong> We delete survey answers within 90 days after the survey closes, and sooner if you delete your account.</p>
 
     <!-- Section 2 -->
     <h2 class="text-2xl font-bold mt-8 mb-4" style="color: var(--color-text-primary)">2. How We Use Information</h2>
@@ -310,7 +323,7 @@
     <!-- Section 12 -->
     <h2 class="text-2xl font-bold mt-8 mb-4" style="color: var(--color-text-primary)">12. Data Retention</h2>
 
-    <p>Except where described in "AI features," "What we hold against your public key," "Reports you send us," and "Live video," we do not retain your user-generated content on our servers. Content published through the Nostr protocol is stored on decentralized relays and may persist on those relays even if you stop using the Service.</p>
+    <p>Except where described in "AI features," "What we hold against your public key," "Reports you send us," "Surveys," and "Live video," we do not retain your user-generated content on our servers. Content published through the Nostr protocol is stored on decentralized relays and may persist on those relays even if you stop using the Service.</p>
 
     <p>For content on relays we operate (The Pantry), we retain content in accordance with our relay operations and moderation practices. We may remove content from our relays, but we cannot remove content from third-party relays.</p>
 

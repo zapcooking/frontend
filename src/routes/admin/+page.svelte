@@ -33,6 +33,12 @@
         </a>
       </li>
       <li>
+        <a href="/admin/survey">
+          <span class="title">Survey answers</span>
+          <span class="desc">Answers from /support/survey; mark each one paid or declined after you zap by hand.</span>
+        </a>
+      </li>
+      <li>
         <a href="/admin/fresh">
           <span class="title">Who’s in Fresh</span>
           <span class="desc">Look up a person, see the picked and blocked lists, and add a cook.</span>

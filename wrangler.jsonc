@@ -141,6 +141,10 @@
     // after a membership ends: see the contract.
     "KITCHEN_PAGES_ENABLED": "false",
     "KITCHEN_PAGES_ALL_MEMBERS": "false",
+    // The survey at /support/survey (src/lib/survey/). The server refuses answers
+    // unless this is "true". Off in production; on for previews. Seth approves
+    // turning it on in production, after migration 0019 is applied there.
+    "SURVEY_ENABLED": "false",
     // Cheffy chat runs on gpt-6-luna in production (docs/ai/luna.md).
     // Delete this line to roll back to the default (gpt-4.1-mini).
     "AI_CHEFFY_CHAT_MODEL": "gpt-6-luna",
@@ -178,7 +182,8 @@
         // The same as production, so Cheffy's replies can be checked on a preview.
         "AI_CHEFFY_CHAT_MODEL": "gpt-6-luna",
         "KITCHEN_PAGES_ENABLED": "false",
-        "KITCHEN_PAGES_ALL_MEMBERS": "false"
+        "KITCHEN_PAGES_ALL_MEMBERS": "false",
+        "SURVEY_ENABLED": "true"
       },
       "kv_namespaces": [
         {

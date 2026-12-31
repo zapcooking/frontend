@@ -70,7 +70,7 @@
   <div class="flex flex-col gap-6 leading-relaxed" style="color: var(--color-text-primary)">
     <p class="text-sm opacity-75">
       <strong>Zap Cooking</strong> — operated by Zap Cooking LLC<br />
-      Last updated: 15 November 2026
+      Last updated: 30 December 2026
     </p>
 
     <hr style="border-color: var(--color-input-border)" />
@@ -163,6 +163,7 @@
       <li><strong>Your live stream records</strong> — any stream you are hosting is ended, and the records of streams you hosted are deleted, except a stream under review because of a report or records we must preserve by law (see "What we keep" below)</li>
       <li><strong>Your monthly hosting summaries</strong> — the monthly totals of the streams you hosted (how many, how long, viewing time, the most viewers at once, and sats zapped)</li>
       <li><strong>Your hosting agreement record</strong> — the record that you confirmed you are 18 or older and agreed to the Terms before going live, unless one of your streams is under review, your account is blocked from hosting, or the record must be preserved by law</li>
+      <li><strong>Your survey answers</strong> — anything you answered in a Zap Cooking survey, and whether you said you're open to a call</li>
       <li><strong>Your content stored on Pantry</strong>, the Nostr relay we operate at pantry.zap.cooking — recipes, posts, comments, reactions, and group messages held there</li>
       <li><strong>Any support correspondence</strong> associated with your account</li>
     </ul>

@@ -5,7 +5,8 @@
  *   Body: { source?: 'web' | 'ios' | 'android' }   (send `{}` if nothing)
  *   Records a deletion request for the pubkey that signed the NIP-98
  *   header, stops Stripe renewal and deletes scheduled posts at once
- *   (see $lib/accountDeletion.server), and leaves the rest for staff.
+ *   (see $lib/accountDeletion.server), deletes blog data and survey
+ *   answers, and leaves the rest for staff.
  *   Idempotent while pending: a repeat folds into the same row.
  *   → 202 { status: 'pending', requested_at, billing, scheduled_posts_removed }
  *   requested_at is the FIRST pending request's time — the 30-day clock.
@@ -39,6 +40,7 @@ import { deleteBlog } from '$lib/kitchenPage/blogs.server';
 import { purgeLiveSessions } from '$lib/live/admin.server';
 import type { LiveDb } from '$lib/live/sessions.server';
 import { readStreamConfig } from '$lib/live/stream.server';
+import { deleteSurveyResponses } from '$lib/survey/responses.server';
 
 export const POST: RequestHandler = async ({ request, platform }) => {
   const db = platform?.env?.SCHEDULER_DB;
@@ -98,6 +100,14 @@ export const POST: RequestHandler = async ({ request, platform }) => {
           `[Account Deletion] blog purge failed: ${(blogError as Error)?.name ?? 'error'}`
         );
       }
+    }
+    // And their survey answers. Like the blog data, a failure must not stop the request.
+    try {
+      await deleteSurveyResponses(db, pubkey);
+    } catch (surveyError) {
+      console.error(
+        `[Account Deletion] survey purge failed: ${(surveyError as Error)?.name ?? 'error'}`
+      );
     }
     const now = Math.floor(Date.now() / 1000);
     await upsertDeletionRequest(
