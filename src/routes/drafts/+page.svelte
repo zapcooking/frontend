@@ -27,6 +27,7 @@
 		syncDrafts as syncRecipeDrafts,
 		type RecipeDraft
 	} from '$lib/draftStore';
+	import { draftPreviewPath } from '$lib/recipeDraftPreview';
 	import { convertedNotes } from '$lib/convertedNotes';
 	import {
 		listDrafts as listComposerDrafts,
@@ -61,12 +62,13 @@
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
 	import ForkKnifeIcon from 'phosphor-svelte/lib/ForkKnife';
 	import NewspaperIcon from 'phosphor-svelte/lib/Newspaper';
+	import EyeIcon from 'phosphor-svelte/lib/Eye';
 	import TrashIcon from 'phosphor-svelte/lib/Trash';
 	import PlusIcon from 'phosphor-svelte/lib/Plus';
 	import ClockIcon from 'phosphor-svelte/lib/Clock';
 	import FileTextIcon from 'phosphor-svelte/lib/FileText';
 	import CloudArrowUpIcon from 'phosphor-svelte/lib/CloudArrowUp';
-	import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+	import RefreshIcon from '../../components/icons/RefreshIcon.svelte';
 	import { format } from 'date-fns';
 
 	type FilterTab = 'all' | 'recipes' | 'reads' | 'notes' | 'replies';
@@ -442,7 +444,7 @@
 				disabled={isSyncing || !isSignedIn}
 				title="Sync encrypted NIP-37 drafts with your relays"
 			>
-				<ArrowsClockwiseIcon size={16} class={isSyncing ? 'animate-spin' : ''} />
+				<RefreshIcon size={16} class={isSyncing ? 'animate-spin' : ''} />
 				<span>{isSyncing ? 'Syncing...' : 'Sync now'}</span>
 			</button>
 			<button class="new-draft-btn secondary" on:click={() => openMonoComposer('notes')}>
@@ -594,6 +596,16 @@
 							<PencilSimpleLineIcon size={18} />
 							<span>{item.kind === 'reply' ? 'Resume' : 'Edit'}</span>
 						</button>
+						{#if item.kind === 'recipe'}
+							<a
+								class="action-btn save"
+								href={draftPreviewPath(item.id)}
+								title="See it as it will look once published"
+							>
+								<EyeIcon size={18} />
+								<span>Preview</span>
+							</a>
+						{/if}
 						{#if item.canSave || savingKeys.has(item.key)}
 							<button
 								class="action-btn save"

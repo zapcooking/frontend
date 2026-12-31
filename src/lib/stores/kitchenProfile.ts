@@ -272,6 +272,16 @@ function commit(
   }
   const ok = writeKitchenProfile(storage(), pubkey, next, meta);
   if (!ok) return false;
+  reviseChanged(pubkey, before, alsoRevise);
+  current();
+  return true;
+}
+
+function reviseChanged(
+  pubkey: string,
+  before: { profile: KitchenProfile; meta: KitchenProfileMeta },
+  alsoRevise: KitchenProfileField[] = []
+): void {
   const after = readKitchenMemory(storage(), pubkey);
   bumpRevisions(
     pubkey,
@@ -282,8 +292,19 @@ function commit(
         !sameKitchenProfileValue(before.meta[field], after.meta[field])
     )
   );
-  current();
-  return true;
+}
+
+/**
+ * For syncing between devices: `write` stores what another one saved. An older
+ * Undo no longer applies to whatever that changed.
+ */
+export function writeSyncedProfile(pubkey: string, write: () => boolean): boolean {
+  if (!kitchenProfileStorageKey(pubkey) || pubkey !== normalize(get(userPublickey))) return false;
+  const before = readKitchenMemory(storage(), pubkey);
+  const ok = write();
+  reviseChanged(pubkey, before);
+  refreshKitchenProfile();
+  return ok;
 }
 
 function commitSignals(next: KitchenSignals): boolean {

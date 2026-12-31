@@ -15,7 +15,7 @@
   } from '$lib/engagementCache';
   import EmojiReactionPicker from './EmojiReactionPicker.svelte';
   import FullEmojiPicker from './FullEmojiPicker.svelte';
-  import HeartIcon from 'phosphor-svelte/lib/Heart';
+  import HeartIcon from '../icons/HeartIcon.svelte';
 
   export let event: NDKEvent;
   export let targetType: TargetType;

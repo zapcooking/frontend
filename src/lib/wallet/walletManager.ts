@@ -15,6 +15,7 @@ import {
 } from './paymentOutcome';
 import { hasStoredMnemonic } from '$lib/spark/storage';
 import { ndkReady } from '$lib/nostr';
+import { onAccountDataReset } from '$lib/sessionCleanup';
 import { recordNudgeMoment } from '$lib/accountNudge';
 import {
   type Wallet,
@@ -162,7 +163,8 @@ export async function connectWallet(
     // Make it active
     setActiveWallet(wallet.id);
 
-    await refreshBalance();
+    // Not waited for: the wallet is connected, and its balance can take half a minute.
+    void refreshBalance().catch((e) => console.warn('[WalletManager] No balance yet:', e));
     if (origin === 'setup') {
       const pubkey = get(userPublickey);
       if (pubkey) recordNudgeMoment(pubkey, 'wallet');
@@ -290,6 +292,14 @@ export async function refreshBalance(
     return null;
   }
 
+  // The answer can take half a minute. By then another wallet, or account, may be in its place.
+  const account = get(userPublickey);
+  const show = (balance: number | null) => {
+    if (getActiveWallet()?.id !== wallet.id || get(userPublickey) !== account) return false;
+    walletBalance.set(balance);
+    return true;
+  };
+
   try {
     walletLoading.set(true);
 
@@ -297,7 +307,7 @@ export async function refreshBalance(
     const connected = await ensureWalletConnected(wallet);
     if (!connected) {
       // Silently return - wallet not connected is expected during initialization
-      walletBalance.set(null);
+      show(null);
       return null;
     }
 
@@ -341,14 +351,14 @@ export async function refreshBalance(
         break;
     }
 
-    walletBalance.set(balance);
+    if (!show(balance)) return null;
     if (balance !== null) {
       walletLastSync.set(Date.now());
     }
     return balance;
   } catch (e) {
     console.error('[WalletManager] Failed to refresh balance:', e);
-    walletBalance.set(null);
+    show(null);
     return null;
   } finally {
     walletLoading.set(false);
@@ -696,6 +706,7 @@ export interface Transaction {
   pubkey?: string; // Nostr pubkey for zap sender/recipient
   walletId?: number; // ID of wallet this transaction belongs to
   sdkPaymentId?: string; // Spark: the SDK payment this local pending row stands for
+  unsettled?: boolean; // Nobody knows yet what happened to it: the row stays until that's clear
 }
 
 /**
@@ -724,7 +735,7 @@ function loadPendingFromStorage(): Transaction[] {
     if (stored) {
       const txs = JSON.parse(stored) as Transaction[];
       const cutoff = Math.floor(Date.now() / 1000) - PENDING_TX_TTL_SECS;
-      return txs.filter((tx) => tx.timestamp > cutoff);
+      return txs.filter((tx) => tx.unsettled || tx.timestamp > cutoff);
     }
   } catch (e) {
     console.error('[WalletManager] Failed to load pending transactions:', e);
@@ -878,7 +889,7 @@ recentSparkPayments.subscribe((payments) => {
  *   the row's status. A failed payment drops the row; otherwise the row's
  *   description moves onto the SDK row and the local row goes.
  * - Completed rows with no id: matched by amount within the window, as before.
- * - Anything left unmatched expires after `windowSecs`.
+ * - Anything left unmatched expires after `windowSecs`, unless it's unsettled.
  *
  * Pure: returns what to migrate and what to remove; the caller applies it.
  */
@@ -911,7 +922,7 @@ export function reconcilePendingWithHistory(
         continue;
       }
     }
-    if (nowSecs - p.timestamp > windowSecs) remove.push(p.id);
+    if (!p.unsettled && nowSecs - p.timestamp > windowSecs) remove.push(p.id);
   }
   return { migrate, remove };
 }
@@ -922,6 +933,8 @@ export function reconcilePendingWithHistory(
 export function clearPendingTransactions(): void {
   pendingTransactions.set([]);
 }
+// They belong to the account, so they go with its data, also from memory.
+onAccountDataReset(clearPendingTransactions);
 
 /**
  * Map a Spark payment object to our Transaction type

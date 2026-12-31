@@ -31,6 +31,7 @@
   import { displayCurrency, SUPPORTED_CURRENCIES, type CurrencyCode } from '$lib/currencyStore';
   import { getAuthManager, type NIP46ConnectionInfo } from '$lib/authManager';
   import { okToSignOut } from '$lib/signOutWarning';
+  import { rememberOwnRecord } from '$lib/membership/renewNotice';
   import { signNip98AuthHeader } from '$lib/nip98';
   import {
     userPublickey,
@@ -71,7 +72,7 @@
     clearTrustProvider,
     type TrustProvider
   } from '$lib/marketplace/kitchens';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../../components/icons/ZapIcon.svelte';
   import ClockIcon from 'phosphor-svelte/lib/Clock';
   import HammerIcon from 'phosphor-svelte/lib/Hammer';
   import { getConnectionManager } from '$lib/connectionManager';
@@ -443,6 +444,7 @@
   let membershipUnavailable = false;
   let membershipData: {
     found: boolean;
+    owner?: boolean;
     isActive?: boolean;
     isExpired?: boolean;
     member?: {
@@ -476,12 +478,13 @@
   // Membership functions
   async function fetchMembershipStatus() {
     if (!pk) return;
+    const pubkey = pk;
     membershipLoading = true;
     try {
       // NIP-98 auth proves we own this pubkey, unlocking the full
       // record (expiry, payment method). Without a signer we fall back
       // to the public shape — tier badge only.
-      const bodyString = JSON.stringify({ pubkey: pk });
+      const bodyString = JSON.stringify({ pubkey });
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       try {
         headers.Authorization = await signNip98AuthHeader($ndk, {
@@ -499,6 +502,7 @@
       });
       if (res.ok) {
         membershipData = await res.json();
+        if (membershipData) rememberOwnRecord(pubkey, membershipData);
         membershipUnavailable = false;
       } else {
         membershipUnavailable = true;
@@ -934,7 +938,7 @@
             <MembershipBadge tier={validTier} size="lg" showLabel />
             {#if membershipData.isActive}
               <span
-                class="text-xs px-2 py-0.5 rounded-full bg-green-500/20 text-green-600 dark:text-green-400"
+                class="text-xs px-2 py-0.5 rounded-full bg-green-500/10 text-[var(--color-success)]"
                 >Active</span
               >
             {:else if membershipData.isExpired}
@@ -1209,7 +1213,7 @@
               <p class="text-sm text-caption">WebLN</p>
             </div>
             <span
-              class="text-xs px-2 py-1 rounded-full bg-green-500/20 text-green-600 dark:text-green-400"
+              class="text-xs px-2 py-1 rounded-full bg-green-500/10 text-[var(--color-success)]"
               >Active</span
             >
           </div>
@@ -1250,7 +1254,7 @@
                 </div>
                 {#if wallet.active && !$weblnConnected}
                   <span
-                    class="text-xs px-2 py-1 rounded-full bg-green-500/20 text-green-600 dark:text-green-400"
+                    class="text-xs px-2 py-1 rounded-full bg-green-500/10 text-[var(--color-success)]"
                     >Active</span
                   >
                 {:else if $weblnConnected}
@@ -1274,7 +1278,7 @@
               <p class="text-sm text-caption">Bitcoin Connect</p>
             </div>
             <span
-              class="text-xs px-2 py-1 rounded-full bg-green-500/20 text-green-600 dark:text-green-400"
+              class="text-xs px-2 py-1 rounded-full bg-green-500/10 text-[var(--color-success)]"
               >Connected</span
             >
           </div>
@@ -1336,7 +1340,7 @@
           <div class="flex items-center justify-between">
             <div class="flex-1">
               <div class="flex items-center gap-2">
-                <LightningIcon size={18} weight="fill" class="text-amber-500" />
+                <ZapIcon size={18} weight="fill" class="text-amber-500" />
                 <span class="font-medium" style="color: var(--color-text-primary)"
                   >One-Tap Zaps</span
                 >
@@ -1861,7 +1865,7 @@
             </p>
             <div class="flex items-center gap-2 text-sm mb-3">
               <CircleIcon size={10} weight="fill" class="text-green-500" />
-              <span class="text-green-600 dark:text-green-400">Connected to bunker</span>
+              <span class="text-[var(--color-success)]">Connected to bunker</span>
             </div>
 
             <div class="text-xs space-y-1.5 mb-4 bg-secondary p-3 rounded-lg">

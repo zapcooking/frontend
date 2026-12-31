@@ -231,7 +231,7 @@
     flex-shrink: 0;
     width: 14px;
     height: 14px;
-    color: #facc15;
+    color: var(--color-warning);
   }
 
   .zp-row-sats {
@@ -304,7 +304,7 @@
   }
 
   .zp-meta-zap {
-    color: #facc15;
+    color: var(--color-warning);
     font-weight: 600;
   }
 

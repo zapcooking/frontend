@@ -12,7 +12,7 @@
   import { slotKey } from '$lib/mealplan/generation';
   import { pantryMatchSummary } from '$lib/pantry/matching';
   import { getImageOrPlaceholder, getPlaceholderImage } from '$lib/placeholderImages';
-  import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+  import RefreshIcon from '../icons/RefreshIcon.svelte';
   import EyeIcon from 'phosphor-svelte/lib/Eye';
   import XIcon from 'phosphor-svelte/lib/X';
 
@@ -164,7 +164,7 @@
                   disabled={busy || applying || regenerating}
                   on:click={() => dispatch('swap', meal)}
                 >
-                  <ArrowsClockwiseIcon size={12} class={busy ? 'animate-spin' : ''} />
+                  <RefreshIcon size={12} class={busy ? 'animate-spin' : ''} />
                   {busy ? 'Swapping…' : 'Swap'}
                 </button>
               </div>

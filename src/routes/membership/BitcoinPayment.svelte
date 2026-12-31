@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../../components/icons/ZapIcon.svelte';
   import CopyIcon from 'phosphor-svelte/lib/Copy';
   import CheckIcon from 'phosphor-svelte/lib/Check';
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
@@ -117,7 +117,7 @@
   <!-- Header -->
   <div class="text-center mb-6">
     <div class="w-16 h-16 rounded-full bg-orange-100 dark:bg-orange-900/50 flex items-center justify-center mx-auto mb-4">
-      <LightningIcon size={32} weight="fill" class="text-orange-500" />
+      <ZapIcon size={32} weight="fill" class="text-orange-500" />
     </div>
     <h2 class="text-2xl font-bold text-[var(--color-text-primary)] mb-2">
       {#if paymentStatus === 'waiting'}
@@ -150,7 +150,7 @@
       <!-- Lightning Icon Overlay -->
       <div class="absolute inset-0 flex items-center justify-center">
         <div class="w-12 h-12 bg-white rounded-lg flex items-center justify-center shadow-md">
-          <LightningIcon size={24} weight="fill" class="text-orange-500" />
+          <ZapIcon size={24} weight="fill" class="text-orange-500" />
         </div>
       </div>
 

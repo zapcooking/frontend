@@ -5,8 +5,6 @@ import {
 	HERO_FALLBACK_RELAYS,
 	LIST_RELAYS,
 	PROFILE_RELAYS,
-	RECIPE_FETCH_LIMIT,
-	RECIPE_FETCH_LIMIT_WITH_EXCLUSIONS,
 	__resetLandingMemo,
 	buildLandingData,
 	getLandingData,
@@ -170,17 +168,11 @@ describe('building the homepage with an author held out of discovery', () => {
 		expect(d.reads.map((c) => c.title)).toEqual(['Cooking with cast iron', 'A soup for every kitchen']);
 	});
 
-	it('asks the relay for more recipes while an author is held out', async () => {
-		const withEntry = seed();
-		await buildLandingData({ ...deps, excluded: EXCLUDED });
-		const limitOf = (r: typeof withEntry) =>
-			r.reqs.map((f) => f as { '#t'?: string[]; limit?: number }).find((f) => f['#t']?.includes('zapcooking'))?.limit;
-		expect(limitOf(withEntry)).toBe(RECIPE_FETCH_LIMIT_WITH_EXCLUSIONS);
-
-		relays.clear();
-		const without = seed();
-		await buildLandingData({ ...deps, excluded: NOBODY });
-		expect(limitOf(without)).toBe(RECIPE_FETCH_LIMIT);
+	it('reaches other cooks past hundreds of recipes by a held-out author', async () => {
+		const feed = seed();
+		feed.events.push(...Array.from({ length: 300 }, (_, i) => recipe(`more-${i}`, ARCHIVER, NOW - 300 - i)));
+		const d = await buildLandingData({ ...deps, excluded: EXCLUDED });
+		expect([...d.picks, ...d.newRecipes].map((c) => c.author.pubkey)).toEqual(['1', '2', '3', '4', '5', '6'].map(pk));
 	});
 
 	it('keeps the author out of the page the visitor is served', async () => {

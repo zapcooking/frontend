@@ -1,15 +1,15 @@
 <script lang="ts">
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../../components/icons/ZapIcon.svelte';
 </script>
 
 <div class="text-center py-6 sm:py-8 lg:py-12">
   <!-- Title with lightning icons - hide icons on very small screens -->
   <div class="flex items-center justify-center gap-2 sm:gap-3 mb-3 sm:mb-4">
-    <LightningIcon size={24} weight="fill" class="text-primary hidden sm:block sm:w-8 sm:h-8" />
+    <ZapIcon size={24} weight="fill" class="text-primary hidden sm:block sm:w-8 sm:h-8" />
     <h1 class="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-bold text-[var(--color-text-primary)]">
       Choose Your Kitchen
     </h1>
-    <LightningIcon size={24} weight="fill" class="text-primary hidden sm:block sm:w-8 sm:h-8" />
+    <ZapIcon size={24} weight="fill" class="text-primary hidden sm:block sm:w-8 sm:h-8" />
   </div>
   
   <!-- Subtitle -->

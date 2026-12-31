@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import AtIcon from 'phosphor-svelte/lib/At';
+  import MentionIcon from '../icons/MentionIcon.svelte';
   import ChartLineIcon from 'phosphor-svelte/lib/ChartLine';
-  import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
-  import HeartIcon from 'phosphor-svelte/lib/Heart';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import CommentIcon from '../icons/CommentIcon.svelte';
+  import HeartIcon from '../icons/HeartIcon.svelte';
+  import ZapIcon from '../icons/ZapIcon.svelte';
   import { ndk, userPublickey } from '$lib/nostr';
   import type { Notification } from '$lib/notificationStore';
   import {
@@ -42,9 +42,9 @@
     reactions: '#ef4444'
   };
   const GLYPHS = {
-    zaps: LightningIcon,
-    replies: ChatCircleIcon,
-    mentions: AtIcon,
+    zaps: ZapIcon,
+    replies: CommentIcon,
+    mentions: MentionIcon,
     reactions: HeartIcon
   } as const;
   // The count's noun on each tab. The Mentions tab lists replies too, so it counts notes.

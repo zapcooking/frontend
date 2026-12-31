@@ -12,6 +12,7 @@ import {
   GATED_RECIPE_KIND,
   isHiddenRecipeEvent
 } from '$lib/consts';
+import { isDiscoveryExcluded } from '$lib/discovery/exclusion';
 import { getImageOrPlaceholder } from '$lib/placeholderImages';
 import { nip19 } from 'nostr-tools';
 import type {
@@ -69,6 +70,7 @@ export async function fetchMeshRecipes(): Promise<NDKEvent[]> {
       if (
         typeof validateMarkdownTemplate(event.content) !== 'string' &&
         event.author?.pubkey &&
+        !isDiscoveryExcluded(event.author.pubkey) &&
         !isHiddenRecipeEvent(event)
       ) {
         recipes.push(event);

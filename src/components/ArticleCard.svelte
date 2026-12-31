@@ -2,7 +2,7 @@
   import { goto } from '$app/navigation';
   import CustomAvatar from './CustomAvatar.svelte';
   import AuthorName from './AuthorName.svelte';
-  import BookmarkIcon from 'phosphor-svelte/lib/BookmarkSimple';
+  import BookmarkIcon from './icons/BookmarkIcon.svelte';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import { formatDistanceToNow } from 'date-fns';
   import { SENSITIVE_LABEL, isCovered, revealedPosts } from '$lib/contentWarning';

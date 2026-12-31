@@ -44,7 +44,7 @@
   import PowBadge from '../../components/PowBadge.svelte';
   import { NDKRelaySet } from '@nostr-dev-kit/ndk';
   import type { NDKEvent, NDKSubscription } from '@nostr-dev-kit/ndk';
-  import { findNote } from '$lib/noteLookup';
+  import { findNote, type WhyMissing } from '$lib/noteLookup';
   import { openNote } from '$lib/shownNotes';
   import { createCommentFilter } from '$lib/commentFilters';
   import { stripTrackingParams } from '$lib/utils/stripTrackingParams';
@@ -442,13 +442,24 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   // Keeps listening after "not found", so a late relay can still bring the note.
   let stopLookup = () => {};
   onDestroy(() => stopLookup());
-  let notFound = true;
+  let whyMissing: WhyMissing = 'nowhere';
   let canRetry = false;
+  const missingTitle: Record<WhyMissing, string> = {
+    nowhere: 'Note not found',
+    unsure: "Couldn't load this note",
+    unreached: "Can't connect right now"
+  };
+  const missingText: Record<WhyMissing, string> = {
+    nowhere: 'None of the relays we asked have it.',
+    unsure: "Some relays didn't answer. It may still appear here.",
+    unreached:
+      "We couldn't reach any relays, so the problem may be your connection. Check it, or close some tabs, then try again."
+  };
 
   async function loadEvent(nip19Id: string) {
     stopLookup();
     stopLookup = () => {};
-    notFound = true;
+    whyMissing = 'nowhere';
     canRetry = false;
     decoded = null;
     event = null;
@@ -569,8 +580,8 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
               fetchParentThread(found);
               fetchReplies(found.id);
             },
-            missing: (answered) => {
-              notFound = answered;
+            missing: (why) => {
+              whyMissing = why;
               canRetry = true;
               error = true;
               loading = false;
@@ -901,12 +912,8 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
               d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
             ></path>
           </svg>
-          <p class="text-lg font-medium">{notFound ? 'Note not found' : "Couldn't load this note"}</p>
-          <p class="text-sm">
-            {notFound
-              ? 'None of the relays we asked have it.'
-              : "Some relays didn't answer. It may still appear here."}
-          </p>
+          <p class="text-lg font-medium">{missingTitle[whyMissing]}</p>
+          <p class="text-sm">{missingText[whyMissing]}</p>
         </div>
         {#if canRetry}
           <button

@@ -36,6 +36,24 @@ vi.mock('$lib/nip46Rpc', () => ({
   nip44DecryptViaNip46: vi.fn((...args: unknown[]) => bunker.decrypt(...args))
 }));
 
+// The relays: a test puts what they hold in fakeNdk.fetchEvents.
+vi.mock('./wallet/walletBackupPublish', () => ({
+  saveBackup: (event: { publish(): Promise<void> }) => event.publish()
+}));
+vi.mock('./wallet/walletBackupSearch', async () => ({
+  ...((await vi.importActual('./wallet/walletBackupSearch')) as object),
+  searchWalletBackups: (pubkey: string) => ({
+    soon: async () => ({
+      events: [...(await (fakeNdk.fetchEvents as () => Promise<Set<object>>)())].map((e) => ({
+        ...e,
+        pubkey
+      })),
+      complete: true,
+      answered: true
+    })
+  })
+}));
+
 vi.mock('@nostr-dev-kit/ndk', async () => {
   const actual = (await vi.importActual(
     '@nostr-dev-kit/ndk'

@@ -2,6 +2,7 @@
   import { updateFollows, followErrorMessage } from '$lib/followUpdate';
   import { requireAuth, isSignedIn } from '$lib/auth/requireAuth';
   import { showToast } from '$lib/toast';
+  import { zapMayStillGoThrough } from '$lib/zapPending';
   import { ndk, userPublickey, userProfilePictureOverride } from '$lib/nostr';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import type { NDKFilter, NDKUser, NDKUserProfile } from '@nostr-dev-kit/ndk';
@@ -18,11 +19,11 @@
   import LiveBadge from '../../../../components/streams/LiveBadge.svelte';
   import CustomName from '../../../../components/CustomName.svelte';
   import Button from '../../../../components/Button.svelte';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../../../../components/icons/ZapIcon.svelte';
   import CopyIcon from 'phosphor-svelte/lib/Copy';
   import CheckIcon from 'phosphor-svelte/lib/Check';
   import UserPlusIcon from 'phosphor-svelte/lib/UserPlus';
-  import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
+  import CommentIcon from '../../../../components/icons/CommentIcon.svelte';
   import SpeakerSlashIcon from 'phosphor-svelte/lib/SpeakerSlash';
   import SpeakerSimpleSlashIcon from 'phosphor-svelte/lib/SpeakerSimpleSlash';
   import UsersIcon from 'phosphor-svelte/lib/Users';
@@ -1345,7 +1346,7 @@
       isZapping = true;
       const result = await sendOneTapZap(user);
       isZapping = false;
-      if (!result.success) {
+      if (!result.success && !zapMayStillGoThrough(result)) {
         // Fallback to modal on failure
         zapModal = true;
       }
@@ -1701,7 +1702,7 @@
                 disabled={isZapping}
                 aria-label="Zap user"
               >
-                <LightningIcon size={20} weight="fill" class="text-white" />
+                <ZapIcon size={20} weight="fill" class="text-white" />
               </button>
             {/if}
 
@@ -1713,7 +1714,7 @@
                 style="color: var(--color-text-primary)"
                 aria-label="Send message"
               >
-                <ChatCircleIcon size={20} weight="bold" />
+                <CommentIcon size={20} weight="bold" />
               </a>
             {/if}
 

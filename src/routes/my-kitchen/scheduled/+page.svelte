@@ -55,7 +55,7 @@
   import MoveDialog from '../../../components/scheduled/MoveDialog.svelte';
   import PostingTimesDialog from '../../../components/scheduled/PostingTimesDialog.svelte';
   import ClockCountdownIcon from 'phosphor-svelte/lib/ClockCountdown';
-  import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+  import RefreshIcon from '../../../components/icons/RefreshIcon.svelte';
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
   import ListBulletsIcon from 'phosphor-svelte/lib/ListBullets';
@@ -383,7 +383,7 @@
             aria-label="Refresh scheduled posts"
             title="Refresh"
           >
-            <ArrowsClockwiseIcon size={18} class={loading ? 'animate-spin' : ''} />
+            <RefreshIcon size={18} class={loading ? 'animate-spin' : ''} />
           </button>
         </div>
       </div>

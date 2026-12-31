@@ -278,3 +278,178 @@ describe('patchReplyDraftUploadedMedia', () => {
     expect(getReplyDraft('deleted', PK)).toBeNull();
   });
 });
+
+describe('two tabs', () => {
+  const draft = (text: string) => ({ text, media: [], poll: null });
+  const stored = () => Object.keys(JSON.parse(stub.getItem(STORAGE_KEY)!)).sort();
+
+  it('keeps what the other tab saved after this one loaded', async () => {
+    const one = await loadModule();
+    const two = await loadModule();
+    one.saveReplyDraft('note1', PK, draft('from the first tab'));
+    two.saveReplyDraft('note2', PK, draft('from the second'));
+    expect(stored()).toEqual(['note1', 'note2']);
+    one.deleteReplyDraft('note1');
+    expect(stored()).toEqual(['note2']);
+    // A drop of published words writes the list too.
+    two.saveReplyDraft('note3', PK, draft('sent'));
+    one.saveReplyDraft('note4', PK, draft('still writing'));
+    expect(two.prunePublishedReplyDrafts((d) => d.text === 'sent')).toEqual(['note3']);
+    expect(stored()).toEqual(['note2', 'note4']);
+  });
+
+  it('keeps it when a finished upload is added to a draft', async () => {
+    const one = await loadModule();
+    const media = [{ url: '', localId: 'm1' }] as never;
+    one.saveReplyDraft('note1', PK, { text: 'soup', media, poll: null });
+    const two = await loadModule();
+    two.saveReplyDraft('note2', PK, draft('from the second'));
+    const done = { localId: 'm1', media: { url: 'https://cook.example/soup.jpg' } };
+    expect(one.patchReplyDraftUploadedMedia('note1', PK, [done])).toBe(true);
+    expect(stored()).toEqual(['note1', 'note2']);
+  });
+
+  it('does not bring back a draft the other tab deleted', async () => {
+    const one = await loadModule();
+    one.saveReplyDraft('note1', PK, draft('sent from the other tab'));
+    const two = await loadModule();
+    two.deleteReplyDraft('note1');
+    one.saveReplyDraft('note2', PK, draft('another reply'));
+    expect(stored()).toEqual(['note2']);
+    expect(one.getReplyDraft('note1', PK)).toBeNull();
+  });
+
+  it('opens the newest words, whichever tab saved them', async () => {
+    const one = await loadModule();
+    one.saveReplyDraft('note1', PK, draft('first'));
+    const two = await loadModule();
+    two.saveReplyDraft('note1', PK, draft('first, and more'));
+    expect(one.getReplyDraft('note1', PK)?.text).toBe('first, and more');
+    expect(one.replyDraftRevision('note1')).toBe(two.replyDraftRevision('note1'));
+  });
+
+  it('a draft there is no room for stays on this page, and is stored once there is', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const one = await loadModule();
+    const write = stub.setItem;
+    stub.setItem = () => {
+      throw new Error('QuotaExceededError');
+    };
+    expect(one.saveReplyDraft('note1', PK, draft('no room'))).toBe(false);
+    expect(one.getReplyDraft('note1', PK)?.text).toBe('no room');
+    stub.setItem = write;
+    expect(one.saveReplyDraft('note2', PK, draft('room again'))).toBe(true);
+    expect(stored()).toEqual(['note1', 'note2']);
+    one.deleteReplyDraft('note1');
+    expect(one.getReplyDraft('note1', PK)).toBeNull();
+  });
+});
+
+describe('a full storage', () => {
+  const draft = (text: string) => ({ text, media: [], poll: null });
+  const BIG = 'x'.repeat(2000);
+  const stored = () => JSON.parse(stub.getItem(STORAGE_KEY)!) as Record<string, { text: string }>;
+  const texts = () => Object.fromEntries(Object.values(stored()).map((r) => [r.text.slice(0, 9), true]));
+
+  /** Room for a few short replies, and not for the long one. */
+  async function full() {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const write = stub.setItem.bind(stub);
+    stub.setItem = (key, value) => {
+      if (value.length > 1500) throw new Error('QuotaExceededError');
+      write(key, value);
+    };
+    const tab = await loadModule();
+    let shown: string[] = [];
+    tab.replyDraftsStore.subscribe((list) => (shown = list.map((d) => d.targetId).sort()));
+    return { ...tab, shown: () => shown };
+  }
+
+  it('does not offer a sent reply again', async () => {
+    const tab = await full();
+    tab.saveReplyDraft('sent', PK, draft('sent'));
+    expect(tab.saveReplyDraft('long', PK, draft(BIG))).toBe(false);
+    tab.deleteReplyDraft('sent');
+    expect(tab.getReplyDraft('sent', PK)).toBeNull();
+    expect(Object.keys(stored())).toEqual([]);
+    // The one there is no room for is still on this page.
+    expect(tab.getReplyDraft('long', PK)?.text).toBe(BIG);
+    expect(tab.shown()).toEqual(['long']);
+    tab.deleteReplyDraft('long');
+    expect(tab.shown()).toEqual([]);
+  });
+
+  it('nor one found to be published already', async () => {
+    const tab = await full();
+    tab.saveReplyDraft('sent', PK, draft('sent'));
+    tab.saveReplyDraft('long', PK, draft(BIG));
+    expect(tab.prunePublishedReplyDrafts((d) => d.text === 'sent')).toEqual(['sent']);
+    expect(tab.getReplyDraft('sent', PK)).toBeNull();
+    expect(tab.getReplyDraft('long', PK)?.text).toBe(BIG);
+    expect(tab.prunePublishedReplyDrafts((d) => d.text === BIG)).toEqual(['long']);
+    expect(tab.getReplyDraft('long', PK)).toBeNull();
+  });
+
+  it('keeps the older words of a reply that grew too long', async () => {
+    const tab = await full();
+    tab.saveReplyDraft('note1', PK, draft('short'));
+    tab.saveReplyDraft('sent', PK, draft('sent'));
+    tab.saveReplyDraft('note1', PK, draft(BIG));
+    tab.deleteReplyDraft('sent');
+    expect(texts()).toEqual({ short: true });
+    expect(tab.getReplyDraft('note1', PK)?.text).toBe(BIG);
+    // Deleted, both go.
+    tab.deleteReplyDraft('note1');
+    expect(stored()).toEqual({});
+    expect(tab.getReplyDraft('note1', PK)).toBeNull();
+  });
+
+  it('still stores a short reply next to one there is no room for', async () => {
+    const tab = await full();
+    tab.saveReplyDraft('long', PK, draft(BIG));
+    expect(tab.saveReplyDraft('note1', PK, draft('short'))).toBe(true);
+    expect(texts()).toEqual({ short: true });
+    // Made short, it fits, and the long version is not used again.
+    expect(tab.saveReplyDraft('long', PK, draft('shortened'))).toBe(true);
+    expect(texts()).toEqual({ short: true, shortened: true });
+    expect(tab.getReplyDraft('long', PK)?.text).toBe('shortened');
+  });
+
+  it('a deleted one stays gone while there is no room for another', async () => {
+    const tab = await full();
+    tab.saveReplyDraft('sent', PK, draft(BIG));
+    tab.saveReplyDraft('long', PK, draft(BIG));
+    tab.deleteReplyDraft('sent');
+    expect(tab.getReplyDraft('sent', PK)).toBeNull();
+    expect(tab.shown()).toEqual(['long']);
+  });
+
+  it('keeps a finished upload that made the draft fit', async () => {
+    const tab = await full();
+    const media = [{ url: '', localId: 'm1', sourceUrl: BIG }] as never;
+    tab.saveReplyDraft('note1', PK, { text: 'soup', media, poll: null });
+    tab.saveReplyDraft('long', PK, draft(BIG));
+    const url = 'https://cook.example/soup.jpg';
+    tab.patchReplyDraftUploadedMedia('note1', PK, [{ localId: 'm1', media: { url } }]);
+    expect(texts()).toEqual({ soup: true });
+    expect(tab.getReplyDraft('note1', PK)?.media[0].url).toBe(url);
+  });
+
+  it('once stored, a reply the other tab sends stays gone', async () => {
+    const tab = await full();
+    tab.saveReplyDraft('long', PK, draft(BIG));
+    delete (stub as Partial<LocalStorageStub>).setItem;
+    tab.saveReplyDraft('note1', PK, draft('room again'));
+    (await loadModule()).deleteReplyDraft('long');
+    expect(tab.getReplyDraft('long', PK)).toBeNull();
+  });
+
+  it('newer words from the other tab win over ones there was no room for', async () => {
+    const tab = await full();
+    tab.saveReplyDraft('note1', PK, draft(BIG));
+    seedDraft('note1', 'newer', PK, Date.now() + 1000);
+    expect(tab.getReplyDraft('note1', PK)?.text).toBe('newer');
+    tab.saveReplyDraft('note2', PK, draft('another'));
+    expect(texts()).toEqual({ newer: true, another: true });
+  });
+});

@@ -30,8 +30,13 @@ export const PAGE_RELAYS = [
 const READ_TIMEOUT_MS = 6000;
 const SEND_TIMEOUT_MS = 10_000;
 const MAX_OWN_RELAYS = 10;
+/**
+ * Many relays take events up to 64 KB. A signer app gets this encrypted, and sends it back
+ * signed, which makes it about half as big again.
+ */
+export const MAX_CONTENT_BYTES = 36_000;
 
-const EMPTY: PageSettings = { on: false, featured: [], collections: [] };
+const EMPTY: PageSettings = { on: false, featured: [], collections: [], links: [], more: [] };
 
 export interface CurrentSettings {
   settings: PageSettings;
@@ -54,6 +59,8 @@ export type SaveResult =
   /** The current settings couldn't be checked. Nothing was signed or sent. */
   | { state: 'unknown' }
   | { state: 'locked' }
+  /** More than relays and signer apps are sure to take. Nothing was signed or sent. */
+  | { state: 'too-big' }
   /** Not signed, so nothing was sent. */
   | { state: 'unsigned' }
   /**
@@ -157,7 +164,10 @@ function settingsRecord(
       schemaVersion: SCHEMA_VERSION,
       page: choices.on ? 'on' : 'off',
       featured: choices.featured,
-      collections: choices.collections
+      collections: choices.collections,
+      // Left out when empty, also when the saved record had some.
+      links: choices.links.length ? choices.links : undefined,
+      more: choices.more.length ? choices.more : undefined
     })
   };
 }
@@ -225,7 +235,8 @@ function isWhatWasAsked(signed: NostrEvent, asked: Unsigned, pubkey: string): bo
 export const onlyTurnsOff = (choices: PageSettings, saved: PageSettings): boolean =>
   !choices.on &&
   choices.featured.join() === saved.featured.join() &&
-  choices.collections.join() === saved.collections.join();
+  choices.collections.join() === saved.collections.join() &&
+  JSON.stringify([choices.links, choices.more]) === JSON.stringify([saved.links, saved.more]);
 
 interface SaveOptions {
   pubkey: string;
@@ -253,6 +264,12 @@ export async function savePageSettings(options: SaveOptions): Promise<SaveResult
   if (isNewer || (now.deleted && !base.deleted)) return { state: 'changed', current: now };
 
   const asked = settingsRecord(choices, base, known);
+  // Turning a page off must always work, whatever another app put in the record.
+  if (
+    new TextEncoder().encode(asked.content).length > MAX_CONTENT_BYTES &&
+    !onlyTurnsOff(choices, base.settings)
+  )
+    return { state: 'too-big' };
   let signed = earlier?.content === asked.content ? earlier : null;
   if (!signed) {
     signed = await sign(asked);
