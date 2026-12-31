@@ -20,6 +20,8 @@
   import { validateSubmission } from '$lib/survey/validate';
 
   const ENDPOINT = '/api/survey';
+  /** How long to wait for the signer before giving up on this send. */
+  const SIGN_TIMEOUT_MS = 60_000;
   const LOGIN_HREF = '/login?redirect=%2Fsupport%2Fsurvey';
 
   type View =
@@ -99,6 +101,23 @@
     messageEl?.focus();
   }
 
+  /** Bumped on every send; a signature that belongs to an older send is thrown away. */
+  let attempt = 0;
+
+  /** The signer's answer, or a rejection after SIGN_TIMEOUT_MS. A later answer is ignored. */
+  function signWithTimeout(bodyString: string): Promise<string> {
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('signer timed out')), SIGN_TIMEOUT_MS);
+    });
+    const signed = signNip98AuthHeader($ndk, {
+      method: 'POST',
+      url: `${location.origin}${ENDPOINT}`,
+      bodyString
+    });
+    return Promise.race([signed, timeout]).finally(() => clearTimeout(timer));
+  }
+
   async function submit() {
     formError = '';
     const checked = validateSubmission({ answers, call_ok: callOk });
@@ -118,19 +137,18 @@
     missing = new Set();
 
     const pubkey = $userPublickey;
+    const mine = ++attempt;
     view = 'sending';
     try {
       const bodyString = JSON.stringify({ answers: checked.answers, call_ok: checked.callOk });
+      // A signer that never answers would leave every field locked. After the
+      // timeout this send is over: the race has rejected, so nothing below runs
+      // for it, even if the signature turns up later.
+      const authorization = await signWithTimeout(bodyString);
+      if (mine !== attempt) return;
       const res = await fetch(ENDPOINT, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: await signNip98AuthHeader($ndk, {
-            method: 'POST',
-            url: `${location.origin}${ENDPOINT}`,
-            bodyString
-          })
-        },
+        headers: { 'Content-Type': 'application/json', Authorization: authorization },
         body: bodyString
       });
       const data = await res.json().catch(() => ({}));
@@ -148,6 +166,7 @@
       throw new Error(`HTTP ${res.status}`);
     } catch {
       // Not logged: the error could carry nothing useful, and answers must never reach a log.
+      if (mine !== attempt) return;
       return show('form', COPY.failed);
     }
   }
@@ -265,7 +284,11 @@
             {/each}
           </ul>
           <p class="small">
-            {COPY.privacyNote} <a href="/privacy" class="link">{COPY.privacyLink}</a>.
+            {COPY.privacyNote}
+            <!-- A new tab, so going to read it doesn't lose what's typed: answers are never stored. -->
+            <a href="/privacy" target="_blank" rel="noopener" class="link"
+              >{COPY.privacyLink}<span class="sr-only"> {COPY.newTab}</span></a
+            >.
           </p>
         </div>
 

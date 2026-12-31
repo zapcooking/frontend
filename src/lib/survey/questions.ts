@@ -105,5 +105,7 @@ export const COPY = {
   optionalTag: '(optional)',
   tooLong: 'Each answer can be up to 1,000 characters.',
   privacyNote: 'How we handle survey answers is in our',
-  privacyLink: 'Privacy Policy'
+  privacyLink: 'Privacy Policy',
+  /** Read by screen readers after a link that opens a new tab. */
+  newTab: '(opens in a new tab)'
 } as const;
