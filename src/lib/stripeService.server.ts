@@ -42,6 +42,17 @@ export const getStripeInstance = async () => {
   });
 };
 
+/** What a buyer must tick before paying for Cook+ by card. `amount` is what we charge, in cents. */
+function renewalAgreement(period: 'annual' | 'monthly', amount: number): string {
+  const unit = period === 'annual' ? 'year' : 'month';
+  const price = `$${amount % 100 ? (amount / 100).toFixed(2) : amount / 100}`;
+  return (
+    `I agree that my card is charged today's total now, then ${price} every ${unit} until I cancel. ` +
+    `I can cancel on my membership page any time before the renewal date, and keep access until the end of the paid ${unit}. ` +
+    'I agree to the [Terms](https://zap.cooking/terms).'
+  );
+}
+
 /**
  * Create a Stripe checkout session
  * 
@@ -89,7 +100,13 @@ export async function createCheckoutSession(params: {
       },
     ],
     mode: 'subscription',
+    // A code must discount the first payment only ("once"), or the agreement below is wrong.
     allow_promotion_codes: true,
+    // Stripe needs a Terms link in our public business details there before it accepts this.
+    consent_collection: { terms_of_service: 'required' },
+    custom_text: {
+      terms_of_service_acceptance: { message: renewalAgreement(params.period, amount) },
+    },
     success_url: params.successUrl,
     cancel_url: params.cancelUrl,
     customer_email: params.customerEmail,
