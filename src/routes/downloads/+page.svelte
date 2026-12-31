@@ -67,7 +67,7 @@
 <main class="downloads" aria-labelledby="downloads-heading">
   <header class="masthead">
     <img class="app-icon" src="/downloads/app-icon.png" alt="" width="72" height="72" />
-    <p class="tagline">Food. Friends. Freedom.</p>
+    <p class="tagline">Food is Open Source</p>
     <h1 id="downloads-heading">Download Zap Cooking</h1>
     <p class="lede">
       <span class="lede-sentence">Take your recipes, your reads, and your kitchen with you.</span>
