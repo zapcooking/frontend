@@ -14,7 +14,7 @@
     type VaultRecord,
     type VaultSupport
   } from '$lib/passkeyVault';
-  import { onMount, tick, createEventDispatcher } from 'svelte';
+  import { onDestroy, onMount, tick, createEventDispatcher } from 'svelte';
   import { env as publicEnv } from '$env/dynamic/public';
   import { loginOverlayOpen } from '$lib/stores/loginOverlay';
   import CustomAvatar from '../CustomAvatar.svelte';
@@ -342,6 +342,27 @@
     return stopWatching;
   });
 
+  // The approval can get lost: a phone may close this page's connections while
+  // the signer app is open, and not every relay keeps it. Then only a new
+  // pairing helps, so offer one, soon after they come back.
+  const TRY_AGAIN_AFTER_RETURN_MS = 8_000;
+  const TRY_AGAIN_MS = 60_000;
+  let offerTryAgain = false;
+  let tryAgainTimer: ReturnType<typeof setTimeout> | undefined;
+  function offerTryAgainIn(ms: number) {
+    clearTimeout(tryAgainTimer);
+    tryAgainTimer = setTimeout(() => (offerTryAgain = true), ms);
+  }
+  function pageShown() {
+    if (document.hidden || !nip46UniversalModal || offerTryAgain) return;
+    offerTryAgainIn(TRY_AGAIN_AFTER_RETURN_MS);
+  }
+  function resetTryAgain() {
+    clearTimeout(tryAgainTimer);
+    offerTryAgain = false;
+  }
+  onDestroy(() => clearTimeout(tryAgainTimer));
+
   // A QR pairing still waiting for approval (e.g. the page reloaded while
   // the signer app was open): restart its listener once, when the overlay
   // has handed over the AuthManager — it creates it in its own onMount,
@@ -353,6 +374,7 @@
       console.log('[Login] Found pending NIP-46 pairing, restarting listener...');
       nip46UniversalModal = true;
       nip46PairingStatus = 'Waiting for approval…';
+      offerTryAgainIn(TRY_AGAIN_AFTER_RETURN_MS);
       authManager.restartNip46ListenerIfPending().catch((e: Error) => {
         console.error('[Login] Failed to restart NIP-46 listener:', e);
       });
@@ -565,13 +587,16 @@
 
   async function startUniversalPairing() {
     if (!authManager) return;
+    resetTryAgain();
     try {
       nip46PairingError = '';
+      nip46PairingUri = ''; // a link from before no longer signs anyone in
       nip46PairingStatus = 'Generating connection...';
       nip46UniversalModal = true;
       const result = await authManager.startNip46PairingUniversal();
       nip46PairingUri = result.uri;
       nip46PairingStatus = 'Waiting for approval…';
+      offerTryAgainIn(TRY_AGAIN_MS);
     } catch (error) {
       console.error('[NIP-46] Failed to start universal pairing:', error);
       nip46PairingError = error instanceof Error ? error.message : 'Failed to start pairing';
@@ -589,6 +614,7 @@
 
   // Closes whichever method sheet is open and resets its form.
   function modalCleanup() {
+    resetTryAgain();
     nsecModal = false;
     bunkerModal = false;
     nip46UniversalModal = false;
@@ -612,6 +638,8 @@
     nip46PairingError = '';
   }
 </script>
+
+<svelte:document on:visibilitychange={pageShown} />
 
 <!-- Private Key Modal -->
 <Modal bind:open={nsecModal} cleanup={modalCleanup} noHeader>
@@ -825,6 +853,16 @@
         <div class="flex items-center justify-center gap-2 py-8">
           <div class="animate-spin h-5 w-5 border-2 border-primary border-t-transparent rounded-full"></div>
           <p class="text-sm" style="color: var(--color-text-primary)">{nip46PairingStatus}</p>
+        </div>
+      {/if}
+      {#if offerTryAgain}
+        <div class="flex flex-col items-center gap-2 text-center" role="status">
+          <p class="text-xs text-caption">
+            Approved already? It may not have reached us. Try again, and approve once more.
+          </p>
+          <Button on:click={startUniversalPairing} disabled={authState.isLoading} primary={false} class="w-full">
+            Try again
+          </Button>
         </div>
       {/if}
     </div>

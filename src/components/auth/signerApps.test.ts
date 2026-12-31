@@ -3,7 +3,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { writable } from 'svelte/store';
 
-const h = vi.hoisted(() => ({ vault: null as { pubkey: string } | null }));
+const h = vi.hoisted(() => ({
+  vault: null as { pubkey: string } | null,
+  pairings: 0,
+  pending: false
+}));
 // @ts-expect-error Svelte ships no types for this path.
 vi.mock('svelte', () => import('svelte/internal'));
 vi.mock('$app/environment', () => ({ browser: true, dev: false, building: false }));
@@ -36,7 +40,9 @@ async function open() {
   };
   const authManager = {
     isNIP07Available: () => !!(window as any).nostr,
-    startNip46PairingUniversal: async () => ({ uri: PAIRING, relays: [] })
+    startNip46PairingUniversal: async () => ({ uri: `${PAIRING}${++h.pairings}`, relays: [] }),
+    hasPendingNip46Pairing: () => h.pending,
+    restartNip46ListenerIfPending: async () => {}
   };
   card = new SignInCard({ target: document.body, props: { authManager, authState } });
   await new Promise((resolve) => setTimeout(resolve, 5));
@@ -48,6 +54,9 @@ afterEach(() => {
   card?.$destroy();
   card = null;
   h.vault = null;
+  h.pairings = 0;
+  h.pending = false;
+  vi.useRealTimers();
   delete (window as any).nostr;
   delete (window as any).matchMedia;
 });
@@ -99,7 +108,7 @@ const opener = () => document.querySelector<HTMLAnchorElement>('a[href^="nostrco
 it('opens the signer app on a phone, with no QR code it could not scan', async () => {
   (window as any).matchMedia = () => ({ matches: true });
   await pair();
-  expect(opener()!.getAttribute('href')).toBe(PAIRING);
+  expect(opener()!.getAttribute('href')).toBe(`${PAIRING}1`);
   expect(opener()!.textContent!.trim()).toBe('Open signer app');
   expect(document.querySelector('.qr-container')).toBe(null);
   expect(document.body.textContent).toContain('Copy Link');
@@ -109,4 +118,40 @@ it('shows the QR code everywhere else', async () => {
   await pair();
   expect(document.querySelector('.qr-container svg')).not.toBe(null);
   expect(opener()).toBe(null);
+});
+
+const tryAgain = () =>
+  [...document.querySelectorAll('button')].find((b) => b.textContent!.trim() === 'Try again');
+/** Eight seconds after coming back to the page, and no sooner. */
+async function comeBack() {
+  document.dispatchEvent(new Event('visibilitychange'));
+  await vi.advanceTimersByTimeAsync(7900);
+  expect(tryAgain()).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(tryAgain()).toBeTruthy();
+}
+
+it('offers another try soon after they come back from the signer app, with a new link', async () => {
+  (window as any).matchMedia = () => ({ matches: true });
+  await pair();
+  vi.useFakeTimers();
+  await comeBack();
+  tryAgain()!.click();
+  await vi.advanceTimersByTimeAsync(20);
+  expect(opener()!.getAttribute('href')).toBe(`${PAIRING}2`);
+  expect(tryAgain()).toBeUndefined();
+  await comeBack();
+});
+
+it('offers another try after a reload that found no approval', async () => {
+  h.pending = true;
+  vi.useFakeTimers();
+  const opened = open();
+  await vi.advanceTimersByTimeAsync(5);
+  await opened;
+  expect(tryAgain()).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(8000);
+  tryAgain()!.click();
+  await vi.advanceTimersByTimeAsync(20);
+  expect(document.querySelector('.qr-container svg')).not.toBe(null);
 });
