@@ -13,6 +13,7 @@
     clearKitchenProfileFieldValue,
     clearKitchenProfile
   } from '$lib/stores/kitchenProfile';
+  import { cookingSyncOn } from '$lib/cookingSync/flag';
   import {
     CARB_LIMIT_MAX,
     CARB_LIMIT_MIN,
@@ -149,7 +150,7 @@
 
 <div class="flex flex-col gap-6" data-testid="kitchen-profile-editor">
   <!-- Saved values, scopes and Forget live in "What Cheffy remembers" above. -->
-  <h2 class="text-xs font-semibold uppercase tracking-wide" style="color: var(--color-caption);">
+  <h2 class="text-base font-semibold" style="color: var(--color-text-primary);">
     Edit preferences
   </h2>
   <form class="flex flex-col gap-4" id="kitchen-profile-form" on:submit|preventDefault={save}>
@@ -268,8 +269,13 @@
 
   <section class="flex flex-col gap-1 text-xs text-caption">
     <p>
-      Saved on this device for this account only. They aren't synced or published, and Zap
-      Cooking's servers don't keep a copy.
+      {#if $cookingSyncOn}
+        Synced with your other devices, encrypted so only you can read them. Your dietary goal and
+        swaps stay on this device.
+      {:else}
+        Saved on this device for this account only. They aren't synced or published, and Zap
+        Cooking's servers don't keep a copy.
+      {/if}
     </p>
     <p>
       You can choose what to share with Cheffy in chat.

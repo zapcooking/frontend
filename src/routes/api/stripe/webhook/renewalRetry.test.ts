@@ -35,7 +35,7 @@ vi.mock('$lib/membershipPayments.server', async (original: () => Promise<object>
 vi.mock('stripe', () => {
   class StripeStub {
     webhooks = {
-      constructEvent: (rawBody: string) => JSON.parse(rawBody)
+      constructEventAsync: async (rawBody: string) => JSON.parse(rawBody)
     };
     invoicePayments = { list: mocks.invoicePayments };
   }

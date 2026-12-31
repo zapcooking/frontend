@@ -161,3 +161,19 @@ describe('PUBLIC_USUAL_SWAPS_ENABLED', () => {
     expect(found[1].index).toBeGreaterThan(preview);
   });
 });
+
+describe('PUBLIC_COOKING_SYNC_ENABLED', () => {
+  it('on only for "true"', async () => {
+    for (const v of ['true', undefined, '', 'false', 'TRUE', '1', ' true']) {
+      env.PUBLIC_COOKING_SYNC_ENABLED = v;
+      const data = await (load as unknown as () => Promise<Record<string, string>>)();
+      expect(data.cookingSyncEnabled === 'true', String(v)).toBe(v === 'true');
+    }
+  });
+
+  it('wrangler.jsonc: off in production and previews', () => {
+    const src = readFileSync('wrangler.jsonc', 'utf8');
+    const found = [...src.matchAll(/"PUBLIC_COOKING_SYNC_ENABLED":\s*"(\w+)"/g)];
+    expect(found.map((m) => m[1])).toEqual(['false', 'false']);
+  });
+});
