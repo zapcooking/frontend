@@ -44,7 +44,7 @@ function makeEvent(body: unknown) {
 				SCHEDULER_DB: db
 			}
 		}
-	} as Parameters<typeof POST>[0];
+	} as unknown as Parameters<typeof POST>[0];
 }
 
 beforeEach(() => {
