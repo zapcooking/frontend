@@ -51,7 +51,7 @@
   }`;
 </script>
 
-<div class="item" class:expanded class:animate-pulse={state === 'pending'} data-testid="wallet-tx">
+<div class="item" class:expanded class:animate-pulse={state === 'pending' && !tx.unsettled} data-testid="wallet-tx">
   <div class="main">
     {#if pubkey}
       <a class="face" href="/user/{nip19.npubEncode(pubkey)}" aria-label="View profile">
@@ -83,7 +83,11 @@
       {#if note}<div class="small">{note}</div>{/if}
       {#if state === 'pending'}
         <div class="small waiting-text">
-          {standing?.waiting ? standing.text : incoming ? 'Receiving payment...' : 'Sending payment...'}
+          {#if tx.unsettled}
+            Still pending
+          {:else}
+            {standing?.waiting ? standing.text : incoming ? 'Receiving payment...' : 'Sending payment...'}
+          {/if}
         </div>
       {:else if state === 'sent'}
         <div class="small">Payment sent</div>

@@ -82,7 +82,7 @@
     getSparkWalletInfo,
     receiveOnchain,
     prepareOnchainSend,
-    sendOnchain,
+    onchainWallet,
     listUnclaimedDeposits,
     claimDeposit,
     quoteLnurlPayment,
@@ -181,6 +181,17 @@
     type OnchainAsk,
     type OnchainQuote
   } from '$lib/wallet/onchainQuote';
+  import {
+    UNSETTLED_PREFIX,
+    isDamaged,
+    onchainSends,
+    ONCHAIN_PENDING_TITLE,
+    type Kept,
+    type OnchainResult,
+    type Unsettled,
+    type WalletPayment
+  } from '$lib/wallet/onchainSend';
+  import OnchainPending from './OnchainPending.svelte';
   import {
     formatOfferSats,
     offerAmountDiffers,
@@ -591,6 +602,15 @@
   /** Where the arrow of that screen leads. */
   let backTo: 'settings' | null = null;
   type DashboardView = 'home' | 'send' | 'receive' | 'remove-wallet' | SettingsView;
+  /**
+   * Send and Receive are for the wallet they were opened with. How a payment ended stays up.
+   * Before `dashboardView`: what this closes isn't seen by blocks above it.
+   */
+  let openedWith: typeof $payer = null;
+  $: sendBusy = isSending || isSendingOnchain || sendPending || !!sendSuccess;
+  $: if ($payer && openedWith && $payer !== openedWith && (showSendModal || showReceiveModal) && !sendBusy) {
+    closeOverlayView();
+  }
   // Order matters: more specific overlays win over the dashboard.
   $: dashboardView = (
     showSendModal
@@ -604,17 +624,14 @@
   $: hasOverlayView = dashboardView !== 'home';
   $: if (walletInfo && (dashboardView !== 'settings' || walletInfo.of !== $activeWallet?.id)) walletInfo = null;
 
-  /** Send and Receive are for the wallet they were opened with. */
-  let openedWith: typeof $payer = null;
-  $: if ($payer && openedWith && $payer !== openedWith && (showSendModal || showReceiveModal) && !isSending) {
-    closeOverlayView();
-  }
-
   function openSendView() {
     // Closed while the extension was asked: its answer first.
     if ($extensionPayment?.state === 'waiting' && $payer === 'webln') return;
     openedWith = $payer;
+    // What a check found out when the wallet opened is still news here.
+    const outcome = onchainOutcome;
     resetSendModal();
+    onchainOutcome = outcome;
     showReceiveModal = false;
     showSendModal = true;
   }
@@ -793,6 +810,9 @@
   let isPreparingOnchain = false;
   let isSendingOnchain = false;
   let showOnchainConfirmation = false; // Show address verification step before sending
+  /** An earlier one nobody knows the outcome of. Until that's clear, no new one starts. */
+  let onchainPending: Kept | null = null;
+  let onchainOutcome: 'sent' | 'failed' | null = null;
   let sendingMaxBalance = false; // Track if user wants to send full balance (fee will be deducted)
   let stableBalanceConfirmation = false;
   let isUpdatingStableBalance = false;
@@ -1413,6 +1433,7 @@
     sendError = '';
     sendSuccess = '';
     sendPending = false;
+    onchainOutcome = null;
     isSending = false;
     qrScanError = '';
     stopQrCamera();
@@ -1721,7 +1742,7 @@
   // Prepare on-chain send (get fee quotes)
   async function handlePrepareOnchainSend() {
     // Not while one is being sent, or was just sent: the window is about to reset.
-    if (isSendingOnchain || sendSuccess) return;
+    if (isSendingOnchain || onchainPending || sendSuccess) return;
     if (!sendInput.trim() || sendAmount <= 0) {
       sendError = 'Please enter a Bitcoin address and amount';
       return;
@@ -1739,11 +1760,112 @@
     if (answer.kind === 'error') sendError = answer.message;
   }
 
+  /** The history row of an on-chain send. */
+  const onchainRowId = (record: Unsettled) => `pending-onchain-${record.startedAt}`;
+
+  const unsettledRows = (walletId?: number) =>
+    $pendingTransactions.filter((tx) => tx.unsettled && tx.walletId === walletId);
+
+  /** Keeps its row in the history for as long as nobody knows what happened to it. */
+  function keepOnchainRow(record: Kept, walletId: number, description: string) {
+    if (isDamaged(record)) return;
+    const id = onchainRowId(record);
+    const row = $pendingTransactions.find((tx) => tx.id === id);
+    if (row?.walletId === walletId) {
+      updatePendingTransaction(id, { description, unsettled: true });
+      return;
+    }
+    // It was removed at logout, or the wallet was removed and added again.
+    if (row) removePendingTransaction(id);
+    addPendingTransaction({
+      id,
+      type: 'outgoing',
+      amount: record.recipientSats,
+      description,
+      timestamp: Math.floor(record.startedAt / 1000),
+      walletId,
+      sdkPaymentId: record.key ?? undefined,
+      unsettled: true
+    });
+  }
+
+  function onchainSent(record: Unsettled, payment: WalletPayment) {
+    const txid = payment.details?.txId || undefined;
+    updatePendingTransaction(onchainRowId(record), {
+      status: 'completed',
+      description: 'On-chain payment',
+      sdkPaymentId: payment.id,
+      unsettled: false,
+      txid
+    });
+    if (txid) saveTransactionMetadata(payment.id, { txid });
+  }
+
+  // Also after a reload, a wallet switch, or a change in another tab.
+  let onchainLook = 0;
+  let onchainLookedAt: number | undefined;
+  let onchainCheckedAt: number | undefined;
+  async function lookForOnchainPending() {
+    const mine = ++onchainLook;
+    // For the same wallet it stays up meanwhile, so nothing it is doing stops.
+    if ($activeWallet?.id !== onchainLookedAt) onchainPending = onchainOutcome = null;
+    onchainLookedAt = $activeWallet?.id;
+    if ($activeWallet?.kind !== 4 || !$sparkWalletInitialized) return;
+    const walletId = $activeWallet.id;
+    const wallet = await onchainWallet().catch(() => null);
+    if (mine !== onchainLook || !wallet) return;
+    const record = onchainSends.read(wallet.identity);
+    // Settled in another tab: its row goes the usual way. A damaged record can't
+    // say which row is its own, so they stay.
+    if (!record || !isDamaged(record))
+      for (const tx of unsettledRows(walletId))
+        if (!record || tx.id !== onchainRowId(record))
+          updatePendingTransaction(tx.id, { unsettled: false });
+    if (record && !isSendingOnchain) keepOnchainRow(record, walletId, ONCHAIN_PENDING_TITLE);
+    onchainPending = record;
+
+    // Once each time the wallet opens. In the Send window, OnchainPending does it.
+    if (!record || onchainCheckedAt === walletId) return;
+    onchainCheckedAt = walletId;
+    if (showSendModal) return;
+    const result = await onchainSends.check(wallet);
+    if ($activeWallet?.id !== walletId || !onchainPending || result.kind === 'error') return;
+    if (result.kind === 'pending') onchainPending = result.record;
+    else await onchainSettled(record, result);
+  }
+  $: lookOnChange($activeWallet?.id, $sparkWalletInitialized, showSendModal);
+  function lookOnChange(..._: unknown[]) {
+    if (browser) void lookForOnchainPending();
+  }
+  onMount(() => {
+    const changed = ({ key }: StorageEvent) => {
+      if (key?.startsWith(UNSETTLED_PREFIX)) void lookForOnchainPending();
+    };
+    window.addEventListener('storage', changed);
+    return () => window.removeEventListener('storage', changed);
+  });
+
+  const handleOnchainSettled = ({ detail }: OnchainPending['$$events_def']['settled']) =>
+    onchainSettled(detail.record, detail.result);
+  async function onchainSettled(
+    record: Kept,
+    result: Exclude<OnchainResult, { kind: 'pending' | 'error' }>
+  ) {
+    onchainPending = null;
+    if (isDamaged(record))
+      for (const tx of unsettledRows($activeWallet?.id)) removePendingTransaction(tx.id);
+    else if (result.kind === 'sent') onchainSent(record, result.payment);
+    else removePendingTransaction(onchainRowId(record));
+    onchainOutcome = result.kind === 'none' ? null : result.kind;
+    await refreshBalance();
+    loadTransactionHistory(true);
+  }
+
   // Send on-chain payment
   async function handleSendOnchain() {
     if (isSendingOnchain) return;
     const prepared = preparedFor(onchainQuote, onchainAsk());
-    if (!prepared) {
+    if (!prepared || !onchainQuote) {
       dropOnchainQuote();
       sendError = 'Please prepare the payment first';
       return;
@@ -1753,66 +1875,55 @@
 
     isSendingOnchain = true;
     sendError = '';
-    const pendingId =
-      $activeWallet?.id !== undefined
-        ? addPendingTransaction({
-            id: `pending-${Date.now()}-${Math.random().toString(36).substring(7)}`,
-            type: 'outgoing',
-            amount: sendAmount,
-            description: 'Sending on-chain payment...',
-            timestamp: Math.floor(Date.now() / 1000),
-            walletId: $activeWallet.id
-          })
-        : null;
+    onchainOutcome = null;
+    const walletId = $activeWallet!.id;
+    const quote = {
+      address: onchainQuote.ask.address,
+      recipientSats: onchainQuote.recipientSats,
+      feeSats: onchainQuote.feeQuote.fast.feeSats,
+      prepareResponse: prepared
+    };
+    let saved: Unsettled | null = null;
 
     try {
-      // Always use 'fast' speed - Spark cooperative exits currently have fixed fees
-      const payment = await sendOnchain(prepared, 'fast');
-      dropOnchainQuote();
-      const txid =
-        payment?.txid ||
-        payment?.txId ||
-        payment?.tx_id ||
-        payment?.txHash ||
-        payment?.tx_hash ||
-        payment?.transactionId ||
-        payment?.transaction_id ||
-        payment?.onchainTxid ||
-        payment?.onchain_txid ||
-        payment?.onchain?.txid ||
-        payment?.onchain?.txId ||
-        payment?.paymentMethod?.txid ||
-        payment?.paymentMethod?.txId ||
-        payment?.paymentMethod?.transactionId ||
-        payment?.paymentMethod?.transaction_id ||
-        payment?.paymentMethod?.txHash ||
-        payment?.paymentMethod?.tx_hash;
-      const paymentId =
-        payment?.id || payment?.paymentHash || payment?.payment_hash || txid || null;
-
-      if (pendingId) {
-        updatePendingTransaction(pendingId, {
-          status: 'completed',
-          txid: txid || undefined
-        });
+      const wallet = await onchainWallet();
+      const result = await onchainSends.send(wallet, quote, (record) => {
+        saved = record;
+        keepOnchainRow(record, walletId, 'Sending on-chain payment...');
+      });
+      if (result.kind === 'pending') {
+        // It may still have gone through. OnchainPending takes it from here.
+        dropOnchainQuote();
+        if ($activeWallet?.id === walletId) {
+          onchainLook++;
+          onchainPending = result.record;
+          keepOnchainRow(result.record, walletId, ONCHAIN_PENDING_TITLE);
+        }
+        return;
       }
-
-      if (paymentId && txid) {
-        saveTransactionMetadata(paymentId, { txid });
+      if (result.kind === 'sent' && saved) {
+        dropOnchainQuote();
+        onchainSent(saved, result.payment);
+        void lookForOnchainPending();
+        sendSuccess = 'On-chain payment sent!';
+        await refreshBalance();
+        loadTransactionHistory(true);
+        setTimeout(() => {
+          showSendModal = false;
+          resetSendModal();
+        }, 1500);
+        return;
       }
-      sendSuccess = 'On-chain payment sent!';
-      await refreshBalance();
-      loadTransactionHistory(true);
-      setTimeout(() => {
-        showSendModal = false;
-        resetSendModal();
-      }, 1500);
+      usedOnchain.delete(prepared);
+      if (saved) removePendingTransaction(onchainRowId(saved));
+      void lookForOnchainPending();
+      if (result.kind === 'failed') {
+        dropOnchainQuote();
+        onchainOutcome = 'failed';
+      } else sendError = result.kind === 'error' ? result.message : 'Failed to send on-chain payment';
     } catch (e) {
       usedOnchain.delete(prepared);
       sendError = e instanceof Error ? e.message : 'Failed to send on-chain payment';
-      if (pendingId) {
-        removePendingTransaction(pendingId);
-      }
     } finally {
       isSendingOnchain = false;
     }
@@ -4542,6 +4653,30 @@
         </div>
       {/if}
 
+      {#if onchainOutcome}
+        <div
+          class="mb-4 p-4 rounded-lg flex items-center gap-2"
+          style={onchainOutcome === 'sent'
+            ? 'background-color: rgba(34, 197, 94, 0.1); color: var(--color-success);'
+            : 'background-color: rgba(239, 68, 68, 0.1); color: var(--color-danger);'}
+          role="status"
+        >
+          {#if onchainOutcome === 'sent'}
+            <CheckCircleIcon size={20} />
+            <span>On-chain payment sent!</span>
+          {:else}
+            <WarningIcon size={20} />
+            <span>The on-chain payment failed. You can start a new one.</span>
+          {/if}
+        </div>
+      {/if}
+
+      {#if onchainPending && !isSendingOnchain}
+        {#key isDamaged(onchainPending) || onchainPending.startedAt}
+          <OnchainPending record={onchainPending} on:settled={handleOnchainSettled} />
+        {/key}
+      {/if}
+
       <div class="space-y-4">
         {#if !showOnchainConfirmation}
           <div>
@@ -4702,7 +4837,9 @@
 
         <!-- On-chain fee selection -->
         {#if isBtcAddress && $activeWallet?.kind === 4}
-          {#if !onchainQuote}
+          {#if onchainPending && !isSendingOnchain}
+            <!-- Nothing new until the one above is settled. -->
+          {:else if !onchainQuote}
             <button
               class="w-full py-3 px-4 rounded-xl bg-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed text-on-action font-medium transition-colors flex items-center justify-center gap-2"
               on:click={handlePrepareOnchainSend}

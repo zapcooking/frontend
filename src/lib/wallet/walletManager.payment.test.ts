@@ -67,6 +67,7 @@ vi.mock('./webln', () => ({
   forgetWeblnBalance: vi.fn()
 }));
 vi.mock('./payer', () => ({
+  payerFellBack: { subscribe: () => () => {} },
   payer: { subscribe: (f: (v: string | null) => void) => (f(m.weblnConnected ? 'webln' : null), () => {}) },
   payWithWallet: vi.fn(),
   keepPick: vi.fn(),
@@ -294,6 +295,39 @@ describe('reconcilePendingWithHistory', () => {
     expect(
       reconcilePendingWithHistory([row({ timestamp: now - WINDOW - 1 })], [], now, WINDOW).remove
     ).toEqual(['local']);
+  });
+
+  it('an unsettled row does not expire, and goes once its payment is in the history', async () => {
+    const { reconcilePendingWithHistory } = await import('./walletManager');
+    const old = row({ unsettled: true, sdkPaymentId: 'pay-1', timestamp: now - 9 * 86400 });
+    expect(reconcilePendingWithHistory([old], [], now, WINDOW).remove).toEqual([]);
+    expect(reconcilePendingWithHistory([old], [real({})], now, WINDOW).remove).toEqual(['local']);
+  });
+});
+
+describe('pending rows after a reload', () => {
+  it('old ones are gone, unsettled ones are still there', async () => {
+    const old = { type: 'outgoing', amount: 1, timestamp: 1000, status: 'pending' };
+    const rows = [
+      { ...old, id: 'old' },
+      { ...old, id: 'unsettled', unsettled: true }
+    ];
+    vi.stubGlobal('window', { addEventListener() {} });
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) =>
+        key === 'zapcooking_pending_transactions' ? JSON.stringify(rows) : null,
+      setItem() {},
+      removeItem() {}
+    });
+    try {
+      vi.resetModules();
+      const { pendingTransactions } = await import('./walletManager');
+      const { get } = await import('svelte/store');
+      expect(get(pendingTransactions).map((tx) => tx.id)).toEqual(['unsettled']);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
   });
 });
 

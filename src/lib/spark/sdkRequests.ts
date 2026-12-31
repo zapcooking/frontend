@@ -58,12 +58,21 @@ export function buildSendPaymentRequest(
   return request;
 }
 
-/** An on-chain send of a prepared payment at the chosen confirmation speed. */
+/**
+ * An on-chain send of a prepared payment at the chosen confirmation speed. The
+ * key becomes the payment's id, and sending with it again repeats that payment.
+ */
 export function onchainSendRequest(
   prepareResponse: PrepareSendPaymentResponse,
-  confirmationSpeed: OnchainConfirmationSpeed
+  confirmationSpeed: OnchainConfirmationSpeed,
+  idempotencyKey?: string
 ): SendPaymentRequest {
-  return { prepareResponse, options: { type: 'bitcoinAddress', confirmationSpeed } };
+  const request: SendPaymentRequest = {
+    prepareResponse,
+    options: { type: 'bitcoinAddress', confirmationSpeed }
+  };
+  if (idempotencyKey) request.idempotencyKey = idempotencyKey;
+  return request;
 }
 
 /**

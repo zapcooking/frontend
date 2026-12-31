@@ -38,7 +38,7 @@ vi.mock('$lib/wallet/walletManager', async () => {
     addPendingTransaction: vi.fn(),
     updatePendingTransaction: vi.fn(),
     removePendingTransaction: vi.fn(),
-    reconcilePendingWithHistory: () => ({ migrate: [] }),
+    reconcilePendingWithHistory: () => ({ migrate: [], remove: [] }),
     pendingTransactions: writable([]),
     transactionsNeedRefresh: writable(false)
   };
