@@ -5,12 +5,10 @@
  *
  * Changing the questions for a new round: give it a new SURVEY_ID. Answers
  * are stored per survey id, and the 20 places count per survey id.
- *
- * The questions below are placeholders until the final ones arrive.
  */
 
 /** Stored with every answer. A new id starts a new survey with fresh places. */
-export const SURVEY_ID = 'recipe-search-2027-01';
+export const SURVEY_ID = 'home-cooking-2027-01';
 
 /** People who can take part. Declined answers don't count. */
 export const SURVEY_PLACES = 20;
@@ -38,29 +36,37 @@ export type SurveyQuestion = TextQuestion | ChoiceQuestion;
 /** Every question must be answered unless marked optional. Ids are stored: don't rename one after the survey opens. */
 export const QUESTIONS: readonly SurveyQuestion[] = [
   {
-    id: 'last_search',
+    id: 'last_dinner',
     type: 'text',
     label:
-      'Think of the last time you looked for a recipe. What were you making, and where did you look first?'
+      'Think of the last dinner you cooked at home. What did you make, and how did you decide on it?'
   },
   {
-    id: 'chosen',
+    id: 'dinner_annoyance',
     type: 'text',
-    label: 'What did you end up using, and what made you choose it?'
+    label:
+      'What was the most annoying part of that dinner, from deciding what to make to cleaning up? "Nothing" is a fine answer.'
   },
   {
-    id: 'effort',
+    id: 'recipe_search',
     type: 'text',
-    label: 'What, if anything, took more effort than you expected?',
+    label:
+      'Think of the last time you looked for a recipe. Where did you look first, and what did you end up using?',
     optional: true
+  },
+  {
+    id: 'paid_help',
+    type: 'text',
+    label:
+      'In the past year, what have you paid for to help you plan or cook meals, such as an app, a cookbook or a meal kit? Which of those do you still use? If nothing, just say so.'
   },
   {
     id: 'last_used',
     type: 'choice',
     label: 'When did you last use Zap Cooking?',
     options: [
-      { id: 'this_week', label: 'This week' },
-      { id: 'this_month', label: 'This month' },
+      { id: 'past_week', label: 'In the past week' },
+      { id: 'past_month', label: 'In the past month' },
       { id: 'longer', label: 'Longer ago' },
       { id: 'never', label: 'Never' }
     ]
@@ -68,9 +74,8 @@ export const QUESTIONS: readonly SurveyQuestion[] = [
 ];
 
 export const COPY = {
-  title: 'Tell us how you find recipes',
-  intro:
-    'A few short questions about the last time you looked for a recipe. It takes about five minutes.',
+  title: 'Tell us how you cook at home',
+  intro: 'Five questions about how you cook. Short answers are fine, and there are no right ones.',
   callLabel: "I'm open to a 15-minute call about how I cook.",
   /** Shown before the Send button. */
   terms: [

@@ -39,10 +39,11 @@ const OTHER_PUBKEY = getPublicKey(otherSk);
 const nowSec = () => Math.floor(Date.now() / 1000);
 
 const GOOD_ANSWERS = {
-  last_search: 'Chili. I searched the web first.',
-  chosen: 'A blog recipe, because it had photos.',
-  effort: 'Scaling it down for two.',
-  last_used: 'this_month'
+  last_dinner: 'Chili. It was cold out and I had beans.',
+  dinner_annoyance: 'Nothing',
+  recipe_search: 'The web first; I used a blog recipe because it had photos.',
+  paid_help: 'A meal kit for two months. I stopped.',
+  last_used: 'past_month'
 };
 const goodBody = (extra: Record<string, unknown> = {}) =>
   JSON.stringify({ answers: GOOD_ANSWERS, call_ok: true, ...extra });
@@ -196,7 +197,7 @@ describe('POST /api/survey', () => {
     await send(db, goodBody());
     const before = rows(db);
     const again = JSON.stringify({
-      answers: { ...GOOD_ANSWERS, last_search: 'Something else entirely' },
+      answers: { ...GOOD_ANSWERS, last_dinner: 'Something else entirely' },
       call_ok: false
     });
     const { res, data } = await send(db, again);
@@ -256,11 +257,12 @@ describe('POST /api/survey', () => {
     const cases: [unknown, string][] = [
       [{ answers: { ...GOOD_ANSWERS, favourite_colour: 'blue' } }, 'unknown_question'],
       [{ answers: { ...GOOD_ANSWERS, last_used: 'yesterday' } }, 'bad_choice'],
-      [{ answers: { ...GOOD_ANSWERS, chosen: 'x'.repeat(MAX_ANSWER_LENGTH + 1) } }, 'too_long'],
-      [{ answers: { ...GOOD_ANSWERS, chosen: '   ' } }, 'missing_answer'],
-      [{ answers: { ...GOOD_ANSWERS, effort: 'x'.repeat(MAX_ANSWER_LENGTH + 1) } }, 'too_long'],
-      [{ answers: { last_search: 'only one' } }, 'missing_answer'],
-      [{ answers: { ...GOOD_ANSWERS, chosen: 42 } }, 'bad_request'],
+      [{ answers: { ...GOOD_ANSWERS, paid_help: 'x'.repeat(MAX_ANSWER_LENGTH + 1) } }, 'too_long'],
+      [{ answers: { ...GOOD_ANSWERS, dinner_annoyance: '   ' } }, 'missing_answer'],
+      [{ answers: { ...GOOD_ANSWERS, recipe_search: 'x'.repeat(MAX_ANSWER_LENGTH + 1) } }, 'too_long'],
+      [{ answers: { last_dinner: 'only one' } }, 'missing_answer'],
+      [{ answers: { ...GOOD_ANSWERS, last_used: 'this_week' } }, 'bad_choice'],
+      [{ answers: { ...GOOD_ANSWERS, paid_help: 42 } }, 'bad_request'],
       [{ answers: GOOD_ANSWERS, call_ok: 'yes' }, 'bad_request'],
       [{ answers: [] }, 'bad_request'],
       [[], 'bad_request'],
@@ -276,22 +278,43 @@ describe('POST /api/survey', () => {
   });
 
   it('takes the optional question left empty or left out, and stores it as empty', async () => {
-    const { effort: _skipped, ...withoutEffort } = GOOD_ANSWERS;
-    for (const answers of [withoutEffort, { ...GOOD_ANSWERS, effort: '  ' }]) {
+    const { recipe_search: _skipped, ...withoutSearch } = GOOD_ANSWERS;
+    for (const answers of [withoutSearch, { ...GOOD_ANSWERS, recipe_search: '  ' }]) {
       const db = d1();
       const { res } = await send(db, JSON.stringify({ answers }));
       expect(res.status).toBe(201);
-      expect(JSON.parse(rows(db)[0].answers)).toEqual({ ...GOOD_ANSWERS, effort: '' });
+      expect(JSON.parse(rows(db)[0].answers)).toEqual({ ...GOOD_ANSWERS, recipe_search: '' });
     }
   });
 
   it('takes an answer of exactly the longest length, trimmed', async () => {
     const db = d1();
     const long = 'y'.repeat(MAX_ANSWER_LENGTH);
-    const body = JSON.stringify({ answers: { ...GOOD_ANSWERS, chosen: `  ${long}\n` } });
+    const body = JSON.stringify({ answers: { ...GOOD_ANSWERS, paid_help: `  ${long}\n` } });
     expect((await send(db, body)).res.status).toBe(201);
-    expect(JSON.parse(rows(db)[0].answers).chosen).toBe(long);
+    expect(JSON.parse(rows(db)[0].answers).paid_help).toBe(long);
     expect(rows(db)[0].call_ok).toBe(0);
+  });
+
+  it('fits four 1,000-character answers within the size limit', async () => {
+    const { MAX_BODY_BYTES } = await import('$lib/survey/validate');
+    // 食 is 3 bytes in UTF-8; " is escaped to 2 bytes by JSON. Both well past plain text.
+    for (const ch of ['食', '"']) {
+      const db = d1();
+      const full = ch.repeat(MAX_ANSWER_LENGTH);
+      const answers = {
+        last_dinner: full,
+        dinner_annoyance: full,
+        recipe_search: full,
+        paid_help: full,
+        last_used: 'never'
+      };
+      const body = JSON.stringify({ answers, call_ok: true });
+      expect(new TextEncoder().encode(body).byteLength).toBeLessThan(MAX_BODY_BYTES);
+      const { res } = await send(db, body);
+      expect(res.status).toBe(201);
+      expect(JSON.parse(rows(db)[0].answers)).toEqual(answers);
+    }
   });
 
   it('refuses a body over the size limit', async () => {

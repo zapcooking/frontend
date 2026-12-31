@@ -6,7 +6,10 @@
  */
 import { MAX_ANSWER_LENGTH, QUESTIONS } from './questions';
 
-/** Largest request body /api/survey reads. Three 1,000-character answers fit at 3 bytes a character (CJK, most emoji). */
+/**
+ * Largest request body /api/survey reads. Four 1,000-character answers at 3 bytes a
+ * character (CJK) are about 12.2 KB as JSON, so they fit; survey.test.ts checks it.
+ */
 export const MAX_BODY_BYTES = 16 * 1024;
 
 export type SurveyAnswers = Record<string, string>;
