@@ -8,6 +8,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { SvelteComponent } from 'svelte';
 
 const m = vi.hoisted(() => ({
+  /** Relays connect: only the last test does this, since it stays so. */
+  connected: () => {},
+  zapProfile: vi.fn(),
   connect: vi.fn(),
   restore: vi.fn(),
   saveAgain: vi.fn(),
@@ -24,7 +27,7 @@ vi.mock('$lib/nostr', async () => {
   return {
     ndk: writable({}),
     userPublickey: writable('a'.repeat(64)),
-    ndkReady: new Promise(() => {})
+    ndkReady: new Promise<void>((resolve) => (m.connected = resolve))
   };
 });
 vi.mock('$lib/wallet/walletManager', async () => {
@@ -72,6 +75,10 @@ vi.mock('$lib/wallet/nwcBackup', () => ({
   hasEncryptionSupport: () => true,
   deleteBackupFromNostr: m.deleteBackup
 }));
+vi.mock('$lib/wallet/zapAddress', async (original: () => Promise<object>) => ({
+  ...(await original()),
+  readZapProfile: m.zapProfile
+}));
 vi.mock('$lib/spark', async (original: () => Promise<object>) => ({
   ...(await original()),
   findSparkBackups: m.findSpark,
@@ -80,6 +87,7 @@ vi.mock('$lib/spark', async (original: () => Promise<object>) => ({
 }));
 
 import { get, type Writable } from 'svelte/store';
+import { ndk, userPublickey } from '$lib/nostr';
 import { walletModalOpen, walletModalSuspended } from '$lib/wallet/walletModalStore';
 import { activeWallet, wallets, type Wallet } from '$lib/wallet';
 import { hasNwcBackupInNostr } from '$lib/wallet/nwcBackup';
@@ -320,9 +328,52 @@ it('a new wallet can be opened without a backup, and home says there is none', a
   await new Promise((r) => setTimeout(r, 50));
   expect(text()).toContain('Your wallet is ready');
   await press('Back up later');
+  // Without an address on their profile nobody can zap them, so that is asked next.
+  expect(text()).toContain('Get zapped for your recipes');
+  await press('Not now');
   // The relays can't be asked here, but it was made a moment ago.
   await vi.waitFor(() => expect(text()).toContain('Not backed up'));
   (wallets as Writable<Wallet[]>).set([]);
   (activeWallet as Writable<Wallet | null>).set(null);
   vi.unstubAllEnvs();
+});
+
+it("says nobody can zap them only when their profile has no address for certain", async () => {
+  vi.mocked(hasNwcBackupInNostr).mockResolvedValue(null as never);
+  const address = 'zoe@example.com';
+  const nwc = `nostr+walletconnect://${'c'.repeat(64)}?relay=wss://x.example&secret=${'d'.repeat(64)}`;
+  (ndk as unknown as Writable<object>).set({ fetchEvents: async () => new Set() });
+  m.connected();
+  let account = 'a';
+  const home = async (profile: object | null, data: string) => {
+    if (profile) m.zapProfile.mockResolvedValue(profile);
+    else m.zapProfile.mockRejectedValue(new Error('timeout'));
+    const wallet: Wallet = { id: 1, kind: 3, name: 'Hub', data, active: true };
+    (wallets as Writable<Wallet[]>).set([wallet]);
+    (activeWallet as Writable<Wallet | null>).set(wallet);
+    panel = new WalletPanel({ target: document.body });
+    // Another account signs in: its profile is read.
+    account = account === 'a' ? 'b' : 'a';
+    (userPublickey as unknown as Writable<string>).set(account.repeat(64));
+    await new Promise((r) => setTimeout(r, 50));
+    return text();
+  };
+  const YET = 'Not getting zaps';
+  const none = { address: null, older: false, names: [] };
+  const own = `${nwc}&lud16=${address}`;
+  for (const [profile, data] of [
+    [null, own], // relays didn't answer
+    [{ ...none, address: 'zoe@other.com' }, own], // zaps go to another wallet
+    [{ ...none, older: true }, own],
+    [none, nwc] // this wallet has no address to give
+  ] as const) {
+    expect(await home(profile, data)).not.toContain(YET);
+    panel.$destroy();
+  }
+  await home(none, own);
+  expect(text()).toContain(YET);
+  await press(YET);
+  expect(text()).toContain(address);
+  (wallets as Writable<Wallet[]>).set([]);
+  (activeWallet as Writable<Wallet | null>).set(null);
 });

@@ -181,7 +181,7 @@
     disabled={busy}
     on:click={() => dispatch('done')}
   >
-    {!isNew || written ? 'Go to my wallet' : 'Back up later'}
+    {!isNew || written ? 'Continue' : 'Back up later'}
   </button>
 {:else}
 <details>

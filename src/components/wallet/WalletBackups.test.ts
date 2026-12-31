@@ -92,6 +92,6 @@ it('a wallet made just now: no talk of relays, and a way on without a backup', a
   await settle();
   expect(text()).toContain('Saved to Nostr');
   expect(text()).not.toContain('Back up later');
-  await press('Go to my wallet');
+  await press('Continue');
   expect(done).toHaveBeenCalledTimes(2);
 });

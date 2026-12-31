@@ -99,6 +99,7 @@
   import { formatStableBalance } from '$lib/spark/format';
   import { hasEncryptionSupport } from '$lib/encryptionService';
   import { syncLightningAddressToProfile } from '$lib/spark/profileSync';
+  import { readZapProfile } from '$lib/wallet/zapAddress';
   import { qr } from '@svelte-put/qr/svg';
   import { ndk, ndkReady } from '$lib/nostr';
   import { nip19 } from 'nostr-tools';
@@ -113,6 +114,7 @@
   import ClockIcon from 'phosphor-svelte/lib/Clock';
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
+  import LightningIcon from 'phosphor-svelte/lib/Lightning';
   import EyeIcon from 'phosphor-svelte/lib/Eye';
   import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
   import RefreshIcon from '../icons/RefreshIcon.svelte';
@@ -134,6 +136,7 @@
   import WalletActivityItem from './WalletActivityItem.svelte';
   import WalletZaps from './WalletZaps.svelte';
   import WalletBackups from './WalletBackups.svelte';
+  import WalletZapSetup from './WalletZapSetup.svelte';
   import BitcoinIcon from '../icons/BitcoinIcon.svelte';
   import NwcLogo from '../icons/NwcLogo.svelte';
   import BitcoinConnectLogo from '../icons/BitcoinConnectLogo.svelte';
@@ -349,6 +352,7 @@
     secretsOf = $userPublickey;
     closeRevealMnemonicModal();
     profileLud16 = null;
+    noZapAddress = false;
     void fetchProfileLud16();
   }
   let showDeleteAddressConfirmModal = false;
@@ -365,6 +369,9 @@
   // User's profile lud16 (from Nostr kind 0)
   let profileLud16: string | null = null;
   let isLoadingProfileLud16 = false;
+  /** Their profile has no address, for certain: relays that didn't answer don't count. */
+  let noZapAddress = false;
+  let profileReads = 0;
 
   // Check if profile lud16 matches Spark wallet address
   $: isProfileSynced =
@@ -596,7 +603,7 @@
   // markup guards and the back-bar / button visibility logic.
   let showSendModal = false;
   let showReceiveModal = false;
-  type SettingsView = 'settings' | 'backups' | 'address' | 'switch';
+  type SettingsView = 'settings' | 'backups' | 'address' | 'switch' | 'zaps';
   /** Any other screen, or null for activity. Kept while a wallet's removal is open. */
   let settingsView: SettingsView | null = null;
   /** Where the arrow of that screen leads. */
@@ -679,6 +686,8 @@
 
   /** The wallet made while this was open, until it is backed up. It has no backup, whatever relays say. */
   let justCreated = '';
+  /** It still has to be asked which address it gets. */
+  let askForZaps = false;
   $: if (dashboardView === 'home' && activeBackup.is === 'saved') justCreated = '';
 
   function backToActivity() {
@@ -688,6 +697,13 @@
     }
     settingsView = null;
     backTo = null;
+  }
+
+  /** On from a wallet's first screen: its address next, once, then the wallet. */
+  function afterFirstBackup() {
+    if (askForZaps) openView('zaps');
+    else backToActivity();
+    askForZaps = false;
   }
 
   function openView(view: SettingsView) {
@@ -1140,6 +1156,8 @@
     const pubkey = $userPublickey;
     if (!pubkey) return;
 
+    const read = ++profileReads;
+    const current = () => read === profileReads && pubkey === $userPublickey;
     isLoadingProfileLud16 = true;
     try {
       await ndkReady;
@@ -1167,21 +1185,38 @@
           }
         }
 
-        if (latestEvent && latestEvent.content && pubkey === $userPublickey) {
+        if (latestEvent && latestEvent.content && current()) {
           try {
             const profile = JSON.parse(latestEvent.content);
             profileLud16 = profile.lud16 || null;
-            console.log('[Wallet] User profile lud16:', profileLud16);
           } catch (e) {
             console.error('[Wallet] Failed to parse profile:', e);
           }
         }
       }
+      if (!profileLud16 && current()) {
+        // Nothing to say before it is certain.
+        const sure = await readZapProfile(ndkInstance, pubkey).catch(() => null);
+        if (sure && current()) {
+          profileLud16 = sure.address;
+          noZapAddress = !sure.address && !sure.older;
+        }
+      }
     } catch (e) {
       console.error('[Wallet] Failed to fetch profile:', e);
     } finally {
-      if (pubkey === $userPublickey) isLoadingProfileLud16 = false;
+      if (current()) isLoadingProfileLud16 = false;
     }
+  }
+
+  /** It is on their profile now. Relays may still show the old one for a while. */
+  function zapAddressPublished(address: string, pubkey: string) {
+    if (pubkey !== $userPublickey) return;
+    askForZaps = false;
+    profileReads += 1;
+    isLoadingProfileLud16 = false;
+    profileLud16 = address;
+    noZapAddress = false;
   }
 
   // Load transaction history when wallet connects or changes
@@ -2383,6 +2418,7 @@
       // Register in wallet store with walletId so deletion can target the right relay backup
       const id = getSparkWalletId(newMnemonic);
       justCreated = id;
+      askForZaps = true;
       await connectWallet(4, id);
       closePicker();
       openView('backups');
@@ -2704,6 +2740,10 @@
   let backupCheck = 0;
   async function checkActiveBackup(wallet: Wallet) {
     const check = ++backupCheck;
+    if (wallet.data === justCreated) {
+      activeBackup = { is: 'missing' };
+      return;
+    }
     activeBackup = { is: 'looking' };
     let found: typeof activeBackup = { is: 'unknown' };
     try {
@@ -2726,7 +2766,6 @@
     }
     // Another wallet by now, or this one was backed up while we looked.
     if (check !== backupCheck || activeBackup.is !== 'looking') return;
-    if (found.is === 'unknown' && wallet.data === justCreated) found = { is: 'missing' };
     activeBackup = found;
   }
 
@@ -3001,16 +3040,16 @@
     const address = $sparkLightningAddressStore;
     if (!address) return;
 
+    const pubkey = $userPublickey;
     isSyncingProfile = true;
     errorMessage = '';
 
     try {
-      await syncLightningAddressToProfile(address, $userPublickey, $ndk);
+      await syncLightningAddressToProfile(address, pubkey, $ndk);
       successMessage = 'Lightning address synced to your Nostr profile!';
       showSyncConfirmModal = false;
 
-      // Refresh profile lud16 to update the sync status
-      await fetchProfileLud16();
+      zapAddressPublished(address, pubkey);
     } catch (e) {
       errorMessage = e instanceof Error ? e.message : 'Failed to sync to profile';
     } finally {
@@ -3019,18 +3058,19 @@
   }
 
   async function handleNwcSyncToProfile() {
-    if (!nwcLud16) return;
+    const address = nwcLud16;
+    if (!address) return;
 
+    const pubkey = $userPublickey;
     isSyncingProfile = true;
     errorMessage = '';
 
     try {
-      await syncLightningAddressToProfile(nwcLud16, $userPublickey, $ndk);
+      await syncLightningAddressToProfile(address, pubkey, $ndk);
       successMessage = 'Lightning address synced to your Nostr profile!';
       showNwcSyncConfirmModal = false;
 
-      // Refresh profile lud16 to update the sync status
-      await fetchProfileLud16();
+      zapAddressPublished(address, pubkey);
     } catch (e) {
       errorMessage = e instanceof Error ? e.message : 'Failed to sync to profile';
     } finally {
@@ -3178,6 +3218,7 @@
           backups: `Back up ${titled}`,
           address: 'Lightning address',
           switch: 'Pay with',
+          zaps: 'Lightning address',
           'remove-wallet': 'Remove wallet'
         }[dashboardView]}
         back={(dashboardView === 'remove-wallet' ? settingsView : backTo)
@@ -3270,7 +3311,7 @@
               {:else if activeBackup.is === 'missing'}
                 Not backed up
               {:else if activeBackup.is === 'looking'}
-                Checking your backup
+                Checking backup
               {:else}
                 Backup
               {/if}
@@ -3279,6 +3320,14 @@
               {activeBackup.is === 'missing' && !safe ? 'Back up' : 'Manage'}
             </span>
           </button>
+          <!-- Only for wallets that have an address to give, or can get one. -->
+          {#if noZapAddress && ($activeWallet.kind === 4 ? $sparkWalletInitialized : nwcLud16)}
+            <button type="button" class="wallet-row backup missing" on:click={() => show('zaps')}>
+              <LightningIcon size={22} weight="fill" class="flex-shrink-0" />
+              <span class="wallet-row-name flex-1 min-w-0">Not getting zaps</span>
+              <span class="wallet-row-action">Turn on</span>
+            </button>
+          {/if}
         {/if}
 
         <!-- Pending On-Chain Deposits (Spark wallet only) -->
@@ -3616,7 +3665,7 @@
           changes={backupChanges}
           created={$activeWallet.data === justCreated}
           savedNow={activeBackup.is === 'saved'}
-          on:done={backToActivity}
+          on:done={afterFirstBackup}
           on:reveal={(e) =>
             e.detail.kind === 3 ? revealConnection(e.detail.data) : handleRevealMnemonic()}
           on:save={(e) => saveWalletBackup(e.detail)}
@@ -3628,6 +3677,17 @@
           on:download={(e) => handleDownloadNwcBackup(e.detail)}
           on:help={() => (showRecoveryHelpModal = true)}
         />
+      </div>
+    {:else if dashboardView === 'zaps' && $activeWallet && $userPublickey}
+      <div class="wallet-scroll">
+        {#key $userPublickey}
+          <WalletZapSetup
+            pubkey={$userPublickey}
+            walletAddress={$activeWallet.kind === 4 ? $sparkLightningAddressStore : nwcLud16}
+            on:published={(e) => zapAddressPublished(e.detail.address, e.detail.pubkey)}
+            on:done={closeOverlayView}
+          />
+        {/key}
       </div>
     {:else if dashboardView === 'address' && $activeWallet}
       {@const wallet = $activeWallet}
