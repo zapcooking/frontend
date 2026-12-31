@@ -104,7 +104,9 @@
     const checked = validateSubmission({ answers, call_ok: callOk });
     if (!checked.ok) {
       missing = new Set(
-        QUESTIONS.filter((q) => !answers[q.id]?.trim()).map((q) => q.id)
+        QUESTIONS.filter((q) => !(q.type === 'text' && q.optional) && !answers[q.id]?.trim()).map(
+          (q) => q.id
+        )
       );
       formError = checked.error === 'too_long' ? COPY.tooLong : COPY.incomplete;
       await tick();
@@ -196,6 +198,7 @@
               <label for="q-{q.id}" class="question">
                 <span class="num">{i + 1}.</span>
                 {q.label}
+                {#if q.optional}<span class="optional">{COPY.optionalTag}</span>{/if}
               </label>
               <textarea
                 id="q-{q.id}"
@@ -335,6 +338,11 @@
     color: var(--color-danger);
     font-size: 0.875rem;
     font-weight: 500;
+  }
+  .optional {
+    font-weight: 400;
+    color: var(--color-caption);
+    margin-left: 0.25rem;
   }
   .count {
     align-self: flex-end;

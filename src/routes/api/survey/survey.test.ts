@@ -257,7 +257,8 @@ describe('POST /api/survey', () => {
       [{ answers: { ...GOOD_ANSWERS, favourite_colour: 'blue' } }, 'unknown_question'],
       [{ answers: { ...GOOD_ANSWERS, last_used: 'yesterday' } }, 'bad_choice'],
       [{ answers: { ...GOOD_ANSWERS, chosen: 'x'.repeat(MAX_ANSWER_LENGTH + 1) } }, 'too_long'],
-      [{ answers: { ...GOOD_ANSWERS, effort: '   ' } }, 'missing_answer'],
+      [{ answers: { ...GOOD_ANSWERS, chosen: '   ' } }, 'missing_answer'],
+      [{ answers: { ...GOOD_ANSWERS, effort: 'x'.repeat(MAX_ANSWER_LENGTH + 1) } }, 'too_long'],
       [{ answers: { last_search: 'only one' } }, 'missing_answer'],
       [{ answers: { ...GOOD_ANSWERS, chosen: 42 } }, 'bad_request'],
       [{ answers: GOOD_ANSWERS, call_ok: 'yes' }, 'bad_request'],
@@ -272,6 +273,16 @@ describe('POST /api/survey', () => {
     }
     expect((await send(db, 'not json')).res.status).toBe(400);
     expect(rows(db)).toEqual([]);
+  });
+
+  it('takes the optional question left empty or left out, and stores it as empty', async () => {
+    const { effort: _skipped, ...withoutEffort } = GOOD_ANSWERS;
+    for (const answers of [withoutEffort, { ...GOOD_ANSWERS, effort: '  ' }]) {
+      const db = d1();
+      const { res } = await send(db, JSON.stringify({ answers }));
+      expect(res.status).toBe(201);
+      expect(JSON.parse(rows(db)[0].answers)).toEqual({ ...GOOD_ANSWERS, effort: '' });
+    }
   });
 
   it('takes an answer of exactly the longest length, trimmed', async () => {

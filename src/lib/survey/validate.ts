@@ -1,7 +1,7 @@
 /**
  * Checks a survey submission against QUESTIONS. Pure, so the page and
  * /api/survey use the same rules. Only known question ids and known
- * choices pass; every question must be answered; text is trimmed and at
+ * choices pass; every question not marked optional must be answered; text is trimmed and at
  * most MAX_ANSWER_LENGTH characters.
  */
 import { MAX_ANSWER_LENGTH, QUESTIONS } from './questions';
@@ -35,8 +35,13 @@ export function validateSubmission(body: unknown): ValidationResult {
 
   const clean: SurveyAnswers = {};
   for (const question of QUESTIONS) {
+    const optional = question.type === 'text' && question.optional === true;
     const value = (answers as Record<string, unknown>)[question.id];
-    if (value === undefined || value === null) return { ok: false, error: 'missing_answer' };
+    if (value === undefined || value === null) {
+      if (!optional) return { ok: false, error: 'missing_answer' };
+      clean[question.id] = '';
+      continue;
+    }
     if (typeof value !== 'string') return { ok: false, error: 'bad_request' };
     if (question.type === 'choice') {
       if (!question.options.some((o) => o.id === value)) return { ok: false, error: 'bad_choice' };
@@ -44,7 +49,7 @@ export function validateSubmission(body: unknown): ValidationResult {
     } else {
       const text = value.trim();
       if (text.length > MAX_ANSWER_LENGTH) return { ok: false, error: 'too_long' };
-      if (text.length === 0) return { ok: false, error: 'missing_answer' };
+      if (text.length === 0 && !optional) return { ok: false, error: 'missing_answer' };
       clean[question.id] = text;
     }
   }

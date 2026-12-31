@@ -22,6 +22,8 @@ export interface TextQuestion {
   id: string;
   type: 'text';
   label: string;
+  /** May be left empty. Stored as an empty string. */
+  optional?: boolean;
 }
 
 export interface ChoiceQuestion {
@@ -33,7 +35,7 @@ export interface ChoiceQuestion {
 
 export type SurveyQuestion = TextQuestion | ChoiceQuestion;
 
-/** Every question must be answered. Ids are stored: don't rename one after the survey opens. */
+/** Every question must be answered unless marked optional. Ids are stored: don't rename one after the survey opens. */
 export const QUESTIONS: readonly SurveyQuestion[] = [
   {
     id: 'last_search',
@@ -49,7 +51,8 @@ export const QUESTIONS: readonly SurveyQuestion[] = [
   {
     id: 'effort',
     type: 'text',
-    label: 'What, if anything, took more effort than you expected?'
+    label: 'What, if anything, took more effort than you expected?',
+    optional: true
   },
   {
     id: 'last_used',
@@ -74,7 +77,7 @@ export const COPY = {
     'The first 20 eligible people get a 1,000 sat zap, one per person, whatever they answer.',
     'Your account needs posts from before the survey opened, and must be able to receive zaps.',
     "We check each account and send zaps by hand, so it isn't instant.",
-    "Only the Zap Cooking team sees your answers, stored with your public key. The zap itself is public."
+    'The Zap Cooking team sees your answers, stored with your public key. We may use AI tools to help sort them, without your public key or name. The zap itself is public.'
   ],
   send: 'Send',
   sending: 'Sending…',
@@ -92,8 +95,9 @@ export const COPY = {
   closed: "This survey isn't open right now.",
   failed: "Your answers didn't go through. Nothing you typed was lost. Please try again.",
   rateLimited: 'Too many tries from this connection. Please wait an hour and try again.',
-  incomplete: 'Please answer every question before sending.',
+  incomplete: 'Please answer every question that isn’t marked optional.',
   fieldMissing: 'Please answer this question.',
+  optionalTag: '(optional)',
   tooLong: 'Each answer can be up to 1,000 characters.',
   privacyNote: 'How we handle survey answers is in our',
   privacyLink: 'Privacy Policy'

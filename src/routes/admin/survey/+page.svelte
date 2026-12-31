@@ -94,7 +94,7 @@
   const label = (questionId: string, value: string) => {
     const q = QUESTIONS.find((x) => x.id === questionId);
     if (q?.type === 'choice') return q.options.find((o) => o.id === value)?.label ?? value;
-    return value;
+    return value || '(no answer)';
   };
 
   /** Every answer, with no public keys, profile links or dates. */

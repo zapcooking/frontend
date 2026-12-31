@@ -122,9 +122,9 @@
 
     <p><strong>What we collect.</strong> Your answers, whether you said you're open to a call, and when you sent them. You have to be signed in to answer, and we store your answers with your public key.</p>
 
-    <p><strong>Why.</strong> To learn how people cook and look for recipes, so we can make Zap Cooking better; to check that an account can take part; and to send a zap to the people who do. If you said you're open to a call, we may contact you to arrange one.</p>
+    <p><strong>Why.</strong> To learn how people cook and look for recipes, so we can make Zap Cooking better; to check that an account can take part; and to send a zap to the people who do. If you said you're open to a call, we may send you a private message on Nostr to arrange one.</p>
 
-    <p><strong>Who sees them.</strong> Only the Zap Cooking team. We don't publish your answers or your public key, and we don't send them to Nostr relays. If we quote an answer, we leave out your public key and name. The zap we send you is public on Nostr, like any zap.</p>
+    <p><strong>Who sees them.</strong> The Zap Cooking team. We may use AI tools to help us sort the answers, and we leave out your public key and name when we do. We don't publish your answers or send them to Nostr relays. If we'd like to quote you, we'll ask you first. The zap we send you is public on Nostr, like any zap.</p>
 
     <p><strong>How long we keep them.</strong> We delete survey answers within 90 days after the survey closes, and sooner if you delete your account.</p>
 

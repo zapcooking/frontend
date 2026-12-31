@@ -26,6 +26,7 @@ again.
 | `0016_create_kitchen_blogs.sql` | 2026-12-27 (35 objects) | 2026-12-27 21:27 UTC, before kitchen pages are switched on; 35 objects |
 | `0017_create_membership_reminders.sql` | 2026-12-29 (36 objects) | 2026-12-29 15:03 UTC; 36 objects; **Cook+ reminders are on** since then: without the table the daily check refuses to send |
 | `0018_create_blog_lists.sql` | 2026-12-29 (#1359; 39 objects) | 2026-12-29 18:02 UTC (#1359), before merge; 39 objects |
+| `0019_create_survey_responses.sql` | 2026-12-30 (41 objects; columns checked with `pragma_table_info`) | **not applied**: apply before the survey PR merges |
 
 ## Applying a new migration
 
