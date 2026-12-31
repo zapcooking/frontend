@@ -11,6 +11,7 @@
 	import { formatAmount } from '$lib/utils';
 	import { isSelfZap } from '$lib/zapOffer';
 	import { canOneTapZap, sendOneTapZap, getOneTapAmount } from '$lib/oneTapZap';
+	import { zapMayStillGoThrough } from '$lib/zapPending';
 	import { requestZapReceipts, zapReceiptStore } from '$lib/stores/groupZapReceipts';
 
 	import RefreshIcon from '../../../components/icons/RefreshIcon.svelte';
@@ -71,7 +72,7 @@
 			if (result.success) {
 				zapped = true;
 				zappedAmount += result.amount ?? 0;
-			} else {
+			} else if (!zapMayStillGoThrough(result)) {
 				zapModalOpen = true;
 			}
 		} else {

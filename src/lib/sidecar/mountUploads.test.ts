@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { bottomDockOccupied } from '$lib/stores/bottomDock';
 import { get, writable } from 'svelte/store';
 
 // What an upload brings back goes to the draft it was started in, whatever is on
@@ -248,11 +249,21 @@ const full = {
   tags: [{ title: 'Bread' }], summary: 'Good', preptime: '1', cooktime: '1', servings: '2',
   ingredients: ['flour'], directions: ['bake']
 };
+/** Review a recipe or a Read, then publish it: once Publish can't be the other half of a double-click. */
+async function reviewAndPublish() {
+  const post = container.querySelector<HTMLButtonElement>('[data-mono="post"]')!;
+  post.click();
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  const { now } = Date;
+  const later = vi.spyOn(Date, 'now').mockImplementation(() => now() + 1000);
+  post.click();
+  later.mockRestore();
+}
 async function publishRecipe() {
   const title = container.querySelector<HTMLInputElement>('.mono-lf-title')!;
   title.value = 'Better bread';
   title.dispatchEvent(new Event('input', { bubbles: true }));
-  container.querySelector<HTMLButtonElement>('[data-mono="post"]')!.click();
+  await reviewAndPublish();
 }
 
 describe('an upload and its draft', () => {
@@ -468,15 +479,14 @@ describe('the composer', () => {
       onPostingChange: (on) => posting.push(on),
       onTabChange: (tab) => tabs.push(tab)
     });
-    const post = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Publish')!;
-    post.click();
-    post.click();
+    await reviewAndPublish();
+    container.querySelector<HTMLButtonElement>('[data-mono="post"]')!.click();
     await vi.waitFor(() => expect(h.asked).toBe(1));
     expect(posting).toEqual([true]);
     tabs.length = 0;
     handle.setTab('notes');
     await settle();
-    expect(body()).not.toBeNull();
+    expect(container.querySelector('.mono-read-preview')).not.toBeNull();
     expect(tabs).toEqual(['reads']);
     handle.destroy();
     answer();
@@ -568,6 +578,10 @@ describe('the composer', () => {
     expect(get(articles).map((d) => [d.id === id, d.content])).toEqual([[false, 'New words']]);
   });
 
+  const post = () => container.querySelector<HTMLButtonElement>('[data-mono="post"]')!;
+  const back = () => container.querySelector<HTMLButtonElement>('[data-mono="review-back"]')!;
+  const titleField = () => container.querySelector<HTMLInputElement>('.mono-lf-title');
+
   /** What a reload finds: storage as it is now, with nothing on the page saving on its way out. */
   const storedRecipes = () =>
     JSON.parse(localStorage.getItem(draftKey(RECIPE_DRAFTS, h.pubkey)) ?? '[]') as Array<{
@@ -619,7 +633,7 @@ describe('the composer', () => {
     title.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true }));
     const { address } = storedRecipes()[0];
     expect(address).toMatch(new RegExp(`^30023:${h.pubkey}:`));
-    container.querySelector<HTMLButtonElement>('[data-mono="post"]')!.click();
+    await reviewAndPublish();
     await vi.waitFor(() => expect(h.posted).toHaveLength(1));
     expect(h.posted[0].tags).toContainEqual(['d', address!.split(':')[2]]);
   });
@@ -747,6 +761,7 @@ describe('the composer', () => {
     // An edit made since is kept.
     expect(
       await change((handle) => {
+        back().click();
         const title = container.querySelector<HTMLInputElement>('.mono-lf-title[aria-label="Recipe name"]')!;
         title.value = 'Best bread';
         title.dispatchEvent(new Event('input', { bubbles: true }));
@@ -784,6 +799,58 @@ describe('the composer', () => {
     await vi.waitFor(() => expect(container.textContent).toContain('Recipe published!'));
     expect(drafts.at(-1)).toBeNull();
     expect(get(recipes)).toEqual([]);
+  });
+
+  for (const tab of ['recipes', 'reads'] as const) it(`shows ${tab} as they will read before they are published`, async () => {
+    h.signer = Promise.resolve();
+    h.asked = 0;
+    if (tab === 'reads') {
+      saveArticle({ ...createEmptyDraft(), id: 'draft_r', title: 'Bread', content: 'word '.repeat(60) }, false);
+      currentDraftId.set('draft_r');
+    }
+    const id = tab === 'recipes' ? saveRecipe({ ...recipe('Bread'), ...full }, undefined, false).draftId : undefined;
+    const handle = await mount({ tab, live: true, initialRecipeDraftId: id });
+    expect(post().textContent).toContain('Review');
+    expect(back().hidden).toBe(true);
+
+    post().click();
+    expect(container.textContent).toContain(tab === 'recipes' ? 'Review your recipe' : 'Review your article');
+    expect(container.querySelector('.mono-read-preview-title')!.textContent).toBe('Bread');
+    expect(titleField()).toBeNull();
+    expect(post().textContent).toContain('Publish');
+    // The second half of a double-click.
+    post().click();
+    await settle();
+    expect(h.asked).toBe(0);
+
+    back().click();
+    expect(titleField()!.value).toBe('Bread');
+    expect(back().hidden).toBe(true);
+    expect(post().textContent).toContain('Review');
+    // Back to the start: the next press is a review again.
+    await new Promise((r) => setTimeout(r, 650));
+    post().click();
+    await settle();
+    expect(h.asked).toBe(0);
+    handle.destroy();
+  });
+
+  it('reviews again after something else was opened', async () => {
+    h.signer = Promise.resolve();
+    h.asked = 0;
+    const id = saveRecipe({ ...recipe('Bread'), ...full }, undefined, false).draftId!;
+    const other = saveRecipe({ ...recipe('Soup'), ...full, title: 'Soup' }, undefined, false).draftId!;
+    const handle = await mount({ tab: 'recipes', live: true, initialRecipeDraftId: id });
+    post().click();
+    handle.openRecipeDraft(other);
+    expect(titleField()!.value).toBe('Soup');
+    expect(container.querySelector('.mono-reviewing')).toBeNull();
+    await new Promise((r) => setTimeout(r, 650));
+    post().click();
+    await settle();
+    expect(h.asked).toBe(0);
+    expect(container.querySelector('.mono-read-preview-title')!.textContent).toBe('Soup');
+    handle.destroy();
   });
 
   it('says so when a recipe draft in the address is gone', async () => {
@@ -1194,6 +1261,30 @@ describe('the bar at the bottom of a tall note', () => {
     expect(shown.at(-1)).toBe(container.querySelector('[data-mono="thumbs"]'));
     handle.setTab('recipes');
     expect(foot().classList.contains('is-docked')).toBe(false);
+  });
+
+  it('keeps Publish and Back on screen while a long recipe is reviewed', async () => {
+    localStorage.clear();
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, 0, 600, this === sheet() ? 2000 : this === foot() ? 700 : 0);
+    });
+    const id = saveRecipe({ ...createEmptyRecipeState(), ...full, title: 'Bread' }, undefined, false).draftId;
+    const handle = await mount({ tab: 'recipes', live: true, initialRecipeDraftId: id });
+    const press = (name: string) => container.querySelector<HTMLButtonElement>(`[data-mono="${name}"]`)!.click();
+    // The page's floating buttons step aside for it.
+    const docked = () => [foot().classList.contains('is-docked'), get(bottomDockOccupied)];
+    expect(docked()).toEqual([false, false]);
+    press('post');
+    expect(docked()).toEqual([true, true]);
+    press('review-back');
+    expect(docked()).toEqual([false, false]);
+    press('post');
+    handle.destroy();
+    expect(get(bottomDockOccupied)).toBe(false);
   });
 
   it('is not there while the composer zooms open, unless there is more below once it has', async () => {
@@ -2542,7 +2633,8 @@ describe('a signing app that never answers', () => {
     const handle = await mount({ ...opts, live: true, onPostingChange: (on) => posting.push(on) });
     timerSettings.set({ ...before, postCountdownEnabled: false });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    el('post').click();
+    if (opts.tab === 'notes') el('post').click();
+    else await reviewAndPublish();
     // The composer loads a module first, which takes real time.
     for (let i = 0; i < 200 && !asked; i++) {
       await vi.advanceTimersByTimeAsync(10);
@@ -2557,6 +2649,8 @@ describe('a signing app that never answers', () => {
     expect(container.textContent).toContain("Your signing app didn't answer");
     expect(el('post').disabled).toBe(false);
     expect(el('post').textContent).not.toContain('Waiting');
+    // Still on the review, with everything kept behind it.
+    if (opts.tab !== 'notes') el('review-back').click();
     expect(text()).toBe(kept);
     answer('f'.repeat(128));
     await vi.advanceTimersByTimeAsync(5000);
@@ -2605,7 +2699,7 @@ describe('a signing app that never answers', () => {
   it('sends one that is answered in time, once', async () => {
     const { opts } = await ways[1][1]();
     await mount({ ...opts, live: true });
-    el('post').click();
+    await reviewAndPublish();
     await vi.waitFor(() => expect(asked).toBe(1));
     answer('f'.repeat(128));
     await vi.waitFor(() => expect(h.posted).toHaveLength(1));

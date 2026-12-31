@@ -463,13 +463,21 @@ function lowerFirst(text: string): string {
   return text.charAt(0).toLowerCase() + text.slice(1);
 }
 
+export interface EncryptOptions {
+  /** NIP-44 or nothing. An older format isn't asked for when that fails. */
+  onlyNip44?: boolean;
+  /** How long a remote signer gets for NIP-44. */
+  remoteMs?: number;
+}
+
 /**
  * Encrypt data using the best available method
  */
 export async function encrypt(
   recipientPubkey: string,
   plaintext: string,
-  preferredMethod?: EncryptionMethod
+  preferredMethod?: EncryptionMethod,
+  { onlyNip44 = false, remoteMs }: EncryptOptions = {}
 ): Promise<{ ciphertext: string; method: EncryptionMethod }> {
   if (!browser) {
     throw new Error('Encryption not available on server');
@@ -489,7 +497,7 @@ export async function encrypt(
         return { ciphertext, method: 'nip44' };
       } catch (e) {
         // "No" is an answer: don't ask again in an older format.
-        if (isUnapproved(e)) throw e;
+        if (isUnapproved(e) || onlyNip44) throw e;
         console.warn('[Encryption] window.nostr.nip44.encrypt failed:', e);
         // Fall through to try nip04
       }
@@ -534,9 +542,15 @@ export async function encrypt(
 
     if (!preferredMethod || preferredMethod === 'nip44') {
       try {
-        const ciphertext = await nip44EncryptViaNip46(nip46Signer, recipientPubkey, plaintext);
+        const ciphertext = await nip44EncryptViaNip46(
+          nip46Signer,
+          recipientPubkey,
+          plaintext,
+          ...(remoteMs ? [remoteMs] : [])
+        );
         return { ciphertext, method: 'nip44' };
       } catch (e) {
+        if (onlyNip44) throw e;
         console.warn('[Encryption] NIP-46 nip44_encrypt failed, falling back to nip04:', e);
         if (isUnapproved(e)) declined = e;
       }

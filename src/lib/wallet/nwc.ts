@@ -13,6 +13,7 @@ import type { NDKRelay } from '@nostr-dev-kit/ndk'
 import { nip04, nip19, getPublicKey as nostrGetPublicKey } from 'nostr-tools'
 import { hexToBytes } from '@noble/hashes/utils.js'
 import { assertPayableAmount, invoiceFor } from '$lib/invoiceAmount'
+import { errorAfterSend, UnclearAnswerError } from './paymentOutcome'
 
 // Helper to get NDK instance from store
 function getNdk() {
@@ -307,7 +308,8 @@ export function isNwcConnectedTo(connectionUrl: string): boolean {
 }
 
 /**
- * Execute a NIP-47 request
+ * Execute a NIP-47 request. It belongs to the wallet connected when it
+ * starts, answer included: another one can be connected while it waits.
  */
 async function executeNip47Request(
 	method: string,
@@ -317,6 +319,8 @@ async function executeNip47Request(
 	if (!nwcSecret || !nwcWalletPubkey || !nwcRelay) {
 		throw new Error('NWC not connected')
 	}
+	const walletPubkey = nwcWalletPubkey
+	const relay = nwcRelay
 
 	const ndkInstance = getNdk()
 	const secretHex = normalizeSecretKey(nwcSecret)
@@ -330,13 +334,13 @@ async function executeNip47Request(
 	})
 
 	// Encrypt content using NIP-04
-	const encryptedContent = await nip04.encrypt(secretHex, nwcWalletPubkey, content)
+	const encryptedContent = await nip04.encrypt(secretHex, walletPubkey, content)
 
 	// Create the request event (kind 23194)
 	const event = new NDKEvent(ndkInstance)
 	event.kind = 23194
 	event.content = encryptedContent
-	event.tags = [['p', nwcWalletPubkey]]
+	event.tags = [['p', walletPubkey]]
 
 	// Sign with the cached signer
 	event.pubkey = clientPubkey
@@ -344,7 +348,7 @@ async function executeNip47Request(
 
 	// Create a relay set using the existing connected relay
 	const { NDKRelaySet } = await import('@nostr-dev-kit/ndk')
-	const relaySet = new NDKRelaySet(new Set([nwcRelay]), ndkInstance)
+	const relaySet = new NDKRelaySet(new Set([relay]), ndkInstance)
 
 	// Set up subscription for response before publishing
 	// Unique subId per request: NDK groups subscriptions by filter shape,
@@ -353,7 +357,7 @@ async function executeNip47Request(
 	const sub = ndkInstance.subscribe(
 		{
 			kinds: [23195],
-			authors: [nwcWalletPubkey!],
+			authors: [walletPubkey],
 			'#p': [clientPubkey],
 			'#e': [event.id!]
 		},
@@ -385,7 +389,7 @@ async function executeNip47Request(
 				// Decrypt the response
 				const decryptedContent = await nip04.decrypt(
 					secretHex,
-					nwcWalletPubkey!,
+					walletPubkey,
 					responseEvent.content
 				)
 
@@ -396,14 +400,19 @@ async function executeNip47Request(
 					// error, so a caller can tell what kind of no it was without
 					// matching on wording that differs by wallet.
 					const refusal = new Error(response.error.message || 'NWC error')
-					reject(response.error.code ? Object.assign(refusal, { code: response.error.code }) : refusal)
+					reject(
+						errorAfterSend(
+							response.error.code ? Object.assign(refusal, { code: response.error.code }) : refusal
+						)
+					)
 				} else {
 					resolve(response.result)
 				}
 			} catch (e) {
 				clearTimeout(timeout)
 				sub.stop()
-				reject(e)
+				// The wallet answered, but the answer can't be read.
+				reject(new UnclearAnswerError(e))
 			}
 		})
 	})
@@ -427,7 +436,13 @@ async function executeNip47Request(
 		const onEose = () => finish()
 		sub.on('eose', onEose)
 	})
-	await event.publish(relaySet)
+	try {
+		await event.publish(relaySet)
+	} catch (e) {
+		// It may have reached the wallet before this failed.
+		responsePromise.catch(() => {})
+		throw new UnclearAnswerError(e)
+	}
 	return responsePromise
 }
 

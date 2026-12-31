@@ -25,7 +25,7 @@ import {
 } from './sdkRequests';
 export { buildSendPaymentRequest } from './sdkRequests';
 import { waitForSparkPayment, type SparkPaymentLike } from './paymentWait';
-import { BREEZ_COMPLETION_TIMEOUT_SECS } from '$lib/wallet/paymentOutcome';
+import { BREEZ_COMPLETION_TIMEOUT_SECS, errorAfterSend } from '$lib/wallet/paymentOutcome';
 import { assertStillSignedInAs } from '$lib/otherTabAccount';
 import { browser } from '$app/environment';
 import { writable, get } from 'svelte/store';
@@ -822,6 +822,8 @@ export async function sendPayment(
 ): Promise<any> {
   if (!_sdkInstance) throw new Error('Spark SDK is not initialized');
 
+  // Once true, an error may come after the money left (see errorAfterSend).
+  let sending = false;
   try {
     sparkLoading.set(true);
     const parsedInput = await _sdkInstance.parse(destination);
@@ -844,6 +846,7 @@ export async function sendPayment(
       const problem = lnurlPrepareProblem(prepareResponse, amountSats);
       if (problem) throw new Error(problem);
 
+      sending = true;
       const response = await _sdkInstance.lnurlPay({ prepareResponse });
       // lnurlPay returns while the payment is still in flight; wait for the
       // outcome as bolt11 sends do, so a settled payment isn't left pending.
@@ -857,6 +860,7 @@ export async function sendPayment(
     const prepareResponse = await _sdkInstance.prepareSendPayment(
       prepareSendRequest(destination, amountSats)
     );
+    sending = true;
     const payment = await _sdkInstance.sendPayment(
       buildSendPaymentRequest(parsedInput.type, prepareResponse)
     );
@@ -864,7 +868,7 @@ export async function sendPayment(
     return payment;
   } catch (error) {
     logger.error('[Spark] Payment failed:', String(error));
-    throw error;
+    throw sending ? errorAfterSend(error) : error;
   } finally {
     sparkLoading.set(false);
   }

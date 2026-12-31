@@ -15,6 +15,7 @@
   import { updateFollows, followErrorMessage } from '$lib/followUpdate';
   import { requireAuth, isSignedIn } from '$lib/auth/requireAuth';
   import { showToast } from '$lib/toast';
+  import { zapMayStillGoThrough } from '$lib/zapPending';
   import { createEventDispatcher, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
   import { get } from 'svelte/store';
@@ -217,7 +218,7 @@
       isZapping = true;
       const result = await sendOneTapZap(target);
       isZapping = false;
-      if (!result.success) zapModal = true;
+      if (!result.success && !zapMayStillGoThrough(result)) zapModal = true;
     } else {
       zapModal = true;
     }

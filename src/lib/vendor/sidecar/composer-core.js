@@ -8618,14 +8618,14 @@ window.SidecarCore = (function () {
   //
   // A quote in the strip is shown as the note it quotes, so there is something to check
   // it against: the same block the composer draws for a reply (the gold rule, the label, the
-  // author and the text), clipped at 240 characters with Show more. Looked up once per
+  // author and the text), clipped at 240 characters with More. Looked up once per
   // reference for the life of the page, because every change to the strip redraws it
   // and a block that blinked back to "Loading" on each would be unreadable.
   //
   // It is a REFERENCE: what is published is the nostr: line the entry holds, whether or not
   // the note could be found, so a lookup that fails says so and the quote still goes out.
   // `ctl`: { canUp, canDown, onUp, onDown, onRemove }, the page's say over the order.
-  const quoteOpen = new Set(); // refs whose block was opened with Show more
+  const quoteOpen = new Set(); // refs whose block was opened with More
   function quotedRef(ref) {
     try { return embedRef(deps.NT.nip19.decode(ref.replace(/^nostr:/, ''))); } catch (_) { return null; }
   }
@@ -8653,6 +8653,18 @@ window.SidecarCore = (function () {
   }
 
   const QUOTE_BLOCK_CAP = 240;
+  // "Quote instead" and "Reply instead": a text link in the row under the post, as More is.
+  // Only for a note or a comment.
+  function switchablePost(p) {
+    return !!p && /^[0-9a-f]{64}$/i.test(p.id || '') && /^[0-9a-f]{64}$/i.test(p.pubkey || '')
+      && (p.kind === 1 || p.kind === 1111);
+  }
+  function buildModeSwitch(offer, onPick) {
+    const btn = h('button', { className: 'mode-switch-btn', type: 'button', textContent: offer });
+    btn.addEventListener('click', onPick);
+    return btn;
+  }
+
   function buildQuoteBlock(ref, ctl) {
     const c = ctl || {};
     const block = h('div', { className: 'reply-target quote-block' });
@@ -8696,7 +8708,16 @@ window.SidecarCore = (function () {
     const name = h('span', { className: 'reply-target-name', textContent: t('Loading…') });
     block.append(h('div', { className: 'reply-target-who' }, [av, name]));
     const body = h('div', { className: 'reply-target-body' });
-    block.append(body);
+    // The row under the words, as a reply's block has it: More, and the way to answer instead.
+    const foot = h('div', { className: 'reply-target-foot' });
+    let offered = false;
+    const offerReply = (post) => {
+      if (offered || !c.onReply || !switchablePost(post)) return;
+      offered = true;
+      foot.append(buildModeSwitch(t('Reply instead'), () => c.onReply(post)));
+    };
+    offerReply(c.post);
+    block.append(body, foot);
 
     const paintQuoted = (ev) => {
       if (!ev) {
@@ -8706,10 +8727,11 @@ window.SidecarCore = (function () {
         return;
       }
       kindEl.textContent = t('kind {{kind}}', { kind: ev.kind });
+      offerReply(ev); // the post itself, not the label a sensitive one is drawn as
       ev = forCard(ev);
       const face = articleFace(ev);
       if (face) {
-        // An article's face is already short: no clip, no Show more.
+        // An article's face is already short: no clip, no More.
         block.classList.add('is-article');
         body.innerHTML = '';
         body.append(articleFaceEl(face, true));
@@ -8721,7 +8743,7 @@ window.SidecarCore = (function () {
         if (p.picture) deps.applyAvatar(av, p);
       }).catch(() => {});
     };
-    // A note's text, clipped at QUOTE_BLOCK_CAP with Show more.
+    // A note's text, clipped at QUOTE_BLOCK_CAP with More.
     const paintText = (ev) => {
       const titleTag = (ev.tags || []).find((tg) => tg[0] === 'title');
       let full = (titleTag && titleTag[1]) || ev.content || '';
@@ -8734,7 +8756,8 @@ window.SidecarCore = (function () {
         makeMediaExpandable(block, body);
         block.classList.toggle('is-open', open);
         block.classList.toggle('is-clipped', !open && clipped);
-        toggle.textContent = open ? t('Show less') : t('Show more');
+        toggle.textContent = open ? t('Less') : t('More');
+        toggle.setAttribute('aria-expanded', String(open)); // turns the triangle too
         if (!open) body.scrollTop = 0;
       };
       toggle.addEventListener('click', () => {
@@ -8753,7 +8776,7 @@ window.SidecarCore = (function () {
         clipped = body.scrollHeight > body.clientHeight + 1 || words.length > QUOTE_BLOCK_CAP;
         block.classList.toggle('is-open', open);
         block.classList.toggle('is-clipped', !open && clipped);
-        if (clipped) body.after(toggle);
+        if (clipped) foot.prepend(toggle);
         else toggle.remove();
       };
       requestAnimationFrame(measure);
@@ -8761,14 +8784,14 @@ window.SidecarCore = (function () {
         if (!found) return;
         full = found.text;
         paint();
-        block.append(found.card);
+        foot.before(found.card);
         requestAnimationFrame(measure);
       });
     };
 
     const r = quotedRef(ref);
     const cached = r && peekEvent(r);
-    if (cached) paintQuoted(cached);
+    if (cached || c.post) paintQuoted(cached || c.post);
     else {
       body.textContent = t('Loading the quoted note…');
       lookUpQuoted(ref).then(paintQuoted);
@@ -9863,7 +9886,7 @@ window.SidecarCore = (function () {
     replyTags, replyKind, replyHintAuthors, replyTargetEntity, fillOpenInClient, WEB_COMMENT_KIND, readRef, serializeEditor, textFromHtml, markdownFromHtml, transferText, mentionPTags, quoteTags, noteBodyTags, hashtagTags, linkBareRefs,
     plainHttpLinks, secureLinks, secureLinksInEditor, createHttpOffer,
     parseSilentTags, parseEventRef, findPostRef, fetchEventRef, devReplyTags,
-    renderTextWithCode, makeMediaExpandable, openMediaLightbox,
+    renderTextWithCode, makeMediaExpandable, openMediaLightbox, switchablePost, buildModeSwitch,
     POLL_KIND, POLL_SINGLE, POLL_MULTIPLE, POLL_DEFAULT_SECS, POLL_DURATIONS,
     pollOptionId, newPollDraft, pollEndsAtFor, pollDraftOptions, pollDraftIsPostable, buildPollTags,
     buildPollEditor,

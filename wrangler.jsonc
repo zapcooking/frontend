@@ -126,6 +126,9 @@
     // Keepers: "Make again" in Sous Chef, Find a dinner in Cheffy, My Kitchen →
     // Keepers. Needs PUBLIC_SOUS_CHEF_COOK_ENABLED. "false" turns it off.
     "PUBLIC_KEEPERS_ENABLED": "true",
+    // Syncing cooking preferences and favorites between a cook's devices, encrypted
+    // (docs/cooking-sync-contract.md). Off everywhere: Seth approves turning it on.
+    "PUBLIC_COOKING_SYNC_ENABLED": "false",
     // Dinner changes: Meal Planner → a planned dinner → Change this dinner
     // (docs/dinner-changes.md). "false" turns it off.
     "PUBLIC_DINNER_CHANGES_ENABLED": "true",
@@ -138,6 +141,10 @@
     // after a membership ends: see the contract.
     "KITCHEN_PAGES_ENABLED": "false",
     "KITCHEN_PAGES_ALL_MEMBERS": "false",
+    // The survey at /support/survey (src/lib/survey/). The server refuses answers
+    // unless this is "true". Off in production; on for previews. Seth approves
+    // turning it on in production, after migration 0019 is applied there.
+    "SURVEY_ENABLED": "false",
     // Cheffy chat runs on gpt-6-luna in production (docs/ai/luna.md).
     // Delete this line to roll back to the default (gpt-4.1-mini).
     "AI_CHEFFY_CHAT_MODEL": "gpt-6-luna",
@@ -169,12 +176,14 @@
         "PUBLIC_NOURISH_CARB_LINE_ENABLED": "true",
         "PUBLIC_USUAL_SWAPS_ENABLED": "true",
         "PUBLIC_KEEPERS_ENABLED": "true",
+        "PUBLIC_COOKING_SYNC_ENABLED": "false",
         "PUBLIC_DINNER_CHANGES_ENABLED": "true",
         "PUBLIC_TASTE_TEST_ENABLED": "true",
         // The same as production, so Cheffy's replies can be checked on a preview.
         "AI_CHEFFY_CHAT_MODEL": "gpt-6-luna",
         "KITCHEN_PAGES_ENABLED": "false",
-        "KITCHEN_PAGES_ALL_MEMBERS": "false"
+        "KITCHEN_PAGES_ALL_MEMBERS": "false",
+        "SURVEY_ENABLED": "true"
       },
       "kv_namespaces": [
         {

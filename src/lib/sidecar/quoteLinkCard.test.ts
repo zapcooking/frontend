@@ -130,7 +130,7 @@ describe('the link in a quoted note', () => {
     await vi.waitFor(() => expect(block.querySelector('.link-card')).not.toBeNull());
     await settle();
     const toggle = block.querySelector<HTMLButtonElement>('.show-toggle')!;
-    expect(toggle.textContent).toBe('Show more');
+    expect(toggle.textContent).toBe('More');
     toggle.click();
     expect(text(block)!.trim()).toBe('word '.repeat(80).trim());
     expect(block.querySelectorAll('.link-card')).toHaveLength(1);
