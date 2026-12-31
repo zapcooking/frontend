@@ -6,24 +6,26 @@
   import { createEventDispatcher, onMount } from 'svelte';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
   import { onchainWallet } from '$lib/spark';
-  import { PENDING_MESSAGE } from '$lib/wallet/paymentOutcome';
   import {
+    isDamaged,
+    lastResortAt,
     onchainSends,
+    ONCHAIN_PENDING_TITLE,
     wayOut,
+    type Kept,
     type OnchainResult,
     type RetryQuote,
-    type Unsettled,
     type WayOut
   } from '$lib/wallet/onchainSend';
 
-  export let record: Unsettled;
+  export let record: Kept;
 
   type Wallet = Awaited<ReturnType<typeof onchainWallet>>;
   type Quote = RetryQuote<Awaited<ReturnType<Wallet['prepare']>>['prepareResponse']>;
 
   /** `result`: what happened to it. 'none' if a new payment can be started without knowing. */
   const dispatch = createEventDispatcher<{
-    settled: { record: Unsettled; result: Exclude<OnchainResult, { kind: 'pending' | 'error' }> };
+    settled: { record: Kept; result: Exclude<OnchainResult, { kind: 'pending' | 'error' }> };
   }>();
 
   let busy: '' | 'check' | 'quote' | 'send' | 'new' = '';
@@ -33,6 +35,9 @@
   let error = '';
   let out: WayOut = null;
   $: if (!busy) out = wayOut(record, Date.now());
+  $: title = isDamaged(record) ? 'Earlier on-chain payment unclear' : ONCHAIN_PENDING_TITLE;
+  /** The day a damaged record stops locking the wallet, while that is still to come. */
+  $: until = out ? null : lastResortAt(record);
 
   async function run(
     what: typeof busy,
@@ -86,7 +91,7 @@
 <section
   class="mb-4 p-4 rounded-lg space-y-3 text-sm text-primary-color"
   style="background-color: rgba(245, 158, 11, 0.12);"
-  aria-label="On-chain payment still pending"
+  aria-label={title}
 >
   <div
     class="flex items-center gap-2 font-medium"
@@ -94,64 +99,83 @@
     role="status"
   >
     <WarningIcon size={20} />
-    <span>{PENDING_MESSAGE}</span>
+    <span>{title}</span>
   </div>
-  <p>
-    On-chain payment of {sats(record.recipientSats)} to
-    <span class="font-mono break-all">{record.address}</span>
-  </p>
-  <p class="text-caption">
-    You can't start another on-chain payment from this wallet yet. Lightning payments and receiving
-    still work.
-    {#if !record.key}
-      This payment uses your USD balance, so it can't be tried again.
-    {/if}
-  </p>
+  {#if isDamaged(record)}
+    <p>
+      The saved details of this payment can't be read on this device, so we can't tell what happened
+      to it.
+    </p>
+    <p class="text-caption">
+      New on-chain payments from this wallet are paused{#if until}{' '}until {new Date(
+          until
+        ).toLocaleDateString(undefined, { dateStyle: 'long' })}{/if}. Lightning payments and
+      receiving still work.
+    </p>
+  {:else}
+    <p>
+      {sats(record.recipientSats)} to
+      <span class="font-mono break-all">{record.address}</span>
+    </p>
+    <p class="text-caption">
+      New on-chain payments from this wallet are paused while this one is pending. Lightning
+      payments and receiving still work.
+      {#if !record.key}
+        This payment uses your USD balance, so it can't be tried again.
+      {/if}
+    </p>
+  {/if}
 
   <div aria-live="polite">
-    {#if busy === 'check'}
+    {#if busy === 'check' && !isDamaged(record)}
       <p class="text-caption">Checking your wallet…</p>
     {:else if error}
       <p style="color: var(--color-danger);">{error}</p>
-    {:else if notFound && !asked}
-      <p class="text-caption">Your wallet doesn't show this payment yet.</p>
+    {:else if notFound && !asked && !isDamaged(record)}
+      <p class="text-caption">We haven't found this payment in your wallet yet.</p>
     {/if}
   </div>
 
   {#if asked}
     <div class="space-y-3" role="alert">
       <p>
-        {#if asked === 'last'}
-          After 8 days, we still can't tell what happened. This payment may have gone through, so a
-          new one could pay twice.
+        {#if isDamaged(record)}
+          The earlier payment may have gone through, so a new one could pay twice. Before you pay
+          again, look at your recent payments or ask the recipient.
         {:else}
-          Your wallet doesn't show this payment, and your balance doesn't either.
-        {/if}
-        Before you pay again,
-        <a
-          class="underline"
-          href="https://mempool.space/address/{record.address}"
-          target="_blank"
-          rel="noopener noreferrer">look up the address</a
-        >
-        or ask the recipient.
-        {#if !record.key}
-          Part of your USD balance may now be in sats.
+          {#if asked === 'last'}
+            After 8 days, we still can't tell what happened. This payment may have gone through, so
+            a new one could pay twice.
+          {:else}
+            Your wallet doesn't show this payment, and your balance doesn't show any money leaving
+            for it. We still can't be sure, so a new payment could pay twice.
+          {/if}
+          Before you pay again,
+          <a
+            class="underline"
+            href="https://mempool.space/address/{record.address}"
+            target="_blank"
+            rel="noopener noreferrer">look up the address</a
+          >
+          or ask the recipient.
+          {#if !record.key}
+            Part of your USD balance may now be in sats.
+          {/if}
         {/if}
       </p>
       <div class="flex gap-3">
-        <button type="button" class={plain} disabled={!!busy} on:click={() => (asked = null)}>
+        <button type="button" class={action} disabled={!!busy} on:click={() => (asked = null)}>
           Keep waiting
         </button>
-        <button type="button" class={action} disabled={!!busy} on:click={startNew}>
+        <button type="button" class={plain} disabled={!!busy} on:click={startNew}>
           {busy === 'new' ? 'Checking…' : 'Start a new payment'}
         </button>
       </div>
     </div>
-  {:else if quote}
+  {:else if quote && !isDamaged(record)}
     <div class="space-y-3">
       <p>
-        This repeats the same payment, it doesn't add a second one. {sats(record.recipientSats)} +
+        This repeats the same payment. It doesn't add a second one. {sats(record.recipientSats)} +
         {sats(quote.feeSats)} network fee.
       </p>
       <div class="flex gap-3">
@@ -164,14 +188,16 @@
       </div>
     </div>
   {:else}
-    <div class="flex gap-3">
-      <button type="button" class={plain} disabled={!!busy} on:click={check}>Check again</button>
-      {#if record.key}
-        <button type="button" class={action} disabled={!!busy} on:click={askFee}>
-          {busy === 'quote' ? 'Getting the fee…' : 'Try again'}
-        </button>
-      {/if}
-    </div>
+    {#if !isDamaged(record)}
+      <div class="flex gap-3">
+        <button type="button" class={plain} disabled={!!busy} on:click={check}>Check again</button>
+        {#if record.key}
+          <button type="button" class={action} disabled={!!busy} on:click={askFee}>
+            {busy === 'quote' ? 'Getting the fee…' : 'Try again'}
+          </button>
+        {/if}
+      </div>
+    {/if}
     {#if out}
       <button type="button" class="w-full {plain}" disabled={!!busy} on:click={() => (asked = out)}>
         Start a new payment

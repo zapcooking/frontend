@@ -15,7 +15,14 @@ import {
   madeUpDevice,
   madeUpWallet
 } from '../../test/madeUpOnchainWallet';
-import { CANT_SAVE_MESSAGE, USD_RETRY_MESSAGE, wayOut, type OnchainResult } from './onchainSend';
+import {
+  CANT_SAVE_MESSAGE,
+  isDamaged,
+  UNSETTLED_PREFIX,
+  USD_RETRY_MESSAGE,
+  wayOut,
+  type OnchainResult
+} from './onchainSend';
 
 const AMOUNT = 10_000;
 let device: ReturnType<typeof madeUpDevice>;
@@ -114,6 +121,148 @@ describe('the record', () => {
     made.wallet.balances = async () => ({ sats: ++n, usd: 0n });
     expect((await pay()).kind).toBe('error');
     expect(made.asked).toEqual([]);
+  });
+});
+
+describe('a record that can not be read', () => {
+  const NAME = UNSETTLED_PREFIX + 'wallet-a';
+  const text = () => device.items.get(NAME)!;
+  const damagedAt = () => {
+    const record = sends.read('wallet-a');
+    return record && isDamaged(record) ? record.damagedAt : 'not damaged';
+  };
+  /** Nothing pays, and nothing but the marker is left. */
+  async function staysLocked() {
+    made.outcome = 'answers';
+    expect((await pay()).kind).toBe('pending');
+    expect((await again()).kind).toBe('pending');
+    expect((await check()).kind).toBe('pending');
+    expect((await sends.startNew(made.wallet, 'checked')).kind).toBe('pending');
+    expect((await sends.startNew(made.wallet, 'last')).kind).toBe('pending');
+    expect(made.asked).toHaveLength(1);
+    expect(locked()).toBe(true);
+  }
+  beforeEach(async () => {
+    made.outcome = 'leaves unlisted, then an error';
+    await pay();
+  });
+
+  const cutOff: [string, () => string][] = [
+    ['cut off', () => text().slice(0, -20)],
+    ['empty', () => ''],
+    ['null', () => 'null'],
+    ['a number', () => '7'],
+    ['nothing in it', () => '{}'],
+    ['a list', () => '[]']
+  ];
+  const wrong: [string, unknown][] = [
+    ['wallet', 'wallet-b'],
+    ['key', ''],
+    ['address', ''],
+    ['recipientSats', '10000'],
+    ['feeSats', -1],
+    ['startedAt', null],
+    ['triedAt', 'yesterday'],
+    ['before', { usd: '1' }],
+    ['before', { sats: '1', usd: 1 }],
+    ['before', { sats: 'x', usd: '1' }],
+    ['known', 'key-1'],
+    ['known', [1]],
+    ['checks', {}],
+    ['checks', ['1']]
+  ];
+  const cases = [
+    ...cutOff,
+    ...wrong.flatMap(([field, value]): [string, () => string][] => [
+      [
+        `${field} is ${JSON.stringify(value)}`,
+        () => JSON.stringify({ ...JSON.parse(text()), [field]: value })
+      ],
+      [`no ${field}`, () => JSON.stringify({ ...JSON.parse(text()), [field]: undefined })]
+    ])
+  ];
+  for (const [name, damage] of cases)
+    it(`${name}: locked, and only the time is kept`, async () => {
+      device.items.set(NAME, damage());
+      await staysLocked();
+      expect(JSON.parse(text())).toEqual({ wallet: 'wallet-a', damagedAt: device.now });
+    });
+
+  it('fields of a newer version are no damage, and stay', async () => {
+    device.items.set(NAME, JSON.stringify({ ...JSON.parse(text()), more: { of: 'it' } }));
+    expect(damagedAt()).toBe('not damaged');
+    await check();
+    expect(JSON.parse(text())).toMatchObject({ key: 'key-1', more: { of: 'it' } });
+  });
+
+  it('a new one is possible 8 days after it was first seen, with the stronger yes', async () => {
+    device.items.set(NAME, '{');
+    expect(out(await check())).toBeNull();
+    later(8 * DAY - 1);
+    expect(out(await check())).toBeNull();
+    await staysLocked();
+    later(1);
+    expect(out(await check())).toBe('last');
+    for (const yes of ['checked', null] as const)
+      expect((await sends.startNew(made.wallet, yes)).kind).toBe('pending');
+    expect((await sends.startNew(made.wallet, 'last')).kind).toBe('none');
+    expect(locked()).toBe(false);
+    expect((await pay()).kind).toBe('sent');
+  });
+
+  it('a clock that was ahead does not keep it locked for longer', async () => {
+    device.items.set(NAME, '{');
+    await check();
+    later(-400 * DAY);
+    await check();
+    expect(damagedAt()).toBe(device.now);
+    later(8 * DAY);
+    expect(out(await check())).toBe('last');
+  });
+
+  it('the time can not be saved: locked, and counted once it can', async () => {
+    device.items.set(NAME, '{');
+    device.full = true;
+    await staysLocked();
+    later(9 * DAY);
+    await staysLocked();
+    expect(await check()).toMatchObject({ record: { damagedAt: null } });
+    device.full = false;
+    await check();
+    expect(damagedAt()).toBe(device.now);
+  });
+
+  it('looking at it changes nothing, and neither does a check while another tab is at work', async () => {
+    device.items.set(NAME, '{');
+    expect(damagedAt()).toBeNull();
+    device.held.add(NAME);
+    expect((await check()).kind).toBe('pending');
+    expect(text()).toBe('{');
+  });
+
+  it("it is read again once it is this tab's turn", async () => {
+    const whole = text();
+    device.items.set(NAME, '{');
+    device.onTurn = () => void device.items.set(NAME, whole);
+    await check();
+    expect(JSON.parse(text())).toMatchObject({ key: 'key-1' });
+  });
+
+  it('a storage that can not be read sends nothing, and nothing is written over', async () => {
+    const [whole, get] = [text(), device.items.get.bind(device.items)];
+    device.items.get = () => {
+      throw new DOMException('made up');
+    };
+    expect(await pay()).toEqual({ kind: 'error', message: CANT_SAVE_MESSAGE });
+    device.items.get = get;
+    expect(text()).toBe(whole);
+    expect(made.asked).toHaveLength(1);
+  });
+
+  it('another wallet can pay', async () => {
+    device.items.set(NAME, '{');
+    made.outcome = 'answers';
+    expect((await pay(madeUpWallet(device, 'wallet-b'))).kind).toBe('sent');
   });
 });
 
@@ -465,7 +614,7 @@ describe('a payment from the USD balance', () => {
 
   it('has no key, and can not be tried again', async () => {
     await lost();
-    expect(sends.read('wallet-a')?.key).toBeNull();
+    expect(sends.read('wallet-a')).toMatchObject({ key: null });
     expect(made.asked).toEqual([{ key: undefined, amount: AMOUNT }]);
     expect((await again()).kind).toBe('pending');
     expect(made.asked).toHaveLength(1);

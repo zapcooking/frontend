@@ -15,6 +15,7 @@ import {
 } from './paymentOutcome';
 import { hasStoredMnemonic } from '$lib/spark/storage';
 import { ndkReady } from '$lib/nostr';
+import { onAccountDataReset } from '$lib/sessionCleanup';
 import { recordNudgeMoment } from '$lib/accountNudge';
 import {
   type Wallet,
@@ -932,6 +933,8 @@ export function reconcilePendingWithHistory(
 export function clearPendingTransactions(): void {
   pendingTransactions.set([]);
 }
+// They belong to the account, so they go with its data, also from memory.
+onAccountDataReset(clearPendingTransactions);
 
 /**
  * Map a Spark payment object to our Transaction type

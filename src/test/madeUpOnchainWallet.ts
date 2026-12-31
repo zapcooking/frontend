@@ -35,6 +35,8 @@ export function madeUpDevice() {
     full: false,
     items,
     held,
+    /** Runs once a tab has its turn, before it does anything. */
+    onTurn: () => {},
     /** What one tab, or the page after a reload, works with. */
     tab: () =>
       createOnchainSends({
@@ -49,6 +51,7 @@ export function madeUpDevice() {
         lock: async (name, work) => {
           if (held.has(name)) return null;
           held.add(name);
+          device.onTurn();
           try {
             return await work();
           } finally {

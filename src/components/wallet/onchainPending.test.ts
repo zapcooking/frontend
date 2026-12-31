@@ -6,8 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tick, type SvelteComponent } from 'svelte';
 import { get, type Writable } from 'svelte/store';
-import { PENDING_MESSAGE } from '$lib/wallet/paymentOutcome';
-import { DAY, HOUR, MINUTE, madeUpWallet } from '../../test/madeUpOnchainWallet';
+import { DAY, HOUR, listed, MINUTE, madeUpWallet } from '../../test/madeUpOnchainWallet';
 
 const m = vi.hoisted(() => ({
   made: null as unknown as ReturnType<typeof import('../../test/madeUpOnchainWallet').madeUpWallet>,
@@ -88,7 +87,7 @@ vi.mock('$lib/wallet', async () => {
 import { activeWallet as madeUpActive } from '$lib/wallet';
 import { pendingTransactions } from '$lib/wallet/walletManager';
 import { walletModalOpen } from '$lib/wallet/walletModalStore';
-import { UNSETTLED_PREFIX } from '$lib/wallet/onchainSend';
+import { ONCHAIN_PENDING_TITLE, UNSETTLED_PREFIX } from '$lib/wallet/onchainSend';
 import { clearAccountLocalStorage } from '$lib/sessionCleanup';
 import WalletPanel from './WalletPanel.svelte';
 
@@ -139,7 +138,8 @@ async function pay() {
   await press('Confirm Send');
 }
 const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
-const rows = () => get(pendingTransactions) as { unsettled?: boolean; status: string }[];
+const rows = () =>
+  get(pendingTransactions) as { unsettled?: boolean; status: string; description: string }[];
 const kept = () => Object.keys(localStorage).filter((k) => k.startsWith(UNSETTLED_PREFIX));
 
 beforeEach(async () => {
@@ -184,7 +184,7 @@ it('a payment that answers pending is sent', async () => {
   m.made.outcome = 'answers pending';
   await pay();
   expect(text()).toContain('On-chain payment sent!');
-  expect(text()).not.toContain(PENDING_MESSAGE);
+  expect(text()).not.toContain(ONCHAIN_PENDING_TITLE);
   expect(rows()).toMatchObject([{ status: 'completed', unsettled: false, txid: 'tx-1' }]);
   expect(kept()).toEqual([]);
 });
@@ -202,7 +202,7 @@ it('an error before anything was sent is shown, and it can be tried again', asyn
   m.made.outcome = new Error('Invalid input: The onchain fee rose to 300 sats.');
   await pay();
   expect(text()).toContain('The onchain fee rose');
-  expect(text()).not.toContain(PENDING_MESSAGE);
+  expect(text()).not.toContain(ONCHAIN_PENDING_TITLE);
   expect(rows()).toEqual([]);
   m.made.outcome = 'answers';
   await press('Confirm Send');
@@ -230,10 +230,15 @@ describe('nobody knows what happened', () => {
   }
 
   it('says so, keeps its row, and starts nothing new', async () => {
-    expect(text()).toContain(PENDING_MESSAGE);
+    expect(text()).toContain(ONCHAIN_PENDING_TITLE);
     expect(text()).toContain('Lightning payments and receiving still work.');
     expect(rows()).toMatchObject([
-      { status: 'pending', unsettled: true, sdkPaymentId: m.made.asked[0].key }
+      {
+        status: 'pending',
+        unsettled: true,
+        sdkPaymentId: m.made.asked[0].key,
+        description: ONCHAIN_PENDING_TITLE
+      }
     ]);
     await enter();
     expect(button('Get Fee Quote')).toBeUndefined();
@@ -263,7 +268,7 @@ describe('nobody knows what happened', () => {
         m.made = madeUpWallet(clock, 'wallet-b');
         activeWallet.set({ ...wallet, id: 2 });
         await settle();
-        expect(text()).not.toContain(PENDING_MESSAGE);
+        expect(text()).not.toContain(ONCHAIN_PENDING_TITLE);
         expect(kept()).toHaveLength(1);
         m.made = mine;
         activeWallet.set(wallet);
@@ -284,10 +289,10 @@ describe('nobody knows what happened', () => {
   ] as [string, () => Promise<void>][])
     it(`the same after ${name}`, async () => {
       await away();
-      expect(text()).toContain(PENDING_MESSAGE);
+      expect(text()).toContain(ONCHAIN_PENDING_TITLE);
       await enter();
       await nothingPays();
-      expect(rows()).toHaveLength(1);
+      expect(rows()).toMatchObject([{ description: ONCHAIN_PENDING_TITLE }]);
     });
 
   it('checks nothing in a wallet that was connected meanwhile', async () => {
@@ -299,14 +304,14 @@ describe('nobody knows what happened', () => {
     expect(sync).not.toHaveBeenCalled();
     expect(other.prepared).toEqual([]);
     expect(kept()).toHaveLength(1);
-    expect(text()).toContain(PENDING_MESSAGE);
+    expect(text()).toContain(ONCHAIN_PENDING_TITLE);
   });
 
   it('is not shown for another wallet that is not connected yet', async () => {
     m.connected = false;
     activeWallet.set({ ...get(activeWallet), id: 2 });
     await settle();
-    expect(text()).not.toContain(PENDING_MESSAGE);
+    expect(text()).not.toContain(ONCHAIN_PENDING_TITLE);
     expect(kept()).toHaveLength(1);
   });
 
@@ -321,6 +326,7 @@ describe('nobody knows what happened', () => {
     m.made.fee = 321;
     m.made.outcome = 'answers';
     await press('Try again');
+    expect(text()).toContain("This repeats the same payment. It doesn't add a second one.");
     expect(text()).toContain('10,000 sats + 321 sats network fee');
     expect(m.made.asked).toHaveLength(1);
     await press('Confirm');
@@ -335,13 +341,15 @@ describe('nobody knows what happened', () => {
     await press('Check again');
     await press(NEW);
     expect(text()).toContain('a new one could pay twice');
+    expect(button('Keep waiting')?.className).toContain('bg-action');
+    expect(button(NEW)?.className).not.toContain('bg-action');
     await press('Keep waiting');
     expect(kept()).toHaveLength(1);
     await press(NEW);
     await press(NEW);
     expect(kept()).toEqual([]);
     expect(rows()).toEqual([]);
-    expect(text()).not.toContain(PENDING_MESSAGE);
+    expect(text()).not.toContain(ONCHAIN_PENDING_TITLE);
   });
 });
 
@@ -354,7 +362,8 @@ it('a payment that never started: a new one after an hour and two checks', async
   later(10 * MINUTE);
   await press('Check again');
   await press(NEW);
-  expect(text()).toContain("your balance doesn't either");
+  expect(text()).toContain("your balance doesn't show any money leaving for it");
+  expect(text()).toContain('a new payment could pay twice');
   expect(kept()).toHaveLength(1);
   await press(NEW);
   expect(kept()).toEqual([]);
@@ -378,12 +387,143 @@ it('settled in another tab: it goes here too, without checking each other foreve
   const sync = vi.spyOn(m.made.wallet, 'sync');
   window.dispatchEvent(new StorageEvent('storage', { key }));
   await settle();
-  expect(text()).toContain(PENDING_MESSAGE);
+  expect(text()).toContain(ONCHAIN_PENDING_TITLE);
   // Looking at the record again asks the wallet nothing, so two tabs can't keep each other busy.
   expect(sync).not.toHaveBeenCalled();
   localStorage.removeItem(key);
   window.dispatchEvent(new StorageEvent('storage', { key }));
   await settle();
-  expect(text()).not.toContain(PENDING_MESSAGE);
+  expect(text()).not.toContain(ONCHAIN_PENDING_TITLE);
   expect(rows()).toMatchObject([{ unsettled: false }]);
+});
+
+describe('the wallet opens and Send stays closed', () => {
+  beforeEach(async () => {
+    m.made.outcome = 'leaves unlisted, then an error';
+    await pay();
+    panel?.$destroy();
+    panel = null;
+  });
+  const payment = (status: 'completed' | 'failed') =>
+    listed({
+      id: m.made.asked[0].key,
+      paymentType: 'send',
+      method: 'withdraw',
+      status,
+      details: { type: 'withdraw', txId: 'tx-1' }
+    });
+
+  it('a payment that turned up is settled, and Send says so once', async () => {
+    m.made.list.push(payment('completed'));
+    await openPage();
+    expect(kept()).toEqual([]);
+    expect(rows()).toMatchObject([{ status: 'completed', unsettled: false, txid: 'tx-1' }]);
+    await press('Send');
+    expect(text()).toContain('On-chain payment sent!');
+    expect(text()).not.toContain(ONCHAIN_PENDING_TITLE);
+    await press('Back to wallet');
+    await press('Send');
+    expect(text()).not.toContain('On-chain payment sent!');
+  });
+
+  it('one that failed: the row goes, and Send says so', async () => {
+    m.made.list.push(payment('failed'));
+    await openPage();
+    expect(kept()).toEqual([]);
+    expect(rows()).toEqual([]);
+    await press('Send');
+    expect(text()).toContain('The on-chain payment failed. You can start a new one.');
+  });
+
+  it('what happened to it is not said for another wallet', async () => {
+    m.made.list.push(payment('failed'));
+    await openPage();
+    m.made = madeUpWallet(clock, 'wallet-b');
+    activeWallet.set({ id: 2, kind: 4 });
+    await settle();
+    await press('Send');
+    expect(text()).not.toContain('The on-chain payment failed.');
+  });
+
+  it('asks the wallet once, and not again for a change in another tab', async () => {
+    const sync = vi.spyOn(m.made.wallet, 'sync');
+    await openPage();
+    expect(sync).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 3; i++) {
+      window.dispatchEvent(new StorageEvent('storage', { key: kept()[0] }));
+      await settle();
+    }
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(rows()).toMatchObject([{ status: 'pending', unsettled: true }]);
+  });
+
+  it('another wallet that was picked meanwhile gets none of the answer', async () => {
+    const [mine, sync] = [m.made, Promise.withResolvers<boolean>()];
+    mine.list.push(payment('failed'));
+    vi.spyOn(mine.wallet, 'sync').mockReturnValue(sync.promise);
+    await openPage();
+    m.made = madeUpWallet(clock, 'wallet-b');
+    activeWallet.set({ id: 2, kind: 4 });
+    await settle();
+    sync.resolve(true);
+    await settle();
+    await press('Send');
+    expect(text()).not.toContain('The on-chain payment failed.');
+  });
+});
+
+describe('the saved details are damaged', () => {
+  const TITLE = 'Earlier on-chain payment unclear';
+  const PAUSED = 'New on-chain payments from this wallet are paused';
+  beforeEach(async () => {
+    m.made.outcome = 'leaves unlisted, then an error';
+    await pay();
+    localStorage.setItem(kept()[0], '{}');
+  });
+
+  it('says so and until when, keeps the row, and starts nothing new', async () => {
+    await openPage();
+    expect(rows()).toMatchObject([{ unsettled: true, amount: 10000 }]);
+    await press('Send');
+    expect(text()).toContain(TITLE);
+    expect(text()).not.toContain(ONCHAIN_PENDING_TITLE);
+    const day = new Date(Date.now() + 8 * DAY).toLocaleDateString(undefined, { dateStyle: 'long' });
+    expect(text()).toContain(
+      `${PAUSED} until ${day}. Lightning payments and receiving still work.`
+    );
+    for (const name of ['Check again', 'Try again', NEW, 'Get Fee Quote'])
+      expect(button(name), name).toBeUndefined();
+    await enter();
+    expect(button('Get Fee Quote')).toBeUndefined();
+    expect(m.made.asked).toHaveLength(1);
+    expect(rows()).toHaveLength(1);
+  });
+
+  it('names no day if the time can not be saved', async () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    await openPage();
+    await press('Send');
+    expect(text()).toContain(`${PAUSED}. Lightning`);
+  });
+
+  it('after 8 days, a new one can start after the warning, and the row goes', async () => {
+    await openPage();
+    later(8 * DAY);
+    await press('Send');
+    expect(text()).toContain(`${PAUSED}. Lightning`);
+    await press(NEW);
+    expect(text()).toContain('The earlier payment may have gone through');
+    expect(text()).not.toContain('look up the address');
+    await press('Keep waiting');
+    expect(kept()).toHaveLength(1);
+    await press(NEW);
+    await press(NEW);
+    expect(kept()).toEqual([]);
+    expect(rows()).toEqual([]);
+    expect(text()).not.toContain(TITLE);
+    await enter();
+    expect(button('Get Fee Quote')?.disabled).toBe(false);
+  });
 });

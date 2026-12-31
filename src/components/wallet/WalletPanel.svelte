@@ -188,7 +188,11 @@
   } from '$lib/wallet/onchainQuote';
   import {
     UNSETTLED_PREFIX,
+    isDamaged,
     onchainSends,
+    ONCHAIN_PENDING_TITLE,
+    type Kept,
+    type OnchainResult,
     type Unsettled,
     type WalletPayment
   } from '$lib/wallet/onchainSend';
@@ -654,7 +658,10 @@
   $: hasOverlayView = dashboardView !== 'home';
 
   function openSendView() {
+    // What a check found out when the wallet opened is still news here.
+    const outcome = onchainOutcome;
     resetSendModal();
+    onchainOutcome = outcome;
     showReceiveModal = false;
     showSendModal = true;
   }
@@ -818,7 +825,7 @@
   let isSendingOnchain = false;
   let showOnchainConfirmation = false; // Show address verification step before sending
   /** An earlier one nobody knows the outcome of. Until that's clear, no new one starts. */
-  let onchainPending: Unsettled | null = null;
+  let onchainPending: Kept | null = null;
   let onchainOutcome: 'sent' | 'failed' | null = null;
   let sendingMaxBalance = false; // Track if user wants to send full balance (fee will be deducted)
   let stableBalanceConfirmation = false;
@@ -1856,8 +1863,12 @@
   /** The history row of an on-chain send. */
   const onchainRowId = (record: Unsettled) => `pending-onchain-${record.startedAt}`;
 
+  const unsettledRows = (walletId?: number) =>
+    $pendingTransactions.filter((tx) => tx.unsettled && tx.walletId === walletId);
+
   /** Keeps its row in the history for as long as nobody knows what happened to it. */
-  function keepOnchainRow(record: Unsettled, walletId: number, description: string) {
+  function keepOnchainRow(record: Kept, walletId: number, description: string) {
+    if (isDamaged(record)) return;
     const id = onchainRowId(record);
     const row = $pendingTransactions.find((tx) => tx.id === id);
     if (row?.walletId === walletId) {
@@ -1893,22 +1904,34 @@
   // Also after a reload, a wallet switch, or a change in another tab.
   let onchainLook = 0;
   let onchainLookedAt: number | undefined;
+  let onchainCheckedAt: number | undefined;
   async function lookForOnchainPending() {
     const mine = ++onchainLook;
     // For the same wallet it stays up meanwhile, so nothing it is doing stops.
-    if ($activeWallet?.id !== onchainLookedAt) onchainPending = null;
+    if ($activeWallet?.id !== onchainLookedAt) onchainPending = onchainOutcome = null;
     onchainLookedAt = $activeWallet?.id;
     if ($activeWallet?.kind !== 4 || !$sparkWalletInitialized) return;
     const walletId = $activeWallet.id;
     const wallet = await onchainWallet().catch(() => null);
     if (mine !== onchainLook || !wallet) return;
     const record = onchainSends.read(wallet.identity);
-    // Settled in another tab: its row goes the usual way.
-    for (const tx of $pendingTransactions)
-      if (tx.unsettled && tx.walletId === walletId && (!record || tx.id !== onchainRowId(record)))
-        updatePendingTransaction(tx.id, { unsettled: false });
-    if (record && !isSendingOnchain) keepOnchainRow(record, walletId, PENDING_MESSAGE);
+    // Settled in another tab: its row goes the usual way. A damaged record can't
+    // say which row is its own, so they stay.
+    if (!record || !isDamaged(record))
+      for (const tx of unsettledRows(walletId))
+        if (!record || tx.id !== onchainRowId(record))
+          updatePendingTransaction(tx.id, { unsettled: false });
+    if (record && !isSendingOnchain) keepOnchainRow(record, walletId, ONCHAIN_PENDING_TITLE);
     onchainPending = record;
+
+    // Once each time the wallet opens. In the Send window, OnchainPending does it.
+    if (!record || onchainCheckedAt === walletId) return;
+    onchainCheckedAt = walletId;
+    if (showSendModal) return;
+    const result = await onchainSends.check(wallet);
+    if ($activeWallet?.id !== walletId || !onchainPending || result.kind === 'error') return;
+    if (result.kind === 'pending') onchainPending = result.record;
+    else await onchainSettled(record, result);
   }
   $: lookOnChange($activeWallet?.id, $sparkWalletInitialized, showSendModal);
   function lookOnChange(..._: unknown[]) {
@@ -1922,10 +1945,16 @@
     return () => window.removeEventListener('storage', changed);
   });
 
-  async function handleOnchainSettled({ detail }: OnchainPending['$$events_def']['settled']) {
-    const { record, result } = detail;
+  const handleOnchainSettled = ({ detail }: OnchainPending['$$events_def']['settled']) =>
+    onchainSettled(detail.record, detail.result);
+  async function onchainSettled(
+    record: Kept,
+    result: Exclude<OnchainResult, { kind: 'pending' | 'error' }>
+  ) {
     onchainPending = null;
-    if (result.kind === 'sent') onchainSent(record, result.payment);
+    if (isDamaged(record))
+      for (const tx of unsettledRows($activeWallet?.id)) removePendingTransaction(tx.id);
+    else if (result.kind === 'sent') onchainSent(record, result.payment);
     else removePendingTransaction(onchainRowId(record));
     onchainOutcome = result.kind === 'none' ? null : result.kind;
     await refreshBalance();
@@ -1968,7 +1997,7 @@
         if ($activeWallet?.id === walletId) {
           onchainLook++;
           onchainPending = result.record;
-          keepOnchainRow(result.record, walletId, PENDING_MESSAGE);
+          keepOnchainRow(result.record, walletId, ONCHAIN_PENDING_TITLE);
         }
         return;
       }
@@ -6301,7 +6330,7 @@
       {/if}
 
       {#if onchainPending && !isSendingOnchain}
-        {#key onchainPending.startedAt}
+        {#key isDamaged(onchainPending) || onchainPending.startedAt}
           <OnchainPending record={onchainPending} on:settled={handleOnchainSettled} />
         {/key}
       {/if}

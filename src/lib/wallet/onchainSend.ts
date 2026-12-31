@@ -7,6 +7,8 @@
  *   trying again with it repeats the same payment.
  * - A payment from the USD balance can't have a key. It is recognized by its
  *   address and amount, and can't be tried again.
+ * - A record that can't be read may stand for a payment too. It keeps the
+ *   wallet locked until 8 days after that was first seen.
  *
  * No SDK here: the wallet is passed in, so the rules can be tested.
  */
@@ -103,6 +105,16 @@ export interface Unsettled {
   checks: number[];
 }
 
+/** What is left of a record that can't be read. */
+export interface Damaged {
+  wallet: string;
+  /** When that was first seen. Null if it couldn't be saved. */
+  damagedAt: number | null;
+}
+export type Kept = Unsettled | Damaged;
+
+export const isDamaged = (record: Kept): record is Damaged => 'damagedAt' in record;
+
 export type WayOut = 'checked' | 'last' | null;
 
 export type OnchainResult =
@@ -110,7 +122,7 @@ export type OnchainResult =
   | { kind: 'failed' }
   /** Nothing was sent. An unsettled payment, if there is one, stays. */
   | { kind: 'error'; message: string }
-  | { kind: 'pending'; record: Unsettled }
+  | { kind: 'pending'; record: Kept }
   /** There is nothing unsettled any more. */
   | { kind: 'none' };
 
@@ -130,10 +142,11 @@ export interface OnchainSendTools {
 
 export const UNSETTLED_PREFIX = 'zapcooking_onchain_unsettled_';
 export const CANT_SAVE_MESSAGE =
-  "This payment can't be saved on this device, so nothing was sent. Free up some space and try again.";
-const BUSY_MESSAGE = 'Another tab is sending from this wallet. Please try again in a moment.';
+  "This payment can't be saved on this device, so nothing was sent just now. Free up some space and try again.";
+const BUSY_MESSAGE = 'Another tab is using this wallet. Please try again in a moment.';
 export const USD_RETRY_MESSAGE =
-  'Trying again would now use your USD balance, which would be a second payment. Nothing was sent.';
+  'Trying again would now use your USD balance, which would be a second payment. Nothing was sent just now.';
+export const ONCHAIN_PENDING_TITLE = 'On-chain payment still pending';
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e ?? ''));
 
@@ -217,25 +230,75 @@ export function findWithoutKey(
   return sends.length ? 'unclear' : 'none';
 }
 
+/** When a new payment is possible whatever the checks say. Null if that isn't known. */
+export function lastResortAt(record: Kept): number | null {
+  const from = isDamaged(record) ? record.damagedAt : record.triedAt;
+  return from === null ? null : from + LAST_RESORT_MS;
+}
+
 /** How a new payment can be started by now, if at all. */
-export function wayOut(record: Unsettled, now: number): WayOut {
+export function wayOut(record: Kept, now: number): WayOut {
+  const last = lastResortAt(record);
+  const late = last !== null && now >= last ? 'last' : null;
+  if (isDamaged(record)) return late;
   const [first, latest] = record.checks;
   if (latest !== undefined && latest - first >= CHECKS_APART_MS) return 'checked';
-  return now - record.triedAt >= LAST_RESORT_MS ? 'last' : null;
+  return late;
+}
+
+const isTime = (value: unknown): value is number => Number.isFinite(value);
+const isAmount = (value: unknown): value is number => isTime(value) && value >= 0;
+const isBalance = (value: unknown) => typeof value === 'string' && /^\d+$/.test(value);
+const isListOf = (value: unknown, fits: (item: unknown) => boolean) =>
+  Array.isArray(value) && value.every(fits);
+const isText = (value: unknown) => typeof value === 'string' && value !== '';
+
+/** Whether everything the rules need is there. More than that is fine: a newer version may add to it. */
+function isWhole(r: Partial<Unsettled>, wallet: string): r is Unsettled {
+  return (
+    r.wallet === wallet &&
+    (r.key === null || isText(r.key)) &&
+    isText(r.address) &&
+    isAmount(r.recipientSats) &&
+    isAmount(r.feeSats) &&
+    isTime(r.startedAt) &&
+    isTime(r.triedAt) &&
+    isBalance(r.before?.sats) &&
+    isBalance(r.before?.usd) &&
+    isListOf(r.known, isText) &&
+    isListOf(r.checks, isTime)
+  );
+}
+
+/** Reads a saved record. Anything that isn't a whole one is damaged, never nothing. */
+function parse(text: string, wallet: string): Kept {
+  let saved: Partial<Unsettled & Damaged> | null = null;
+  try {
+    saved = JSON.parse(text);
+  } catch {
+    // Damaged.
+  }
+  if (saved && isTime(saved.damagedAt)) return { wallet, damagedAt: saved.damagedAt };
+  return saved && isWhole(saved, wallet) ? saved : { wallet, damagedAt: null };
 }
 
 export function createOnchainSends({ storage, lock, now, newKey }: OnchainSendTools) {
   const nameOf = (wallet: string) => UNSETTLED_PREFIX + wallet;
 
-  function read(wallet: string): Unsettled | null {
+  /** Throws if the storage can't be used. */
+  function look(wallet: string): Kept | null {
+    const text = storage.getItem(nameOf(wallet));
+    return text === null ? null : parse(text, wallet);
+  }
+  function read(wallet: string): Kept | null {
     try {
-      return JSON.parse(storage.getItem(nameOf(wallet)) ?? 'null');
+      return look(wallet);
     } catch {
       return null;
     }
   }
   /** False if it isn't there afterwards. */
-  function save(record: Unsettled): boolean {
+  function save(record: Kept): boolean {
     const text = JSON.stringify(record);
     try {
       storage.setItem(nameOf(record.wallet), text);
@@ -252,14 +315,29 @@ export function createOnchainSends({ storage, lock, now, newKey }: OnchainSendTo
     }
   }
 
-  /** Runs with the record as it is by then, unless another tab is at work on it. */
+  /** Notes when the damage was first seen: the 8 days count from there. */
+  function mark({ wallet, damagedAt }: Damaged): Damaged {
+    // As with `triedAt`, a clock that was ahead then doesn't count.
+    const at = Math.min(damagedAt ?? Infinity, now());
+    if (at === damagedAt) return { wallet, damagedAt };
+    return save({ wallet, damagedAt: at }) ? { wallet, damagedAt: at } : { wallet, damagedAt };
+  }
+
+  /**
+   * Runs with the record as it is by then, unless another tab is at work on it.
+   * A damaged one stays pending, unless `damaged` does something else with it.
+   */
   async function withRecord(
     wallet: string,
-    work: (record: Unsettled | null) => Promise<OnchainResult>
+    work: (record: Unsettled | null) => Promise<OnchainResult>,
+    damaged = (record: Damaged): OnchainResult => ({ kind: 'pending', record })
   ): Promise<OnchainResult> {
     let without = BUSY_MESSAGE;
     try {
-      const result = await lock(nameOf(wallet), () => work(read(wallet)));
+      const result = await lock(nameOf(wallet), async () => {
+        const found = look(wallet);
+        return found && isDamaged(found) ? damaged(mark(found)) : work(found);
+      });
       if (result) return result;
     } catch {
       without = CANT_SAVE_MESSAGE;
@@ -400,7 +478,7 @@ export function createOnchainSends({ storage, lock, now, newKey }: OnchainSendTo
     ): Promise<{ kind: 'quote'; quote: RetryQuote<P> } | OnchainResult> {
       const record = read(wallet.identity);
       if (!record) return { kind: 'none' };
-      if (!record.key) return { kind: 'pending', record };
+      if (isDamaged(record) || !record.key) return { kind: 'pending', record };
       try {
         const { feeQuote, prepareResponse } = await wallet.prepare(
           record.address,
@@ -439,15 +517,22 @@ export function createOnchainSends({ storage, lock, now, newKey }: OnchainSendTo
      * confirmed, still fits.
      */
     startNew<P extends Prepared>(wallet: OnchainWallet<P>, agreed: WayOut): Promise<OnchainResult> {
-      return withRecord(wallet.identity, async (found) => {
-        if (!found) return { kind: 'none' };
-        const answer = await lookFor(wallet, found);
-        if ('payment' in answer) return settle(wallet.identity, answer.payment);
-        const { record } = answer;
+      const letGo = (record: Kept): OnchainResult => {
         if (!agreed || wayOut(record, now()) !== agreed) return { kind: 'pending', record };
         forget(wallet.identity);
         return { kind: 'none' };
-      });
+      };
+      return withRecord(
+        wallet.identity,
+        async (found) => {
+          if (!found) return { kind: 'none' };
+          const answer = await lookFor(wallet, found);
+          return 'payment' in answer
+            ? settle(wallet.identity, answer.payment)
+            : letGo(answer.record);
+        },
+        letGo
+      );
     }
   };
 }
