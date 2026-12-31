@@ -95,7 +95,7 @@
   </div>
 
   <SensitiveCover {event}>
-    <NoteContent content={event.content} className="text-sm" />
+    <NoteContent content={event.content} emojiTags={event.tags} className="text-sm" />
   </SensitiveCover>
 
   <div class="flex items-center justify-between mt-3">
