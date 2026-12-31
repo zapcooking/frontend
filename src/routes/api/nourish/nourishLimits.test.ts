@@ -2,6 +2,7 @@
  * Request-limit, raw body cap, and membership-gating tests for POST /api/nourish.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { finalizeEvent } from 'nostr-tools';
 import { createRateDatabase } from '../../../test/rateDatabase';
 import { NOURISH_SCORE_LIMITS } from '$lib/server/ai/rateLimits.server';
 
@@ -21,15 +22,48 @@ import { POST } from './+server';
 
 const ENDPOINT = 'https://zap.cooking/api/nourish';
 const MEMBER = 'a'.repeat(64);
+const AUTHOR_SK = Uint8Array.from({ length: 32 }, (_, i) => i + 7);
+const SIGNED_RECIPE = finalizeEvent(
+  {
+    kind: 30023,
+    created_at: 1700000100,
+    tags: [
+      ['d', 'lentil-stew'],
+      ['title', 'Lentil Stew'],
+      ['t', 'soup']
+    ],
+    content: '## Details\n- 🍽️ Servings: 4\n\n## Ingredients\n- 1 cup lentils\n- 2 carrots\n\n## Directions\n1. Cook until tender.'
+  },
+  AUTHOR_SK
+);
+
+class EmptyRelaySocket {
+  static readonly OPEN = 1;
+  readyState = 1;
+  onopen: (() => void) | null = null;
+  onmessage: ((msg: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  constructor() {
+    queueMicrotask(() => this.onopen?.());
+  }
+  send(raw: string) {
+    const [type, subId] = JSON.parse(raw);
+    if (type === 'REQ') {
+      queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(['EOSE', subId]) }));
+    }
+  }
+  close() {}
+}
+
 let db: ReturnType<typeof createRateDatabase>;
 
 function validBody(overrides: Record<string, unknown> = {}) {
   return {
-    eventId: 'e'.repeat(64),
-    title: 'Lentil Stew',
-    ingredients: ['1 cup lentils', '2 carrots'],
-    tags: ['soup'],
-    servings: '4',
+    eventId: SIGNED_RECIPE.id,
+    recipeEvent: SIGNED_RECIPE,
+    recipePubkey: SIGNED_RECIPE.pubkey,
+    recipeDTag: 'lentil-stew',
     ...overrides
   };
 }
@@ -58,6 +92,7 @@ function makeEvent(
 
 beforeEach(() => {
   vi.stubEnv('DEV', false);
+  vi.stubGlobal('WebSocket', EmptyRelaySocket);
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -77,6 +112,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -123,7 +159,7 @@ describe('POST /api/nourish gating and body cap', () => {
   });
 
   it('does not count rejected 400, 401, or 403 requests', async () => {
-    expect((await POST(makeEvent(validBody({ ingredients: [] })))).status).toBe(400);
+    expect((await POST(makeEvent(validBody({ recipeEvent: { kind: 1 } })))).status).toBe(400);
 
     mocks.verifyNip98.mockResolvedValueOnce({ ok: false, reason: 'bad' });
     expect((await POST(makeEvent(validBody()))).status).toBe(401);

@@ -129,6 +129,31 @@
 		return { recipePubkey, recipeDTag };
 	}
 
+	function serializeRecipeEvent(ev: NDKEvent) {
+		const raw = typeof ev.rawEvent === 'function' ? ev.rawEvent() : ev;
+		if (
+			raw &&
+			typeof raw.id === 'string' &&
+			typeof raw.pubkey === 'string' &&
+			typeof raw.sig === 'string' &&
+			typeof raw.created_at === 'number' &&
+			typeof raw.kind === 'number' &&
+			typeof raw.content === 'string' &&
+			Array.isArray(raw.tags)
+		) {
+			return {
+				id: raw.id,
+				pubkey: raw.pubkey,
+				created_at: raw.created_at,
+				kind: raw.kind,
+				tags: raw.tags,
+				content: raw.content,
+				sig: raw.sig
+			};
+		}
+		return undefined;
+	}
+
 	// The resolver (scoreResolver.ts) owns the hex-64 + non-empty-d-tag
 	// guard on read paths. analyzeRecipe's post-API write still needs a
 	// local guard so a malformed recipe event doesn't write a colliding
@@ -216,26 +241,20 @@
 		error = '';
 		stale = false;
 		try {
-			const title = event.tags.find((t) => t[0] === 'title')?.[1] || event.tags.find((t) => t[0] === 'd')?.[1] || '';
-			const tags = event.tags.filter((t) => t[0] === 't' && t[1]).map((t) => t[1]);
 			const info = parseMarkdownForEditing(event.content);
-			const servings = info.information?.servings || '';
 
 			if (info.ingredients.length === 0) { error = 'No ingredients found in this recipe.'; loading = false; return; }
 
-			// Compute content hash for staleness tracking
+			// Compute content hash for local staleness tracking
 			const contentHash = await computeContentHash(event.content || '');
 			const { recipePubkey, recipeDTag } = getRecipeCoordinates();
+			const recipeEvent = serializeRecipeEvent(event);
 
 			const bodyString = JSON.stringify({
 				eventId: event.id,
-				title,
-				ingredients: info.ingredients,
-				tags,
-				servings,
 				recipePubkey,
 				recipeDTag,
-				contentHash
+				...(recipeEvent ? { recipeEvent } : {})
 			});
 			const res = await fetch('/api/nourish', {
 				method: 'POST',
@@ -247,17 +266,19 @@
 
 			scores = data.scores;
 			macros = parseMacrosBlock(data.macros);
-			scoreHash = contentHash;
+			scoreHash = data.contentHash ?? contentHash;
 			analyzedAt = data.createdAt ?? Math.floor(Date.now() / 1000);
 			resolvedPromptVersion = data.promptVersion ?? NOURISH_PROMPT_VERSION;
+			resolvedUpdatedAt = typeof data.updatedAt === 'number' ? data.updatedAt : undefined;
 			const writeKey = toCacheKey(recipePubkey, recipeDTag);
 			if (writeKey) {
 				setNourishScores(
 					{ ...writeKey, promptVersion: data.promptVersion ?? NOURISH_PROMPT_VERSION },
 					data.scores,
 					{
-						contentHash,
+						contentHash: data.contentHash ?? contentHash,
 						createdAt: data.createdAt,
+						updatedAt: resolvedUpdatedAt,
 						macros,
 						improvements: data.improvements,
 						ingredientSignals: data.ingredient_signals
@@ -394,28 +415,19 @@
 			purgeMemory(key);
 			clearNourishCache(key);
 
-			const title =
-				event.tags.find((t) => t[0] === 'title')?.[1] ||
-				event.tags.find((t) => t[0] === 'd')?.[1] ||
-				'';
-			const tags = event.tags.filter((t) => t[0] === 't' && t[1]).map((t) => t[1]);
 			const info = parseMarkdownForEditing(event.content);
-			const servings = info.information?.servings || '';
 			if (info.ingredients.length === 0) {
 				error = 'No ingredients found in this recipe.';
 				return;
 			}
 			const contentHash = await computeContentHash(event.content || '');
+			const recipeEvent = serializeRecipeEvent(event);
 
 			const bodyString = JSON.stringify({
 				eventId: event.id,
-				title,
-				ingredients: info.ingredients,
-				tags,
-				servings,
 				recipePubkey,
 				recipeDTag,
-				contentHash
+				...(recipeEvent ? { recipeEvent } : {})
 			});
 			const res = await fetch('/api/nourish', {
 				method: 'POST',
@@ -433,13 +445,10 @@
 			// come back.
 			scores = data.scores;
 			macros = parseMacrosBlock(data.macros);
-			scoreHash = contentHash;
+			scoreHash = data.contentHash ?? contentHash;
 			analyzedAt = data.createdAt ?? Math.floor(Date.now() / 1000);
 			resolvedPromptVersion = data.promptVersion ?? NOURISH_PROMPT_VERSION;
-			// Rescore via /api/nourish doesn't carry the admin `updated_at`
-			// tag — clear it so the green "Updated" pill (which is an admin
-			// signal, not a user-triggered one) stays accurate.
-			resolvedUpdatedAt = undefined;
+			resolvedUpdatedAt = typeof data.updatedAt === 'number' ? data.updatedAt : undefined;
 			stale = false;
 			buildImprovements(data.scores, data.improvements);
 
@@ -449,8 +458,9 @@
 					{ ...writeKey, promptVersion: data.promptVersion ?? NOURISH_PROMPT_VERSION },
 					data.scores,
 					{
-						contentHash,
+						contentHash: data.contentHash ?? contentHash,
 						createdAt: data.createdAt,
+						updatedAt: resolvedUpdatedAt,
 						macros,
 						improvements: data.improvements,
 						ingredientSignals: data.ingredient_signals

@@ -7,7 +7,8 @@
  * now comes from a NIP-98 signature over the exact request; the body field is
  * ignored.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { finalizeEvent } from 'nostr-tools';
 
 const mocks = vi.hoisted(() => ({
   verifyNip98: vi.fn(),
@@ -25,6 +26,39 @@ import { POST as scanPost } from './scan/+server';
 const MEMBER = 'a'.repeat(64);
 const SOMEONE_ELSE = 'b'.repeat(64);
 const fetchMock = vi.fn();
+const AUTHOR_SK = Uint8Array.from({ length: 32 }, (_, i) => i + 11);
+const SIGNED_RECIPE = finalizeEvent(
+  {
+    kind: 30023,
+    created_at: 1700000100,
+    tags: [
+      ['d', 'soup'],
+      ['title', 'Soup'],
+      ['t', 'soup']
+    ],
+    content: '## Details\n- 🍽️ Servings: 4\n\n## Ingredients\n- 2 carrots\n- 1 onion\n\n## Directions\n1. Simmer.'
+  },
+  AUTHOR_SK
+);
+
+class EmptyRelaySocket {
+  static readonly OPEN = 1;
+  readyState = 1;
+  onopen: (() => void) | null = null;
+  onmessage: ((msg: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  constructor() {
+    queueMicrotask(() => this.onopen?.());
+  }
+  send(raw: string) {
+    const [type, subId] = JSON.parse(raw);
+    if (type === 'REQ') {
+      queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(['EOSE', subId]) }));
+    }
+  }
+  close() {}
+}
 
 function makeEvent(
   url: string,
@@ -48,11 +82,10 @@ function makeEvent(
 
 const nourishBody = (pubkey: string) => ({
   pubkey,
-  eventId: 'e'.repeat(64),
-  title: 'Soup',
-  ingredients: ['2 carrots', '1 onion'],
-  tags: ['soup'],
-  servings: '4'
+  eventId: SIGNED_RECIPE.id,
+  recipeEvent: SIGNED_RECIPE,
+  recipePubkey: SIGNED_RECIPE.pubkey,
+  recipeDTag: 'soup'
 });
 const scanBody = (pubkey: string) => ({ pubkey, text: 'a bowl of lentil soup with bread' });
 
@@ -65,6 +98,7 @@ const scanOpenAiReply = {
 
 beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
+  vi.stubGlobal('WebSocket', EmptyRelaySocket);
   fetchMock.mockReset().mockResolvedValue(scanOpenAiReply);
   // Mirror the real verifier's contract: no Authorization header is a hard failure.
   mocks.verifyNip98.mockReset().mockImplementation(async (req: Request) =>
@@ -80,6 +114,10 @@ beforeEach(() => {
     macros: undefined,
     labels: []
   });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 const endpoints = [
