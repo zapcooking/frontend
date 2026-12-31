@@ -11,12 +11,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   verifyNip98: vi.fn(),
-  hasActiveMembership: vi.fn(),
+  checkMembership: vi.fn(),
   runScoringPipeline: vi.fn()
 }));
 
 vi.mock('$lib/nip98.server', () => ({ verifyNip98: mocks.verifyNip98 }));
-vi.mock('$lib/membershipApi.server', () => ({ hasActiveMembership: mocks.hasActiveMembership }));
+vi.mock('$lib/membershipApi.server', () => ({ checkMembership: mocks.checkMembership }));
 vi.mock('$lib/nourish/scoringEngine.server', () => ({ runScoringPipeline: mocks.runScoringPipeline }));
 
 import { POST as nourishPost } from './+server';
@@ -70,7 +70,7 @@ beforeEach(() => {
   mocks.verifyNip98.mockReset().mockImplementation(async (req: Request) =>
     req.headers.get('authorization') ? { ok: true, pubkey: MEMBER } : { ok: false, reason: 'missing-header' }
   );
-  mocks.hasActiveMembership.mockReset().mockResolvedValue(true);
+  mocks.checkMembership.mockReset().mockResolvedValue({ state: 'active', found: true });
   mocks.runScoringPipeline.mockReset().mockResolvedValue({
     ok: true,
     scores: {},
@@ -92,7 +92,7 @@ for (const ep of endpoints) {
     it('rejects an unsigned request that names a member in the body (401, no lookup)', async () => {
       const res = await ep.post(makeEvent(ep.url, ep.body(MEMBER)));
       expect(res.status).toBe(401);
-      expect(mocks.hasActiveMembership).not.toHaveBeenCalled();
+      expect(mocks.checkMembership).not.toHaveBeenCalled();
       expect(mocks.verifyNip98).toHaveBeenCalledTimes(1);
     });
 
@@ -100,14 +100,14 @@ for (const ep of endpoints) {
       mocks.verifyNip98.mockResolvedValue({ ok: false, reason: 'bad-signature' });
       const res = await ep.post(makeEvent(ep.url, ep.body(MEMBER), { signed: true }));
       expect(res.status).toBe(401);
-      expect(mocks.hasActiveMembership).not.toHaveBeenCalled();
+      expect(mocks.checkMembership).not.toHaveBeenCalled();
     });
 
     it('checks membership against the SIGNING pubkey, ignoring the body pubkey', async () => {
       const res = await ep.post(makeEvent(ep.url, ep.body(SOMEONE_ELSE), { signed: true }));
       expect(res.status).toBe(200);
-      expect(mocks.hasActiveMembership).toHaveBeenCalledTimes(1);
-      expect(mocks.hasActiveMembership.mock.calls[0][0]).toBe(MEMBER);
+      expect(mocks.checkMembership).toHaveBeenCalledTimes(1);
+      expect(mocks.checkMembership.mock.calls[0][0]).toBe(MEMBER);
     });
 
     it('verifies the signature over the exact body bytes that were sent', async () => {
@@ -118,7 +118,7 @@ for (const ep of endpoints) {
     });
 
     it('still answers 403 for a verified non-member', async () => {
-      mocks.hasActiveMembership.mockResolvedValue(false);
+      mocks.checkMembership.mockResolvedValue({ state: 'inactive', found: false, reason: 'not-found' });
       const res = await ep.post(makeEvent(ep.url, ep.body(MEMBER), { signed: true }));
       expect(res.status).toBe(403);
     });
@@ -127,7 +127,7 @@ for (const ep of endpoints) {
       const res = await ep.post(makeEvent(ep.url, ep.body(''), { membershipEnabled: false }));
       expect(res.status).toBe(200);
       expect(mocks.verifyNip98).not.toHaveBeenCalled();
-      expect(mocks.hasActiveMembership).not.toHaveBeenCalled();
+      expect(mocks.checkMembership).not.toHaveBeenCalled();
     });
   });
 }

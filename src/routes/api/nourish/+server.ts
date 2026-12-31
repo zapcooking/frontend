@@ -48,6 +48,13 @@ import { NOURISH_PROMPT_VERSION } from '$lib/nourish/types';
 import { runScoringPipeline } from '$lib/nourish/scoringEngine.server';
 import { authenticateNourish, requireMembership } from './membershipCheck';
 import { createAiClient, safeErrorSummary } from '$lib/server/ai';
+import {
+	NOURISH_SCORE_LIMITS,
+	countAiRequest,
+	readBoundedBody
+} from '$lib/server/ai/rateLimits.server';
+
+const MAX_NOURISH_BODY_BYTES = 256 * 1024;
 
 export const POST: RequestHandler = async ({ request, platform }) => {
 	try {
@@ -62,7 +69,17 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 
 		// Read the body ONCE as bytes: the NIP-98 payload hash is computed over
 		// exactly these bytes, and the JSON is parsed from the same buffer.
-		const bodyBytes = new Uint8Array(await request.arrayBuffer());
+		const bodyRead = await readBoundedBody(request, MAX_NOURISH_BODY_BYTES);
+		if (!bodyRead.ok) {
+			return json(
+				{
+					success: false,
+					error: bodyRead.reason === 'too-large' ? 'Request body is too large' : 'Invalid request body'
+				},
+				{ status: 400 }
+			);
+		}
+		const bodyBytes = bodyRead.bytes;
 		let body: any;
 		try {
 			body = JSON.parse(new TextDecoder().decode(bodyBytes));
@@ -91,6 +108,33 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 		if (auth instanceof Response) return auth;
 		const membershipError = await requireMembership(auth.pubkey, platform);
 		if (membershipError) return membershipError;
+
+		const limited = await countAiRequest(
+			(platform?.env as any)?.SCHEDULER_DB,
+			auth.pubkey ?? 'dev',
+			NOURISH_SCORE_LIMITS
+		);
+		if (limited === 'unavailable') {
+			return json(
+				{
+					success: false,
+					code: 'TRY_AGAIN',
+					error: 'Nourish scoring is temporarily unavailable. Please try again shortly.'
+				},
+				{ status: 503 }
+			);
+		}
+		if (limited) {
+			return json(
+				{
+					success: false,
+					code: 'RATE_LIMITED',
+					error: 'You have reached the Nourish scoring limit for now. Please try again later.',
+					retryAfter: limited.retryAfter
+				},
+				{ status: 429, headers: { 'Retry-After': String(limited.retryAfter) } }
+			);
+		}
 
 		// Run the shared scoring pipeline (prompt → AI → parse → validate)
 		const pipelineResult = await runScoringPipeline(ai, {

@@ -12,11 +12,11 @@ import { MARK, memberEnv } from '$lib/server/ai/eval/featureCases';
 
 const mocks = vi.hoisted(() => ({
   verifyNip98: vi.fn(),
-  hasActiveMembership: vi.fn(),
+  checkMembership: vi.fn(),
   publishNourishEvent: vi.fn()
 }));
 vi.mock('$lib/nip98.server', () => ({ verifyNip98: mocks.verifyNip98 }));
-vi.mock('$lib/membershipApi.server', () => ({ hasActiveMembership: mocks.hasActiveMembership }));
+vi.mock('$lib/membershipApi.server', () => ({ checkMembership: mocks.checkMembership }));
 vi.mock('$lib/nourish/nourishPublisher.server', async (orig: () => Promise<unknown>) => {
   const real = (await orig()) as typeof import('$lib/nourish/nourishPublisher.server');
   return { ...real, publishNourishEvent: mocks.publishNourishEvent };
@@ -89,7 +89,7 @@ beforeEach(() => {
   for (const level of ['log', 'warn', 'error'] as const)
     vi.spyOn(console, level).mockImplementation(() => {});
   mocks.verifyNip98.mockReset().mockResolvedValue({ ok: true, pubkey: MARK.pubkey });
-  mocks.hasActiveMembership.mockReset().mockResolvedValue(true);
+  mocks.checkMembership.mockReset().mockResolvedValue({ state: 'active', found: true });
   mocks.publishNourishEvent.mockReset().mockResolvedValue(true);
   vi.stubGlobal(
     'fetch',
