@@ -418,6 +418,7 @@ describe('paying with it', () => {
     'Sidecar response could not be delivered.',
     'rpc error: code = DeadlineExceeded desc = context deadline exceeded',
     'payment is in transition',
+    "Your browser can't open new connections right now. Close other Nostr tabs, or restart the browser.",
     'connection reset by peer'
   ]) {
     it(`"${said}": it may have been paid, so it is not offered again`, async () => {

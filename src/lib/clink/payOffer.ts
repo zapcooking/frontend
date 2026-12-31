@@ -8,6 +8,8 @@
  *   own amount and is asked once.
  * - An invoice with no amount, or one that can't be read, is never paid.
  */
+import { get } from 'svelte/store';
+import { userPublickey } from '$lib/nostr';
 import {
   InvoiceAmountError,
   assertPayableAmount,
@@ -51,6 +53,7 @@ export async function payOffer(
   typedSats: number,
   onPaying: () => void = () => {}
 ): Promise<OfferStep> {
+  const pressedBy = get(userPublickey);
   const typed = offerNeedsAmount(offer);
   if (typed) assertPayableAmount(typedSats * 1000);
 
@@ -58,6 +61,10 @@ export async function payOffer(
     amountSats: typed ? typedSats : undefined,
     description: `Offer: ${offer.offerId}`
   });
+
+  // Neither paid nor asked about in another account.
+  if (get(userPublickey) !== pressedBy)
+    throw new Error('Your account changed, so nothing was sent.');
 
   const serviceSetsPrice = offer.pricingType === 'fixed' || offer.pricingType === 'variable';
   const msats = serviceSetsPrice ? invoiceMsats(bolt11) : typedSats * 1000;

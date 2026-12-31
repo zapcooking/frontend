@@ -51,7 +51,7 @@
     type MembershipStatus
   } from '$lib/stores/membershipStatus';
   import { activeWallet, getWalletKindName } from '$lib/wallet';
-  import { payer, paysInApp } from '$lib/wallet/payer';
+  import { paysInApp } from '$lib/wallet/payer';
   import { weblnWalletName } from '$lib/wallet/webln';
   import { sendPayment } from '$lib/wallet/walletManager';
   import { PENDING_MESSAGE } from '$lib/wallet/paymentOutcome';
@@ -885,16 +885,7 @@
     zapError = '';
     try {
       if (hasInAppWallet) {
-        // A browser wallet pays invoices, not addresses.
-        const to =
-          $payer === 'webln'
-            ? await fetchLightningAddressInvoice(
-                CHEFFY_LIGHTNING_ADDRESS,
-                zapAmount * 1000,
-                zapMessage
-              )
-            : CHEFFY_LIGHTNING_ADDRESS;
-        const result = await sendPayment(to, {
+        const result = await sendPayment(CHEFFY_LIGHTNING_ADDRESS, {
           amount: zapAmount,
           description: zapMessage || `Zap to Cheffy from ${$userPublickey?.substring(0, 8)}...`,
           comment: zapMessage

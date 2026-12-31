@@ -30,6 +30,7 @@
 
 import { writable, get, type Readable } from 'svelte/store';
 import type { Product } from './types';
+import { userPublickey } from '$lib/nostr';
 import { convertToSats } from '$lib/currencyConversion';
 import { getInvoiceFromLightningAddress } from './products';
 import { paysInApp, standInNotice } from '$lib/wallet/payer';
@@ -173,6 +174,7 @@ export function createProductPaymentController(): ProductPaymentController {
 
     paymentState.set('loading');
     paymentError.set('');
+    const pressedBy = get(userPublickey);
 
     try {
       let amountSats: number;
@@ -189,6 +191,10 @@ export function createProductPaymentController(): ProductPaymentController {
         lightningAddr,
         amountSats
       );
+
+      // Another account's wallet doesn't pay for what this one bought.
+      if (get(userPublickey) !== pressedBy)
+        throw new Error('Your account changed, so nothing was sent.');
 
       // The window doesn't name the wallet, so say when it isn't the one they picked.
       const notice = standInNotice();

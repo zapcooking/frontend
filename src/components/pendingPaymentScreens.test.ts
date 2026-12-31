@@ -7,7 +7,7 @@
  * a made-up wallet; nothing here opens a connection.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { get } from 'svelte/store';
+import { get, type Writable } from 'svelte/store';
 import type { SvelteComponent } from 'svelte';
 import {
   PENDING_MESSAGE,
@@ -86,6 +86,7 @@ import CheffyPage from '../routes/cheffy/+page.svelte';
 import { PRESS_WAIT_MS } from '$lib/deliberatePress';
 import { ZAP_THANKS_TITLES } from '$lib/cheffy';
 import { toasts } from '$lib/toast';
+import { payer as madeUpPayer } from '$lib/wallet/payer';
 import { createProductPaymentController } from '$lib/marketplace/productPayment';
 
 const product = {
@@ -101,6 +102,7 @@ const product = {
   paymentMethods: ['lightning']
 } as never;
 
+const payer = madeUpPayer as unknown as Writable<string>;
 let open: SvelteComponent[] = [];
 const text = () => document.body.textContent?.replace(/\s+/g, ' ') ?? '';
 const button = (name: string | RegExp) =>
@@ -220,6 +222,21 @@ const payButtons = () =>
   [...document.querySelectorAll('[role="dialog"] button, dialog button')].filter((b) =>
     /pay|zap|send .*sats|try again/i.test(b.textContent ?? '')
   ) as HTMLButtonElement[];
+
+it("the Cheffy page's zap from a browser wallet: the address goes along, so an account change is noticed", async () => {
+  payer.set('webln');
+  try {
+    answers(completed('made-up'));
+    const { start, pay } = screens["the Cheffy page's zap"];
+    await start();
+    for (const b of pay) await press(b);
+    expect(m.sendPayment).toHaveBeenCalledTimes(1);
+    expect(m.sendPayment.mock.calls[0][0]).toBe('ZapCooking@getalby.com');
+    expect(m.sendPayment.mock.calls[0][1].amount).toBeGreaterThan(0);
+  } finally {
+    payer.set('nwc');
+  }
+});
 
 for (const [name, screen] of Object.entries(screens)) {
   describe(name, () => {

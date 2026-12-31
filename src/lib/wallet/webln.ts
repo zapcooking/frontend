@@ -280,7 +280,7 @@ export async function makeWeblnInvoice(sats: number, memo = ''): Promise<string>
 
 /** After these the payment may still go through. Anything else means nothing was sent. */
 const MAY_HAVE_PAID =
-  /timed? ?out|respond in time|lost the connection|could not read wallet response|connection was closed|(port|channel) closed|status unknown|may (still )?have gone|whether it went|can't reach your wallet's relay|failed to fetch|load failed|network ?error|internal error|was updated|could not be delivered/i;
+  /timed? ?out|respond in time|lost the connection|could not read wallet response|connection was closed|(port|channel) closed|status unknown|may (still )?have gone|whether it went|can't (reach your wallet's relay|open new connections)|failed to fetch|load failed|network ?error|internal error|was updated|could not be delivered/i;
 
 /** Throws one that `fromError` calls pending when the payment may still go through. */
 export async function payWeblnInvoice(invoice: string): Promise<{ preimage: string }> {
