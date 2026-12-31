@@ -21,6 +21,10 @@
   export let busy = false;
   /** Goes up when a backup was made or deleted, to look again. */
   export let changes = 0;
+  /** It was made a moment ago: this is the first screen they see of it, with a way on. */
+  export let created = false;
+  /** It was backed up here, whether or not a relay shows it yet. */
+  export let savedNow = false;
 
   const dispatch = createEventDispatcher<{
     reveal: Wallet;
@@ -30,6 +34,7 @@
     check: Wallet;
     download: Wallet;
     help: void;
+    done: void;
   }>();
 
   let saved: SavedBackups | null = null;
@@ -57,6 +62,8 @@
   /** There is one NWC backup per account, so saving may take another wallet's place. It may be on
       a relay that didn't answer, too. */
   $: replaces = nwc && !!saved && !certain && (!!at || !saved.complete);
+  /** A wallet made just now has no older backup to look for. */
+  $: isNew = created && !certain && !savedNow;
   let asking = false;
   $: if (!replaces) asking = false;
   function save() {
@@ -69,8 +76,8 @@
 </script>
 
 <section class="card" data-testid="wallet-backups">
-  <div class="state" class:good={certain} role="status">
-    {#if certain}
+  <div class="state" class:good={certain || created} role="status">
+    {#if certain || created}
       <CheckCircleIcon size={24} weight="fill" class="flex-shrink-0" />
     {:else if saved}
       <WarningCircleIcon size={24} weight="fill" class="flex-shrink-0" />
@@ -79,7 +86,8 @@
     {/if}
     <div>
       <h3>
-        {#if certain}Saved to Nostr
+        {#if isNew}Your wallet is ready
+        {:else if certain || created}Saved to Nostr
         {:else if !saved}Looking for a backup
         {:else if elsewhere}Backed up by another app
         {:else if at && isOf === false}Not backed up
@@ -88,7 +96,15 @@
         {:else}No backup found yet{/if}
       </h3>
       <p>
-        {#if at && certain}
+        {#if isNew && written}
+          You have the phrase, so you can get this wallet back.
+        {:else if isNew && canSave}
+          Back it up so you can get it back if you lose this device.
+        {:else if isNew}
+          Write down the phrase below so you can get it back if you lose this device.
+        {:else if created && !certain}
+          Encrypted so only you can open it
+        {:else if at && certain}
           {day(at)}, encrypted so only you can open it
         {:else if saved && elsewhere}
           Sidecar or another app saved it to Nostr.
@@ -124,11 +140,11 @@
     <button
       type="button"
       class="wallet-big-btn"
-      class:main={!certain}
-      disabled={busy || !saved}
+      class:main={!certain && !(created && (savedNow || written))}
+      disabled={busy || (!saved && !created)}
       on:click={save}
     >
-      {busy ? 'Backing up...' : asking ? (at ? 'Replace it' : 'Back up anyway') : certain ? 'Back up again' : 'Back up to Nostr'}
+      {busy ? 'Backing up...' : asking ? (at ? 'Replace it' : 'Back up anyway') : certain || (created && savedNow) ? 'Back up again' : 'Back up to Nostr'}
     </button>
     {#if asking}
       <button type="button" class="wallet-big-btn keep" on:click={() => (asking = false)}>{at ? 'Keep it' : 'Not now'}</button>
@@ -157,6 +173,17 @@
   </button>
 </section>
 
+{#if created}
+  <button
+    type="button"
+    class="wallet-big-btn"
+    class:main={!isNew || written}
+    disabled={busy}
+    on:click={() => dispatch('done')}
+  >
+    {!isNew || written ? 'Go to my wallet' : 'Back up later'}
+  </button>
+{:else}
 <details>
   <summary>More options <CaretDownIcon size={16} weight="bold" /></summary>
   <div class="more">
@@ -176,6 +203,7 @@
     </button>
   </div>
 </details>
+{/if}
 
 <style>
   .card {

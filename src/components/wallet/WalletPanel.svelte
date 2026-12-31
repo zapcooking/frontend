@@ -677,6 +677,10 @@
     return { destroy: () => clearTimeout(timer) };
   }
 
+  /** The wallet made while this was open, until it is backed up. It has no backup, whatever relays say. */
+  let justCreated = '';
+  $: if (dashboardView === 'home' && activeBackup.is === 'saved') justCreated = '';
+
   function backToActivity() {
     // Each screen is left as its own arrow would leave it.
     while (showSendModal || showReceiveModal || walletToDelete) {
@@ -2377,9 +2381,10 @@
     try {
       const newMnemonic = await createSparkWallet($userPublickey, BREEZ_API_KEY);
       // Register in wallet store with walletId so deletion can target the right relay backup
-      await connectWallet(4, getSparkWalletId(newMnemonic));
+      const id = getSparkWalletId(newMnemonic);
+      justCreated = id;
+      await connectWallet(4, id);
       closePicker();
-      successMessage = 'Your wallet is ready. Back it up now.';
       openView('backups');
 
       // Fetch initial balance (will be 0 for new wallet)
@@ -2721,6 +2726,7 @@
     }
     // Another wallet by now, or this one was backed up while we looked.
     if (check !== backupCheck || activeBackup.is !== 'looking') return;
+    if (found.is === 'unknown' && wallet.data === justCreated) found = { is: 'missing' };
     activeBackup = found;
   }
 
@@ -3608,6 +3614,9 @@
           canSave={encryptionSupported && !isNip46User}
           busy={isBackingUp || isDeletingBackup}
           changes={backupChanges}
+          created={$activeWallet.data === justCreated}
+          savedNow={activeBackup.is === 'saved'}
+          on:done={backToActivity}
           on:reveal={(e) =>
             e.detail.kind === 3 ? revealConnection(e.detail.data) : handleRevealMnemonic()}
           on:save={(e) => saveWalletBackup(e.detail)}

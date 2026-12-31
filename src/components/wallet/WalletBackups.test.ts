@@ -63,3 +63,35 @@ it('saves at once when there is none, or it is of this wallet', async () => {
   await press('Back up again');
   expect(saves).toHaveBeenCalledTimes(2);
 });
+
+it('a wallet made just now: no talk of relays, and a way on without a backup', async () => {
+  // The relays never answer.
+  m.saved.mockReturnValue(new Promise(() => {}));
+  const done = vi.fn();
+  shown = new WalletBackups({
+    target: document.body,
+    props: {
+      wallet: { id: 1, kind: 4, name: 'Spark', active: true, data: '0123456789abcdef' } as never,
+      pubkey: 'a'.repeat(64),
+      canSave: true,
+      created: true
+    }
+  });
+  shown.$on('save', saves);
+  shown.$on('done', done);
+  await settle();
+  const text = () => document.body.textContent!;
+  expect(text()).toContain('Your wallet is ready');
+  expect(text()).not.toMatch(/relay|No backup found|Delete backup/);
+  await press('Back up to Nostr');
+  expect(saves).toHaveBeenCalledTimes(1);
+  await press('Back up later');
+  expect(done).toHaveBeenCalledTimes(1);
+  // Backed up: the way on is the main button.
+  shown.$set({ savedNow: true });
+  await settle();
+  expect(text()).toContain('Saved to Nostr');
+  expect(text()).not.toContain('Back up later');
+  await press('Go to my wallet');
+  expect(done).toHaveBeenCalledTimes(2);
+});

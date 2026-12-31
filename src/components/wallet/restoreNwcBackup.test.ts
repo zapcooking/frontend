@@ -74,11 +74,14 @@ vi.mock('$lib/wallet/nwcBackup', () => ({
 }));
 vi.mock('$lib/spark', async (original: () => Promise<object>) => ({
   ...(await original()),
-  findSparkBackups: m.findSpark
+  findSparkBackups: m.findSpark,
+  createAndConnectWallet: vi.fn(async () => 'made up words'),
+  getSparkWalletId: () => '0123456789abcdef'
 }));
 
-import { get } from 'svelte/store';
+import { get, type Writable } from 'svelte/store';
 import { walletModalOpen, walletModalSuspended } from '$lib/wallet/walletModalStore';
+import { activeWallet, wallets, type Wallet } from '$lib/wallet';
 import { hasNwcBackupInNostr } from '$lib/wallet/nwcBackup';
 import WalletPanel from './WalletPanel.svelte';
 
@@ -300,4 +303,26 @@ it('pressed while it is still looking, it waits for the answer', async () => {
   answer({ backups: [{ walletId: '0123456789abcdef', createdAt: 1 }], complete: true });
   await new Promise((r) => setTimeout(r, 250));
   expect(text()).toContain('You have a wallet in your backups');
+});
+
+it('a new wallet can be opened without a backup, and home says there is none', async () => {
+  vi.stubEnv('VITE_BREEZ_API_KEY', 'made-up');
+  vi.mocked(hasNwcBackupInNostr).mockResolvedValueOnce(null as never);
+  const made: Wallet = { id: 1, kind: 4, name: 'Spark', data: '0123456789abcdef', active: true };
+  m.connect.mockImplementation(async () => {
+    (wallets as Writable<Wallet[]>).set([made]);
+    (activeWallet as Writable<Wallet | null>).set(made);
+    return { success: true };
+  });
+  panel = new WalletPanel({ target: document.body });
+  await new Promise((r) => setTimeout(r, 20));
+  await press('Create a new wallet');
+  await new Promise((r) => setTimeout(r, 50));
+  expect(text()).toContain('Your wallet is ready');
+  await press('Back up later');
+  // The relays can't be asked here, but it was made a moment ago.
+  await vi.waitFor(() => expect(text()).toContain('Not backed up'));
+  (wallets as Writable<Wallet[]>).set([]);
+  (activeWallet as Writable<Wallet | null>).set(null);
+  vi.unstubAllEnvs();
 });
