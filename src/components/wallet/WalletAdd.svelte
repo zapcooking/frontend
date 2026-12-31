@@ -127,12 +127,7 @@
   {#if looking}
     <!-- As tall as the card that may take its place. -->
     <p class="card looking" role="status">
-      <Spinner /> {found ? 'Looking for more' : 'Looking for a wallet you backed up'}
-    </p>
-  {:else if !found && unsure}
-    <p class="note" role="status">
-      No backup found yet, but some relays didn't answer.
-      <button type="button" class="link" on:click={() => dispatch('again')}>Check again</button>
+      <Spinner /> {found ? 'Looking for more' : 'Checking for a saved wallet'}
     </p>
   {/if}
 
@@ -149,6 +144,13 @@
         Enter a recovery phrase
       </button>
     </div>
+  {/if}
+  {#if !looking && !found && unsure}
+    <!-- Below the rest: most people who see this have never had a wallet here. -->
+    <p class="note before">
+      Used a wallet here before?
+      <button type="button" class="link" on:click={() => dispatch('again')}>Check again</button>
+    </p>
   {/if}
 
   <button
@@ -297,6 +299,10 @@
     margin-bottom: 1rem;
     font-size: 0.875rem;
     color: var(--color-caption);
+  }
+  .before {
+    margin: 0.5rem 0 0;
+    text-align: center;
   }
   .link {
     min-height: 2.5rem;

@@ -79,6 +79,7 @@ vi.mock('$lib/spark', async (original: () => Promise<object>) => ({
 
 import { get } from 'svelte/store';
 import { walletModalOpen, walletModalSuspended } from '$lib/wallet/walletModalStore';
+import { hasNwcBackupInNostr } from '$lib/wallet/nwcBackup';
 import WalletPanel from './WalletPanel.svelte';
 
 let panel: SvelteComponent;
@@ -274,24 +275,27 @@ async function create() {
   await press('Create a new wallet');
 }
 
-it('a new wallet is made without a question only when there is no backup', async () => {
+it('a new wallet is made without a question when there is no backup', async () => {
   m.findSpark.mockResolvedValue({ backups: [], complete: true });
   await create();
   expect(text()).not.toContain(NEW_WALLET);
 });
 
-it("it asks first when some relays didn't say if there is one", async () => {
+it("it doesn't ask about a backup nobody has found, and offers to look again", async () => {
   m.findSpark.mockResolvedValue({ backups: [], complete: false });
-  await create();
-  expect(text()).toContain(NEW_WALLET);
-  expect(text()).toContain("Some relays didn't answer");
+  vi.mocked(hasNwcBackupInNostr).mockResolvedValueOnce(null);
+  panel = new WalletPanel({ target: document.body });
+  await new Promise((r) => setTimeout(r, 20));
+  expect(text()).toContain('Used a wallet here before? Check again');
+  await press('Create a new wallet');
+  expect(text()).not.toContain(NEW_WALLET);
 });
 
 it('pressed while it is still looking, it waits for the answer', async () => {
   let answer!: (v: object) => void;
   m.findSpark.mockReturnValue(new Promise((r) => (answer = r)));
   await create();
-  expect(text()).toContain('Looking for a wallet you backed up');
+  expect(text()).toContain('Checking for a saved wallet');
   expect(text()).not.toContain(NEW_WALLET);
   answer({ backups: [{ walletId: '0123456789abcdef', createdAt: 1 }], complete: true });
   await new Promise((r) => setTimeout(r, 250));

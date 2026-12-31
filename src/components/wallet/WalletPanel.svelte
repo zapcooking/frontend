@@ -2397,14 +2397,15 @@
     if (isLooking) {
       // Theirs may turn up in a moment.
       isConnecting = true;
-      sparkLoadingMessage = 'Looking for a wallet you backed up...';
+      sparkLoadingMessage = 'Checking for a saved wallet...';
       while (isLooking && !closed) await new Promise((r) => setTimeout(r, 100));
       isConnecting = false;
       sparkLoadingMessage = '';
       if (closed) return;
     }
-    // Null: the relays couldn't say.
-    if (encryptionSupported && (foundSpark === null || foundSpark.length)) {
+    // Only for a backup that was found. When relays didn't answer, most people have none, and an
+    // older one isn't lost: every wallet's backup is saved on its own.
+    if (encryptionSupported && foundSpark?.length) {
       showSparkCreateConfirmModal = true;
       return;
     }
@@ -4187,16 +4188,12 @@
             Create new wallet?
           </h2>
           <p class="text-caption mb-4">
-            {#if foundSpark?.length}
-              You have a wallet in your backups. A new one starts empty, and the one you backed up stays there to
-              restore later.
-            {:else}
-              Some relays didn't answer, so we can't tell if you backed up a wallet before. If you did, look for it
-              first: a new one starts empty.
-            {/if}
+            You have a wallet in your backups. A new one starts empty, and the one you backed up stays there to
+            restore later.
           </p>
           <div class="flex flex-col gap-3">
             <Button
+              variant="outline"
               on:click={() => (showSparkCreateConfirmModal = false)}
               disabled={isConnecting}
               class="w-full"
