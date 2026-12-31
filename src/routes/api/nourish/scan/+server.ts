@@ -317,8 +317,8 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 				{ role: 'user', content: userContent }
 			];
 		} else {
-			// Text-only mode
-			const prompt = SCAN_PROMPT.replace('{{text}}', text.trim().slice(0, 2000));
+			// Text-only mode — insert caller text literally
+			const prompt = SCAN_PROMPT.replace('{{text}}', () => text.trim().slice(0, 2000));
 			messages = [{ role: 'system', content: prompt }];
 		}
 

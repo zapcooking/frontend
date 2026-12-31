@@ -170,6 +170,23 @@ describe('POST /api/nourish/scan input sizing', () => {
     expect(source).toContain('const MAX_SIZE = 10 * 1024 * 1024;');
     expect(source).toContain('under 10MB');
   });
+
+  it('inserts scan text literally without changing outgoing prompt length', async () => {
+    const plain = 'a'.repeat(2000);
+    const special = '$`'.repeat(1000);
+
+    expect((await POST(makeEvent({ text: plain }))).status).toBe(200);
+    expect((await POST(makeEvent({ text: special }))).status).toBe(200);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const firstBody = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    const secondBody = JSON.parse(String((fetchMock.mock.calls[1][1] as RequestInit).body));
+    const firstPrompt = String(firstBody.messages[0].content);
+    const secondPrompt = String(secondBody.messages[0].content);
+
+    expect(secondPrompt).toContain(special);
+    expect(secondPrompt.length).toBe(firstPrompt.length);
+  });
 });
 
 describe('POST /api/nourish/scan request limits', () => {
