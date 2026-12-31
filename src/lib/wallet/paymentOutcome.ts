@@ -7,8 +7,9 @@
  *   - 'failed': the wallet says the payment failed; no money moved
  *   - 'pending': the payment may still complete (Breez still in flight
  *     after its completion wait, an NWC request that timed out, a wallet
- *     that answered without a preimage). Callers must not retry or offer
- *     another payment method: that could pay twice.
+ *     that answered without a preimage, or an answer that doesn't say what
+ *     happened). Callers must not retry or offer another payment method:
+ *     that could pay twice.
  *
  * Pure (no wallet imports) so the rules are testable.
  */
@@ -82,14 +83,55 @@ export function fromPreimage(preimage: unknown): PaymentResult {
 }
 
 /**
- * An error thrown mid-payment. A timeout means the payment may still go
- * through, so it's pending, never failed. The wallet's own error code
- * (a string `code` on the error, as the NWC client sets it) rides along.
+ * The request went out, and what came back doesn't say what happened to it.
+ * Only thrown once a send has started; keeps the original message and code.
+ */
+export class UnclearAnswerError extends Error {
+  code?: string;
+  constructor(cause: unknown) {
+    super(errorText(cause), { cause });
+    this.name = 'UnclearAnswerError';
+    const code = errorCode(cause);
+    if (code) this.code = code;
+  }
+}
+
+/** Errors that say the connection or the wait ended, not that the payment was refused. */
+const UNCLEAR =
+  /deadline exceeded|in transition|(network|transport) ?error|connection (was )?(error|closed|reset|refused|lost|failed|aborted)|(failed|unable) to (connect|fetch)/i;
+
+/**
+ * An error from a wallet that was already asked to pay. Unclear ones become
+ * an UnclearAnswerError; a clear refusal comes back as it was. Never use it
+ * for a step before the send: that one can safely be tried again.
+ */
+export function errorAfterSend(err: unknown): unknown {
+  return UNCLEAR.test(errorText(err)) ? new UnclearAnswerError(err) : err;
+}
+
+function errorText(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  const { message, variant } = (err ?? {}) as { message?: unknown; variant?: unknown };
+  return String(message ?? variant ?? err ?? '');
+}
+
+/** The wallet's own error code, when the error carries one. */
+function errorCode(err: unknown): string | undefined {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'string' && code ? code : undefined;
+}
+
+/**
+ * An error thrown mid-payment. After a timeout or an unclear answer the
+ * payment may still go through, so it's pending, never failed. The wallet's
+ * own error code (as the NWC client sets it) rides along.
  */
 export function fromError(err: unknown): PaymentResult {
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  const raw = (err as { code?: unknown } | null)?.code;
-  const code = typeof raw === 'string' && raw ? { code: raw } : {};
-  if (/timed? ?out|timeout/i.test(msg)) return { ...pending(), ...code };
+  const msg = errorText(err);
+  const raw = errorCode(err);
+  const code = raw ? { code: raw } : {};
+  if (err instanceof UnclearAnswerError || /timed? ?out|timeout/i.test(msg)) {
+    return { ...pending(), ...code };
+  }
   return { ...failed(msg || 'Payment failed'), ...code };
 }
