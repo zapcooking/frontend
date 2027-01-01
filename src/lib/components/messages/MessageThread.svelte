@@ -5,6 +5,7 @@
   import { sendDirectMessage, sendNip04DirectMessage } from '$lib/nip17';
   import { createDmProtocol } from '$lib/dmProtocol';
   import MessageBubble from './MessageBubble.svelte';
+  import OwnCopyNotice from './OwnCopyNotice.svelte';
   import CustomAvatar from '../../../components/CustomAvatar.svelte';
   import CustomName from '../../../components/CustomName.svelte';
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
@@ -135,6 +136,7 @@
           created_at={msg.created_at}
           protocol={msg.protocol}
         />
+        <OwnCopyNotice messageId={msg.id} />
       {/each}
     {/if}
   </div>
