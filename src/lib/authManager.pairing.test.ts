@@ -95,6 +95,8 @@ let relay: SignerRelay;
 let app: SignerApp;
 let ndk: NDK;
 let auth: AuthManager;
+/** What a test started and may leave running. */
+let timers: { mock: { results: { value: unknown }[] } };
 
 const settle = (ms = 150) => new Promise((r) => setTimeout(r, ms));
 const until = (check: () => void) => vi.waitFor(check, { timeout: 4000 });
@@ -153,6 +155,7 @@ beforeEach(() => {
   for (const level of ['log', 'warn', 'error'] as const) {
     vi.spyOn(console, level).mockImplementation(() => {});
   }
+  timers = vi.spyOn(globalThis, 'setTimeout');
   relay = new SignerRelay();
   app = new SignerApp(relay);
   ndk = new NDK({ explicitRelayUrls: [relay.url], enableOutboxModel: false });
@@ -161,6 +164,9 @@ beforeEach(() => {
 afterEach(() => {
   localStorage.removeItem(PENDING);
   relay.close();
+  // A pairing checks on itself after 2 seconds. Left running, that would read the next
+  // test's pairing, and forget it if that test had moved the clock past five minutes.
+  for (const { value } of timers.mock.results) clearTimeout(value as NodeJS.Timeout);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
