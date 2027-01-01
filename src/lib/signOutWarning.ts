@@ -108,10 +108,11 @@ const phraseOwner = () =>
 
 export async function okToSignOut(): Promise<boolean> {
   const owner = phraseOwner();
-  const hasPhrase = !!owner && hasSavedPhrase(owner);
+  // Looked up each time: one may be saved while a question is open, also in another tab.
+  const hasPhrase = () => !!owner && hasSavedPhrase(owner);
   const [posts, left] = await Promise.all([countPosts(), kitchenLeft()]);
   const nothingUnsent = !posts && !left.unsaved.length && !left.unopened;
-  if (nothingUnsent && !hasPhrase) return true;
+  if (nothingUnsent && !hasPhrase()) return true;
   const loaded = left.unsaved.length ? await Promise.all(KITCHEN_KINDS.map(loadStore)) : [];
   const stores = loaded.flatMap((store) => store ?? []);
   const account = get(userPublickey);
@@ -121,7 +122,7 @@ export async function okToSignOut(): Promise<boolean> {
     const stops: (() => void)[] = [];
 
     function answer(signOut: boolean): void {
-      if (signOut && hasPhrase && get(signOutWarning)?.step !== 'wallet') void askAboutWallet();
+      if (signOut && get(signOutWarning)?.step !== 'wallet' && hasPhrase()) void askAboutWallet();
       else close(signOut);
     }
 
