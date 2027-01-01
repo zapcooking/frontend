@@ -317,16 +317,22 @@ describe('a Spark recovery phrase saved here', () => {
     expect(get(signOutWarning)).toBe(null);
   });
 
-  it('staying signed in during the check: a late answer signs nobody out', async () => {
-    let found = (_yes: boolean) => {};
-    h.backedUp.mockReturnValue(new Promise((r) => (found = r)));
-    const asked = signOut();
-    await reaches('checking');
-    question().answer(false);
-    await vi.waitFor(() => expect(asked.result).toBe(false));
-    found(true);
-    await settle();
-    expect([asked.result, get(signOutWarning)]).toEqual([false, null]);
+  it('staying signed in during the check: a late answer changes nothing', async () => {
+    for (const late of [true, false]) {
+      planner.unsent.mockResolvedValue(UNSAVED);
+      let found = (_yes: boolean) => {};
+      h.backedUp.mockReturnValue(new Promise((r) => (found = r)));
+      const asked = signOut();
+      await reaches('ask');
+      question().answer(true);
+      expect(step()).toBe('checking');
+      question().answer(false);
+      await vi.waitFor(() => expect(asked.result).toBe(false));
+      found(late);
+      await settle();
+      expect([asked.result, get(signOutWarning)]).toEqual([false, null]);
+      expect(planner.clear).not.toHaveBeenCalled();
+    }
   });
 
   it('unsent posts: the wallet question comes after that one', async () => {
