@@ -90,6 +90,7 @@
   import { finishLine, type ExploreState } from '$lib/freshFeed/finishLine';
   import { SPECIALS } from '$lib/freshFeed/specialsConfig';
   import FreshPostCard from './FreshPostCard.svelte';
+  import SendingPosts from './SendingPosts.svelte';
   import FreshReportModal from './FreshReportModal.svelte';
   import { hiddenPosts } from '$lib/deletedPosts';
   import { hiddenListReady } from '$lib/hiddenListClient';
@@ -1803,6 +1804,7 @@
         </div>
       </div>
     {:else}
+      <SendingPosts arrived={posts.map((p) => p.raw)} />
       {#if shown.length === 0 && end !== 'more' && !reachedFloor}
         <div class="py-12 text-center">
           <div class="max-w-sm mx-auto space-y-6" style="color: var(--color-caption)">

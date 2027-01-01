@@ -21,6 +21,7 @@
   import { judgeReplies, nspamHiddenAuthors } from '$lib/nspam/spamFilter';
   import {
     replyDraftsStore,
+    replyPublishingStore,
     replyDraftResumeTarget,
     prunePublishedReplyDrafts
   } from '$lib/replyDraftStore';
@@ -33,6 +34,8 @@
   import NoteActionBar from '../../components/NoteActionBar.svelte';
   import NoteReactionPills from '../../components/NoteReactionPills.svelte';
   import ThreadRow from '../../components/comments/ThreadRow.svelte';
+  import SendingPosts from '../../components/SendingPosts.svelte';
+  import { sendingPosts } from '$lib/stores/sendingPosts';
   import SubReplyList from '../../components/comments/SubReplyList.svelte';
   import { buildReplyTree, getReplyParentId, getThreadRootId } from '$lib/thread/replyParent';
   import { splitThreadByFocus } from '$lib/thread/threadScope';
@@ -811,7 +814,8 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
     // Narrowing doesn't survive into the find() callback for the mutable
     // `event` binding — read it into a const first.
     const current = event;
-    if (!current) return '';
+    // On its way out, it's shown among the replies instead.
+    if (!current || $replyPublishingStore.has(current.id)) return '';
     return (
       $replyDraftsStore.find(
         (d) => d.targetId === current.id && d.pubkey === $userPublickey
@@ -1250,7 +1254,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
           {/each}
         </div>
       {:else if directReplies.length === 0}
-        {#if isTopLevelFocus}
+        {#if isTopLevelFocus && !$sendingPosts.some((p) => p.targetId === event?.id)}
           <!-- The empty-state nudge only makes sense on a top-level post.
                When the focused note is itself a reply, an empty reply list
                is normal — stay quiet instead of nudging. -->
@@ -1284,6 +1288,10 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
             />
           {/each}
         </div>
+      {/if}
+
+      {#if event}
+        <SendingPosts targets={[event.id]} arrived={replies} />
       {/if}
 
       <!-- Reply affordance for reply-focused views (top-level notes have
