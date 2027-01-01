@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { get, type Writable } from 'svelte/store';
 
 /** Accounts taking turns on one browser, with the real clean-up and wallet list. */
@@ -7,8 +7,13 @@ vi.mock('$lib/nostr', async () => {
   const { writable } = await import('svelte/store');
   return { ndk: writable({}), ndkReady: Promise.resolve(), userPublickey: writable('') };
 });
+const signer = vi.hoisted(() => ({ ready: false, answer: () => {} }));
 vi.mock('$lib/encryptionService', () => ({
-  canCreateNostrBackup: () => false,
+  canCreateNostrBackup: () => signer.ready,
+  encrypt: (_to: string, text: string) =>
+    new Promise((resolve) => {
+      signer.answer = () => resolve({ ciphertext: `sealed ${text.length}`, method: 'nip44' });
+    }),
   getNostrBackupBlocker: () => null
 }));
 vi.mock('$lib/keptChanges', () => ({ deleteKept: async () => {} }));
@@ -42,8 +47,20 @@ async function addSpark(pubkey: string, id: string) {
 }
 const ids = () => get(list.wallets).map((w) => w.data);
 
-beforeEach(async () => {
+/** The page loads, with what's saved. */
+async function load() {
+  account?.set('');
   vi.resetModules();
+  account = (await import('$lib/nostr')).userPublickey;
+  cleanup = await import('$lib/sessionCleanup');
+  list = await import('$lib/wallet/walletStore');
+  offer = (await import('./offerKeptWallet')).offerKeptWallet;
+  await settle();
+}
+
+afterEach(() => account.set(''));
+beforeEach(async () => {
+  signer.ready = false;
   disk = new Map();
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => disk.get(k) ?? null,
@@ -54,11 +71,7 @@ beforeEach(async () => {
       return disk.size;
     }
   });
-  account = (await import('$lib/nostr')).userPublickey;
-  cleanup = await import('$lib/sessionCleanup');
-  list = await import('$lib/wallet/walletStore');
-  offer = (await import('./offerKeptWallet')).offerKeptWallet;
-  await settle();
+  await load();
   await signIn(ANNA);
 });
 
@@ -160,12 +173,63 @@ it('an old tab signed out meanwhile and emptied the saved list: still offered ne
   offer(ANNA, { restored: true });
   expect(ids()).toEqual(['anna-1']);
   expect(cleanup.getKeptWallet(ANNA)?.data).toBe('anna-1');
-  // After a reload it doesn't.
-  list.wallets.set([]);
-  await settle();
-  offer(ANNA);
-  await settle();
+  await load();
+  expect(ids()).toEqual([]);
+  await signIn(ANNA);
   expect(ids()).toEqual(['anna-1']);
   offer(ANNA, { restored: true });
   expect(cleanup.getKeptWallet(ANNA)).toBe(null);
+});
+
+const CONNECTION = 'nostr+walletconnect://made-up';
+/** She comes back, and saving the list waits for her signer to seal the other wallet. */
+async function backWithSlowSigner() {
+  await addSpark(ANNA, 'anna-1');
+  list.setActiveWallet(list.addWallet(3, 'NWC', CONNECTION).id);
+  await settle();
+  await signIn(BEN);
+  signer.ready = true;
+  await signIn(ANNA);
+  list.addWallet(3, 'NWC', CONNECTION);
+  offer(ANNA, { restored: true });
+  await settle();
+  expect(ids()).toEqual([CONNECTION, 'anna-1']);
+  expect(disk.get('zapcooking_wallets')).not.toContain('anna-1');
+}
+const later = () => new Promise((r) => setTimeout(r, 600));
+
+it('the saved list still waits for the signer: kept until the wallet is in it', async () => {
+  await backWithSlowSigner();
+  await later();
+  expect(cleanup.getKeptWallet(ANNA)?.data).toBe('anna-1');
+  signer.answer();
+  await later();
+  expect(disk.get('zapcooking_wallets')).toContain('anna-1');
+  expect(cleanup.getKeptWallet(ANNA)).toBe(null);
+});
+
+it('removed again while the list waits: does not come back', async () => {
+  await backWithSlowSigner();
+  list.removeWallet(get(list.wallets)[1].id);
+  await later();
+  expect(cleanup.getKeptWallet(ANNA)).toBe(null);
+});
+
+it('someone else signs in while the list waits: stays kept for her', async () => {
+  await backWithSlowSigner();
+  await signIn(BEN);
+  await later();
+  expect(ids()).toEqual([]);
+  expect(cleanup.getKeptWallet(ANNA)?.data).toBe('anna-1');
+});
+
+it('an old tab takes nothing for saved that someone else saved in another', async () => {
+  await backWithSlowSigner();
+  const tabs = await import('$lib/otherTabAccount');
+  tabs.noteTabAccount(ANNA);
+  disk.set('nostrcooking_loggedInPublicKey', BEN);
+  disk.set('zapcooking_wallets', JSON.stringify([{ id: 9, kind: 4, name: 'S', data: 'ben-1' }]));
+  tabs.checkStoredAccount();
+  await later();
+  expect(cleanup.getKeptWallet(ANNA)?.data).toBe('anna-1');
 });
