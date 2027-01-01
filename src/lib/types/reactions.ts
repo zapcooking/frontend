@@ -14,6 +14,8 @@ export type TargetType = 'note' | 'recipe' | 'comment';
 // A single reaction group (one emoji type with count)
 export interface ReactionGroup {
   emoji: string;
+  /** The picture, when `emoji` is a custom one's `:shortcode:` (NIP-30). */
+  url?: string;
   count: number;
   userReacted: boolean;
 }
@@ -22,7 +24,7 @@ export interface ReactionGroup {
 export interface AggregatedReactions {
   groups: ReactionGroup[];
   totalCount: number;
-  userReactions: Set<string>; // emojis the current user has reacted with
+  userReactions: Set<string>; // what the current user reacted with, by `reactionKey`
 }
 
 // Reaction event (kind 7)

@@ -22,9 +22,9 @@ export interface AdvancedSearchForm {
   author: string | null;
 }
 
-/** True when any word of any field is a secret key; nothing may be sent then. */
+/** True when any field holds a secret key; nothing may be sent then. */
 export function containsSecretKey(...fields: string[]): boolean {
-  return fields.some((field) => field.split(/[\s,]+/).some(isSecretKeyInput));
+  return fields.some(isSecretKeyInput);
 }
 
 /** Date input (yyyy-mm-dd) → unix seconds at local midnight/end of day. */

@@ -567,8 +567,8 @@
     font-weight: 500;
     padding: 0.25rem 0.55rem;
     border-radius: 9999px;
-    background: rgba(34, 197, 94, 0.1);
-    color: #22c55e;
+    background: color-mix(in srgb, var(--color-nourish) 10%, transparent);
+    color: var(--color-nourish);
     white-space: nowrap;
   }
 
@@ -671,7 +671,7 @@
     align-items: flex-start;
     gap: 0.5rem;
     padding-left: 0.75rem;
-    border-left: 2px solid rgba(34, 197, 94, 0.22);
+    border-left: 2px solid color-mix(in srgb, var(--color-nourish) 28%, transparent);
     flex-wrap: wrap;
   }
   .nr-upgrade-text {
@@ -690,8 +690,8 @@
     font-weight: 600;
     padding: 0.12rem 0.45rem;
     border-radius: 9999px;
-    background: rgba(34, 197, 94, 0.1);
-    color: #4ade80;
+    background: color-mix(in srgb, var(--color-nourish) 10%, transparent);
+    color: var(--color-nourish);
     white-space: nowrap;
     flex-shrink: 0;
     align-self: flex-start;

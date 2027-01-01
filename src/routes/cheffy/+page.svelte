@@ -72,6 +72,7 @@
     SCAN_ERROR_LINE,
     pickLine,
     looksLikeStructuredRecipe,
+    trimCheffyHistory,
     consumeCheffyPrompt
   } from '$lib/cheffy';
   import ShareIcon from 'phosphor-svelte/lib/Share';
@@ -428,11 +429,12 @@
       // A one-time request earlier in this chat ("for 6 tonight") keeps winning
       // over the saved value until the chat is cleared.
       const kitchenProfile = cheffyProfileForRequest(promptForApi, mode, earlier);
+      const isExperience = !hasMembership;
       const bodyString = JSON.stringify({
         prompt: promptForApi,
         mode,
-        messages: apiHistory,
-        ...(!hasMembership ? { experience: true, trialRequestId } : {}),
+        messages: trimCheffyHistory(apiHistory, { isExperience }),
+        ...(isExperience ? { experience: true, trialRequestId } : {}),
         ...(kitchenProfile ? { kitchenProfile } : {})
       });
       if (!$userPublickey) throw new Error('Sign in to use your free Cheffy messages.');

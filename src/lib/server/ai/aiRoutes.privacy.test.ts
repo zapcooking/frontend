@@ -21,6 +21,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { inspect } from 'node:util';
 import {
+  RECIPE_FETCH_RELAYS,
+  STORED_SCORE_RELAYS
+} from '../../nourish/nourishRecipe.server';
+import {
   ALL_MARKERS,
   FAILURE_MODES,
   FEATURE_CASES,
@@ -70,6 +74,7 @@ beforeEach(() => {
   captureConsole();
   fetchSpy.mockReset();
   vi.stubGlobal('fetch', fetchSpy);
+  vi.stubGlobal('WebSocket', FakeRelaySocket);
   mocks.verifyNip98.mockReset().mockResolvedValue({ ok: true, pubkey: MARK.pubkey });
   mocks.hasActiveMembership.mockReset().mockResolvedValue(true);
   mocks.checkMembership.mockReset().mockResolvedValue({ state: 'active', found: true });
@@ -297,9 +302,11 @@ describe('meal-plan json_schema fallback (the one deliberate second call)', () =
 
 // ─── Logging paths beyond the model call ──────────────────────────────
 
-/** A relay that accepts every EVENT (and AUTH) with OK — no network. */
+/** A relay that answers REQ with EOSE and accepts every EVENT (and AUTH) with OK — no network. */
 class FakeRelaySocket {
+  static readonly OPEN = 1;
   static urls: string[] = [];
+  readyState = 1;
   onopen: (() => void) | null = null;
   onmessage: ((msg: { data: string }) => void) | null = null;
   onerror: (() => void) | null = null;
@@ -310,7 +317,9 @@ class FakeRelaySocket {
   }
   send(raw: string) {
     const [type, payload] = JSON.parse(raw);
-    if (type === 'EVENT' || type === 'AUTH') {
+    if (type === 'REQ') {
+      queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(['EOSE', payload]) }));
+    } else if (type === 'EVENT' || type === 'AUTH') {
       queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(['OK', payload.id, true, '']) }));
     }
   }
@@ -404,6 +413,27 @@ describe('Nourish publishing: the real publisher, mocked relay I/O', () => {
   });
 
   it('publisher failure (relay socket throws) logs no identifiers or exception text', async () => {
+    const prePublishSockets = STORED_SCORE_RELAYS.length + RECIPE_FETCH_RELAYS.length;
+    let socketsOpened = 0;
+    vi.stubGlobal(
+      'WebSocket',
+      class extends FakeRelaySocket {
+        constructor(url: string) {
+          socketsOpened += 1;
+          // Let pre-score lookup sockets complete with EOSE, then fail publish sockets.
+          if (socketsOpened > prePublishSockets) {
+            throw new Error(`connect failed ${url} ${MARK.recipeId}`);
+          }
+          super(url);
+        }
+      }
+    );
+    const res = await post(scoreCase.load, 'https://zap.cooking/api/nourish');
+    expect(res.status).toBe(200); // publish is best-effort on the user route
+    expectNoMarkersLogged();
+  });
+
+  it('stored-score read failure (relay socket throws) returns 503 and logs no identifiers or exception text', async () => {
     vi.stubGlobal(
       'WebSocket',
       class {
@@ -413,7 +443,7 @@ describe('Nourish publishing: the real publisher, mocked relay I/O', () => {
       }
     );
     const res = await post(scoreCase.load, 'https://zap.cooking/api/nourish');
-    expect(res.status).toBe(200); // publish is best-effort on the user route
+    expect(res.status).toBe(503);
     expectNoMarkersLogged();
   });
 });

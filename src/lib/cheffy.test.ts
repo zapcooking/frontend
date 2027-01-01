@@ -8,6 +8,10 @@ import {
   consumeCheffyPrompt,
   CHEFFY_PROMPT_KEY,
   CHEFFY_PROMPT_MAX_AGE_MS,
+  CHEFFY_MAX_HISTORY_TURNS,
+  CHEFFY_EXPERIENCE_MAX_HISTORY,
+  CHEFFY_MAX_HISTORY_MESSAGE_CHARS,
+  trimCheffyHistory,
   photoFormatLine
 } from './cheffy';
 
@@ -199,4 +203,46 @@ describe('the Cheffy photo inputs gate on bytes, not on file.type', () => {
       }
     });
   }
+});
+
+describe('trimCheffyHistory (Sous correction #2: both chat pages match server history window)', () => {
+  it('trims a 40-exchange chat to 12 messages for members and 6 for free accounts, capping each at 4,000 chars', () => {
+    const fortyExchanges = Array.from({ length: 80 }, (_, i) => ({
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: `${i}:${'a'.repeat(4500)}`
+    }));
+
+    const member = trimCheffyHistory(fortyExchanges);
+    expect(member).toHaveLength(CHEFFY_MAX_HISTORY_TURNS);
+    expect(member[0].content.startsWith('68:')).toBe(true);
+    expect(member[11].content.startsWith('79:')).toBe(true);
+    expect(member.every((m) => m.content.length === CHEFFY_MAX_HISTORY_MESSAGE_CHARS)).toBe(true);
+
+    const free = trimCheffyHistory(fortyExchanges, { isExperience: true });
+    expect(free).toHaveLength(CHEFFY_EXPERIENCE_MAX_HISTORY);
+    expect(free[0].content.startsWith('74:')).toBe(true);
+    expect(free[5].content.startsWith('79:')).toBe(true);
+    expect(free.every((m) => m.content.length === CHEFFY_MAX_HISTORY_MESSAGE_CHARS)).toBe(true);
+  });
+
+  it('drops blank and invalid entries before taking the tail window', () => {
+    const out = trimCheffyHistory([
+      { role: 'user', content: 'keep 1' },
+      { role: 'system', content: 'drop system' },
+      { role: 'assistant', content: '   ' },
+      null,
+      { role: 'assistant', content: 'keep 2' }
+    ]);
+    expect(out).toEqual([
+      { role: 'user', content: 'keep 1' },
+      { role: 'assistant', content: 'keep 2' }
+    ]);
+  });
+
+  it('both website chat senders trim outgoing messages via trimCheffyHistory', () => {
+    for (const file of ['src/lib/stores/cheffyChat.ts', 'src/routes/cheffy/+page.svelte']) {
+      const source = readFileSync(file, 'utf8');
+      expect(source, file).toContain('messages: trimCheffyHistory(apiHistory, { isExperience })');
+    }
+  });
 });

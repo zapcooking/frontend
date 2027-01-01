@@ -240,6 +240,10 @@ describe('nobody knows what happened', () => {
         description: ONCHAIN_PENDING_TITLE
       }
     ]);
+    await press('Back to wallet');
+    expect(text()).toContain('Still pending');
+    expect(text()).not.toContain('Sending payment...');
+    await press('Send');
     await enter();
     expect(button('Get Fee Quote')).toBeUndefined();
     expect(button(NEW)).toBeUndefined();
@@ -351,6 +355,14 @@ describe('nobody knows what happened', () => {
     expect(rows()).toEqual([]);
     expect(text()).not.toContain(ONCHAIN_PENDING_TITLE);
   });
+});
+
+it('any other pending payment in the history is being sent', async () => {
+  const row = { id: 'x', walletId: 1, type: 'outgoing', amount: 5, status: 'pending' };
+  pendingTransactions.set([row] as never);
+  await settle();
+  expect(text()).toContain('Sending payment...');
+  expect(text()).not.toContain('Still pending');
 });
 
 it('a payment that never started: a new one after an hour and two checks', async () => {

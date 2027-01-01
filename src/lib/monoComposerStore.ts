@@ -131,7 +131,7 @@ export function openMonoRestored(restore: ComposerRestore) {
   monoReplyContext.set(null);
   monoRestore.set(restore);
   monoRelayMode.set(restore.relayMode);
-  monoComposerTab.set(restore.poll || restore.zapPoll ? 'polls' : 'notes');
+  monoComposerTab.set(restore.poll ? 'polls' : 'notes');
 }
 
 export function openMonoAt(preset: MonoSchedulePreset) {

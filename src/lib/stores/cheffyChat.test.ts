@@ -326,4 +326,27 @@ describe('turn hygiene', () => {
     expect(get(cheffyThread)).toHaveLength(0);
     expect(mocks.revoked).toContain(preview);
   });
+
+  it('trims a 40-exchange long chat to the 12-message / 4,000-char window (Sous correction #2)', async () => {
+    const longText = 'x'.repeat(4500);
+    const fortyExchanges = Array.from({ length: 80 }, (_, i) => ({
+      id: `m-${i}`,
+      role: i % 2 === 0 ? ('user' as const) : ('cheffy' as const),
+      content: `${i}:${longText}`,
+      kind: 'text' as const
+    }));
+    cheffyThread.set(fortyExchanges);
+
+    await sendCheffy('What next?');
+
+    const rawBody = fetchMock.mock.calls[0][1].body as string;
+    const sent = JSON.parse(rawBody);
+    expect(sent.messages).toHaveLength(12);
+    expect(sent.messages[0].content.startsWith('68:')).toBe(true);
+    expect(sent.messages[11].content.startsWith('79:')).toBe(true);
+    for (const msg of sent.messages) {
+      expect(msg.content.length).toBe(4000);
+    }
+    expect(new TextEncoder().encode(rawBody).byteLength).toBeLessThan(256 * 1024);
+  });
 });

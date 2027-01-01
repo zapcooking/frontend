@@ -92,6 +92,15 @@ describe('landing URL import enhancement', () => {
     expect(ui.storage.get('input')).toBe(ui.input.value);
     expect(ui.assign).not.toHaveBeenCalled();
     expect(ui.button.disabled).toBe(false);
+
+    const noRecipe = setup(
+      { success: false, code: 'NO_RECIPE_FOUND', error: 'raw detail' },
+      false,
+      400
+    );
+    await noRecipe.submit();
+    expect(noRecipe.status.textContent).toBe(EXTRACT_ERROR_FALLBACK.NO_RECIPE_FOUND);
+    expect(noRecipe.assign).not.toHaveBeenCalled();
   });
   it('handles rate limits and unknown errors without leaking raw text', async () => {
     const limited = setup({ error: 'rate_limited' }, false, 429);

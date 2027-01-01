@@ -271,5 +271,55 @@ describe('theme palette contrast', () => {
           4.5
         );
       });
+
+      it(`${style.value} ${dark}: Nourish tokens pass WCAG AA on every surface and 10% tinted pill`, () => {
+        const values = palette(style.value, isDark);
+        const token = (name: string) => rgba(resolve(`var(--color-${name})`, values));
+        const nourish = token('nourish');
+        const nourishMid = token('nourish-mid');
+
+        for (const surface of ['bg-primary', 'bg-secondary', 'input-bg', 'card-sunken']) {
+          const backdrop = token(surface);
+          expect(contrast(nourish, backdrop), `nourish on ${surface}`).toBeGreaterThanOrEqual(4.5);
+        }
+        for (const surface of ['bg-primary', 'bg-secondary', 'input-bg']) {
+          const backdrop = token(surface);
+          const pill = over({ ...nourish, a: 0.1 }, backdrop);
+          expect(contrast(nourish, pill), `nourish on 10% pill over ${surface}`).toBeGreaterThanOrEqual(
+            4.5
+          );
+        }
+        for (const surface of ['bg-primary', 'bg-secondary', 'input-bg']) {
+          const backdrop = token(surface);
+          expect(
+            contrast(over(nourishMid, backdrop), backdrop),
+            `nourish-mid on ${surface}`
+          ).toBeGreaterThanOrEqual(3);
+        }
+
+        // Profile glow/highlight follow --color-primary across every theme (no legacy purple override).
+        expect(token('profile-glow')).toEqual(token('primary'));
+        expect(token('profile-highlight')).toEqual(token('primary'));
+      });
     }
+
+  it('Nourish fallback media blocks and low-tier tiles stay aligned with Pattern A', () => {
+    const css = readFileSync(fileURLToPath(new URL('./themes/palettes.css', import.meta.url)), 'utf8');
+    const darkMedia = css.match(/@media screen and \(prefers-color-scheme: dark\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+    expect(darkMedia).toContain('--color-nourish: #3ee0a5;');
+    expect(darkMedia).toContain('--color-nourish-mid: #2ab887;');
+    expect(darkMedia).not.toContain('#c084fc');
+
+    const printMedia = css.match(/@media print\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+    expect(printMedia).toContain('--color-nourish: #0b664e;');
+    expect(printMedia).toContain('--color-nourish-mid: #108565;');
+
+    const tile = readFileSync(
+      fileURLToPath(new URL('../components/nourish/NourishDimensionTile.svelte', import.meta.url)),
+      'utf8'
+    );
+    expect(tile).not.toMatch(/#(22c55e|4ade80|86efac)/i);
+    expect(tile).toMatch(/\.tile\.tile-light\.expanded\s*\{[^}]*border-color:\s*var\(--color-caption\)/);
+    expect(tile).toMatch(/\.tile-light\s+\.tile-score\s*\{[^}]*color:\s*var\(--color-text-secondary\)/);
+  });
 });

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import fixture from '../../test/fixtures/pow-prs.json';
+import { isPublicPowRepo } from './config';
 import { rollup, zonedDate } from './rollup';
-import type { PrRecord } from './types';
+import type { PrRecord, PublicPrRecord } from './types';
 
 const records = fixture.records as PrRecord[];
 // Mar 11 ET, mid-morning; nothing has merged "today".
@@ -31,7 +32,7 @@ describe('rollup', () => {
 
   it('drops non-allowlisted repos, pre-START merges and duplicate ids', () => {
     expect(s.totals.prs).toBe(12);
-    expect(s.recent.map((r) => r.id)).not.toContain('mr-9');
+    expect(s.recent.map((r) => r.id)).not.toContain('so-9');
     expect(s.recent.map((r) => r.id)).not.toContain('fe-0');
   });
 
@@ -51,7 +52,15 @@ describe('rollup', () => {
     expect(s.byRepo.frontend).toMatchObject({ prs: 7, countedAdditions: 255 });
     expect(s.byRepo.zap_cooking_android).toMatchObject({ prs: 3, countedAdditions: 35 });
     expect(s.byRepo.zapcooking_ios).toMatchObject({ prs: 2, countedAdditions: 19 });
-    expect(Object.keys(s.byRepo)).toEqual(['frontend', 'zap_cooking_android', 'zapcooking_ios']);
+    expect(s.byRepo['member-relay']).toMatchObject({ prs: 0, countedAdditions: 0 });
+    expect(s.byRepo['feed-relay']).toMatchObject({ prs: 0, countedAdditions: 0 });
+    expect(Object.keys(s.byRepo)).toEqual([
+      'frontend',
+      'zap_cooking_android',
+      'zapcooking_ios',
+      'member-relay',
+      'feed-relay'
+    ]);
   });
 
   it('buckets days in Eastern time', () => {
@@ -81,7 +90,9 @@ describe('rollup', () => {
     expect(s.monthly[2].byRepo).toEqual({
       frontend: 0,
       zap_cooking_android: 2,
-      zapcooking_ios: 1
+      zapcooking_ios: 1,
+      'member-relay': 0,
+      'feed-relay': 0
     });
     expect(s.monthly.reduce((n, m) => n + m.prs, 0)).toBe(s.totals.prs);
   });
@@ -129,5 +140,88 @@ describe('rollup', () => {
       mergedAt: `2026-02-${String(i % 28 + 1).padStart(2, '0')}T12:00:00Z`
     }));
     expect(rollup(many, NOW).recent).toHaveLength(20);
+  });
+
+  it('counts member-relay and feed-relay in totals, daily, monthly and streak, but excludes them from recent', () => {
+    // 25 relay merges ALL newer than the public merges, including one on Mar 11 (today)
+    // and one bridging the Jan 13 gap to test streak inclusion.
+    const relays: PrRecord[] = [
+      {
+        id: 'mr-gap',
+        repo: 'member-relay',
+        author: 'spe1020',
+        mergedAt: '2026-01-13T15:00:00Z',
+        additions: 100,
+        deletions: 10,
+        countedAdditions: 80,
+        countedDeletions: 10
+      },
+      ...Array.from({ length: 24 }, (_, i) => ({
+        id: `relay-new-${i}`,
+        repo: (i % 2 === 0 ? 'member-relay' : 'feed-relay') as 'member-relay' | 'feed-relay',
+        author: 'dmnyc',
+        mergedAt: `2026-03-11T12:${String(i).padStart(2, '0')}:00Z`,
+        additions: 10,
+        deletions: 2,
+        countedAdditions: 10,
+        countedDeletions: 2
+      }))
+    ];
+    // Include 22 public merges on one day so we verify recent still fills all 20 public slots without altering the longest streak.
+    const basePublic = records.find((r): r is PublicPrRecord => isPublicPowRepo(r.repo))!;
+    const publics: PrRecord[] = Array.from({ length: 22 }, (_, i) => ({
+      ...basePublic,
+      id: `pub-${i}`,
+      repo: 'frontend' as const,
+      mergedAt: `2026-02-10T12:${String(i).padStart(2, '0')}:00Z`
+    }));
+
+    const out = rollup([...records, ...publics, ...relays], NOW);
+    expect(out.totals.prs).toBe(12 + 22 + 25);
+    expect(out.byRepo['member-relay'].prs).toBe(13);
+    expect(out.byRepo['feed-relay'].prs).toBe(12);
+    expect(out.daily['2026-03-11']).toEqual({ 'member-relay': 12, 'feed-relay': 12 });
+    expect(out.monthly[2].byRepo['member-relay']).toBe(12);
+    expect(out.monthly[2].byRepo['feed-relay']).toBe(12);
+    // Jan 13 relay merge bridges Jan 10-12 and Jan 14-17 into an 8-day streak.
+    expect(out.streak.longest).toBe(8);
+    expect(out.streak.current).toBe(3); // Mar 9, 10, 11
+    // "Recently shipped" still fills to 20 public merges even though 24 newest merges are relays.
+    expect(out.recent).toHaveLength(20);
+    expect(out.recent.every((r) => isPublicPowRepo(r.repo))).toBe(true);
+    expect(JSON.stringify(out.recent)).not.toContain('member-relay');
+    expect(JSON.stringify(out.recent)).not.toContain('feed-relay');
+    expect(out.contributors.reduce((n, c) => n + c.prs, 0)).toBe(out.totals.prs);
+  });
+
+  it('never leaks relay secret fields into the rolled-up summary even if dirty records enter rollup()', () => {
+    const dirtyRelay = {
+      id: 'mr-dirty',
+      repo: 'member-relay',
+      number: 7777,
+      title: 'SECRET_ROLLUP_TITLE',
+      url: 'https://github.com/zapcooking/member-relay/pull/7777',
+      labels: ['SECRET_ROLLUP_LABEL'],
+      branch: 'fix/secret-rollup-branch',
+      author: 'spe1020',
+      mergedAt: '2026-03-11T13:00:00Z',
+      additions: 5,
+      deletions: 1,
+      countedAdditions: 5,
+      countedDeletions: 1
+    } as unknown as PrRecord;
+    const out = rollup([...records, dirtyRelay], NOW);
+    const json = JSON.stringify(out);
+    for (const secret of [
+      'SECRET_ROLLUP_TITLE',
+      'https://github.com/zapcooking/member-relay/pull/7777',
+      '7777',
+      'SECRET_ROLLUP_LABEL',
+      'fix/secret-rollup-branch'
+    ]) {
+      expect(json).not.toContain(secret);
+    }
+    expect(out.byRepo['member-relay'].prs).toBe(1);
+    expect(out.recent.some((r) => r.id === 'mr-dirty')).toBe(false);
   });
 });

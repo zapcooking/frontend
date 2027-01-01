@@ -15,6 +15,7 @@ import { ndk, userPublickey } from '$lib/nostr';
 import { encrypt, decrypt, getBestEncryptionMethod } from '$lib/encryptionService';
 import { getAuthManager } from '$lib/authManager';
 import { chooseDmRelays, sameRelay } from '$lib/dmRelays';
+import { ownCopiesDone, saveOwnCopy } from '$lib/ownCopy';
 import { InboxRelay } from '$lib/inboxClient';
 import { inboxLogin } from '$lib/inboxLogin';
 import { generateSecretKey, getPublicKey, finalizeEvent, getEventHash, verifyEvent, type Event, type VerifiedEvent } from 'nostr-tools';
@@ -208,6 +209,33 @@ export const ACCOUNT_CHANGED =
 	"Your message wasn't sent because the signed-in account changed. " +
 	'Copy your message, then reload the page.';
 
+/** Shown when the login never answered a request to encrypt or sign. */
+export const LOGIN_SILENT =
+	"Your message wasn't sent because your login didn't answer. " +
+	'Check your extension or signer app, then try again.';
+
+/** Shown when the recipient's relays couldn't be looked up. */
+export const LOOKUP_SILENT =
+	"Your message wasn't sent because we couldn't look up where to deliver it. " +
+	'Check your connection, then try again.';
+
+/** For someone to find the request and approve it. Same as in $lib/signAs. */
+const ANSWER_MS = 60_000;
+const LOOKUP_MS = 20_000;
+/** A new message waits this long for the copy of the one before it. */
+const COPY_HEAD_START_MS = 5_000;
+
+/** `work`, or an error saying `message` after `ms`. A later answer is dropped. */
+function within<T>(ms: number, message: string, work: Promise<T>): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	return Promise.race([
+		work,
+		new Promise<never>((_, reject) => {
+			timer = setTimeout(() => reject(new Error(message)), ms);
+		})
+	]).finally(() => clearTimeout(timer));
+}
+
 /** Nothing goes out unless this tab is still signed in as the one who wrote it. */
 function assertSender(sender: string): void {
 	try {
@@ -226,7 +254,7 @@ function assertSender(sender: string): void {
  */
 async function signAsSender(event: NDKEvent, sender: string): Promise<void> {
 	assertSender(sender);
-	await event.sign();
+	await within(ANSWER_MS, LOGIN_SILENT, event.sign());
 	assertSender(sender);
 	// A plain copy: verifyEvent trusts an object that says it was checked before.
 	const signed = JSON.parse(JSON.stringify(event.rawEvent())) as Event;
@@ -237,8 +265,8 @@ async function signAsSender(event: NDKEvent, sender: string): Promise<void> {
  * Create a kind 13 seal: encrypts the rumor with NIP-44, signed by the sender.
  * Uses the NDK signer (works with NIP-07, NIP-46, nsec).
  *
- * encrypt() falls back to NIP-04 when the signer refuses NIP-44. A seal made
- * that way can't be opened and nobody gets an error, so it must never be sent.
+ * Only NIP-44 will do. A seal made with NIP-04 can't be opened and nobody gets
+ * an error, so it must never be sent, and there's no reason to ask for one.
  */
 async function createSeal(
 	rumor: Record<string, unknown>,
@@ -249,11 +277,22 @@ async function createSeal(
 	assertSender(sender);
 
 	// Encrypt the rumor JSON to the recipient using the sender's key
-	const sealed = await encrypt(recipientPubkey, JSON.stringify(rumor), 'nip44').catch((e) => {
+	let silent: Error | null = null;
+	const sealed = await within(
+		ANSWER_MS,
+		LOGIN_SILENT,
+		// A little longer than ours, so that silence isn't reported as a refusal.
+		encrypt(recipientPubkey, JSON.stringify(rumor), 'nip44', {
+			onlyNip44: true,
+			remoteMs: ANSWER_MS + 1_000
+		})
+	).catch((e) => {
 		console.warn('[NIP-17] Could not encrypt the seal:', e);
+		if (e?.message === LOGIN_SILENT) silent = e;
 		return null;
 	});
 	assertSender(sender);
+	if (silent) throw silent;
 	if (sealed?.method !== 'nip44') throw new Error(PRIVATE_FORMAT_FAILED);
 
 	const sealEvent = new NDKEvent(ndkInstance);
@@ -297,8 +336,8 @@ function createGiftWrap(
 
 /**
  * Full send pipeline: create rumor → seal → gift wrap → publish.
- * Sends a gift wrap to the recipient AND a self-copy to the sender's relays
- * so sent messages appear on the sender's other clients.
+ * Resolves once the message is delivered. The sender's own copy, which shows it
+ * on their other devices and after a reload, is made after that: see $lib/ownCopy.
  */
 export async function sendDirectMessage(
 	recipientPubkey: string,
@@ -314,6 +353,8 @@ export async function sendDirectMessage(
 	const { supported, reason } = isNip17Supported();
 	if (!supported) throw new Error(reason || 'NIP-17 not supported');
 
+	await ownCopiesDone(COPY_HEAD_START_MS);
+
 	// 1. Create the rumor (kind 14, unsigned)
 	const rumor = createRumor(senderPubkey, recipientPubkey, content, extraTags);
 
@@ -322,7 +363,11 @@ export async function sendDirectMessage(
 	const giftWrap = createGiftWrap(seal, recipientPubkey);
 
 	// 3. Resolve relay targets for recipient
-	const recipientRelays = await getRecipientRelays(ndkInstance, recipientPubkey);
+	const recipientRelays = await within(
+		LOOKUP_MS,
+		LOOKUP_SILENT,
+		getRecipientRelays(ndkInstance, recipientPubkey)
+	);
 
 	// 4. Publish gift wrap to recipient's relays
 	assertSender(senderPubkey);
@@ -330,17 +375,21 @@ export async function sendDirectMessage(
 	const relaySet = NDKRelaySet.fromRelayUrls(recipientRelays, ndkInstance, true);
 	await ndkEvent.publish(relaySet);
 
-	// 5. Self-copy: seal + gift wrap targeting the sender's own pubkey
-	try {
-		const selfSeal = await createSeal(rumor, senderPubkey);
-		const selfGiftWrap = createGiftWrap(selfSeal, senderPubkey);
-		const senderRelays = await getRecipientRelays(ndkInstance, senderPubkey);
+	// 5. Self-copy: seal + gift wrap targeting the sender's own pubkey. Not waited for.
+	let selfGiftWrap: VerifiedEvent | null = null;
+	void saveOwnCopy(rumor.id as string, senderPubkey, async () => {
+		// Kept for the next try, so the signer isn't asked twice for the same thing.
+		selfGiftWrap ??= createGiftWrap(await createSeal(rumor, senderPubkey), senderPubkey);
+		const senderRelays = await within(
+			LOOKUP_MS,
+			"Looking up the sender's relays timed out",
+			getRecipientRelays(ndkInstance, senderPubkey)
+		);
+		assertSender(senderPubkey);
 		const selfNdkEvent = new NDKEvent(ndkInstance, selfGiftWrap as any);
 		const selfRelaySet = NDKRelaySet.fromRelayUrls(senderRelays, ndkInstance, true);
 		await selfNdkEvent.publish(selfRelaySet);
-	} catch (e) {
-		console.warn('[NIP-17] Failed to publish self-copy (non-fatal):', e);
-	}
+	});
 
 	// Return the decrypted message for immediate local UI update
 	return {
@@ -627,8 +676,13 @@ export async function sendNip04DirectMessage(
 	if (!senderPubkey) throw new Error('Not logged in');
 	if (!content.trim()) throw new Error('Message cannot be empty');
 
+	await ownCopiesDone(COPY_HEAD_START_MS);
 	assertSender(senderPubkey);
-	const { ciphertext } = await encrypt(recipientPubkey, content, 'nip04');
+	const { ciphertext } = await within(
+		ANSWER_MS,
+		LOGIN_SILENT,
+		encrypt(recipientPubkey, content, 'nip04')
+	);
 
 	const event = new NDKEvent(ndkInstance);
 	event.kind = 4;

@@ -563,7 +563,8 @@ export function cheffyProfileForRequest(
   prompt: string,
   mode: CheffyProfileMode,
   /** The cook's earlier messages in this chat: a one-time request there keeps winning. */
-  earlierMessages: readonly string[] = []
+  earlierMessages: readonly string[] = [],
+  opts: { hasRecipeServings?: boolean } = {}
 ): CheffyProfilePayload | undefined {
   // Built from what is stored now: another tab may have forgotten a
   // preference or withdrawn consent since this one last looked.
@@ -574,7 +575,8 @@ export function cheffyProfileForRequest(
     prompt,
     mode,
     earlierMessages,
-    shareDietaryGoal: get(cheffySharesDietaryGoal)
+    shareDietaryGoal: get(cheffySharesDietaryGoal),
+    hasRecipeServings: opts.hasRecipeServings
   });
   return buildCheffyProfilePayload(profile, applies, swaps);
 }

@@ -12,22 +12,32 @@
    * composer is never covered.
    */
   import { onMount, onDestroy, tick } from 'svelte';
+  import { get } from 'svelte/store';
   import { browser } from '$app/environment';
   import { goto } from '$app/navigation';
   import { ndk, userPublickey } from '$lib/nostr';
+  import { getAuthManager } from '$lib/authManager';
+  import { requireAuth } from '$lib/auth/requireAuth';
+  import { loginOverlayOpen } from '$lib/stores/loginOverlay';
   import {
     membershipStatusMap,
     queueMembershipLookup,
     type MembershipStatus
   } from '$lib/stores/membershipStatus';
-  import { parseMarkdown, mentionNamesVersion } from '$lib/parser';
+  import { parseMarkdown, parseRecipeAnswerMarkdown, mentionNamesVersion } from '$lib/parser';
   import { PROMPT_PLACEHOLDERS, SCAN_ERROR_LINE } from '$lib/cheffy';
+  import {
+    buildRecipePrivacyDisclosure,
+    formatRecipeChipMeta
+  } from '$lib/cheffyRecipeContext';
   import { fileToBase64, preparePhoto } from '$lib/photoAsk';
   import { scanFridgePhoto } from '$lib/photoScan';
   import {
     cheffyOpen,
     cheffyThread,
     cheffyMemoryChange,
+    cheffyAttachedRecipe,
+    cheffyPendingSignInRecipe,
     cheffyLoading,
     cheffyDraft,
     cheffyAnnounce,
@@ -42,7 +52,9 @@
     askCheffyAboutPhoto,
     retryCheffy,
     startOverCheffy,
-    closeCheffy
+    closeCheffy,
+    detachCheffyRecipe,
+    completePendingRecipeSignIn
   } from '$lib/stores/cheffyChat';
   import { CHEFFY_TRIAL_LIMIT, CHEFFY_TRIAL_PROMPT_CHARS } from '$lib/cheffyTrial';
   import CheffyAvatar from './CheffyAvatar.svelte';
@@ -52,6 +64,8 @@
     CONTEXT_RECIPE,
     CONTEXT_GENERAL,
     PHOTO_ASK_SUGGESTIONS,
+    RECIPE_STEP_STARTERS,
+    RECIPE_PAGE_STARTERS,
     type CheffySuggestion
   } from './CheffySuggestionChips.svelte';
   import XIcon from 'phosphor-svelte/lib/X';
@@ -59,6 +73,7 @@
   import DotsThreeIcon from 'phosphor-svelte/lib/DotsThreeOutline';
   import PaperclipIcon from 'phosphor-svelte/lib/Paperclip';
   import PaperPlaneIcon from 'phosphor-svelte/lib/PaperPlaneTilt';
+  import WarningIcon from 'phosphor-svelte/lib/Warning';
   import RefreshIcon from './icons/RefreshIcon.svelte';
   import CameraIcon from 'phosphor-svelte/lib/Camera';
   import ImageIcon from 'phosphor-svelte/lib/Image';
@@ -105,9 +120,71 @@
     closeCheffy();
   }
 
+  let recipeSignInBusy = false;
+  async function signInForRecipe() {
+    if (recipeSignInBusy) return;
+    recipeSignInBusy = true;
+    try {
+      const ok = await requireAuth({
+        kind: 'cheffy',
+        reason: 'Sign in to ask about this recipe'
+      });
+      if (!ok) {
+        // Cancelled sign-in: leave them on the same step, still signed out.
+        closeCheffy();
+        return;
+      }
+      const account = get(userPublickey) || getAuthManager()?.getState()?.publicKey || '';
+      if (account) {
+        completePendingRecipeSignIn(account);
+      }
+    } finally {
+      recipeSignInBusy = false;
+    }
+  }
+
+  // ── Attached recipe state ──────────────────────────────────────
+  $: attachedRecipe = $cheffyAttachedRecipe;
+  $: hasAttachedRecipe = attachedRecipe !== null;
+  $: recipeWillSend = Boolean(
+    attachedRecipe && !attachedRecipe.tooLong && attachedRecipe.context && attachedPhoto === null
+  );
+  $: recipeHasServings = Boolean(recipeWillSend && attachedRecipe?.servings !== undefined);
+  $: recipeChipMeta = attachedRecipe
+    ? formatRecipeChipMeta({
+        activeStep: attachedRecipe.activeStep,
+        totalSteps: attachedRecipe.totalSteps,
+        servings: attachedRecipe.servings
+      })
+    : '';
+  $: recipeDisclosure =
+    recipeWillSend && attachedRecipe
+      ? buildRecipePrivacyDisclosure({
+          hasStep: attachedRecipe.activeStep !== undefined,
+          hasServings: attachedRecipe.servings !== undefined
+        })
+      : '';
+  $: recipeStarters =
+    attachedRecipe?.activeStep !== undefined ? RECIPE_STEP_STARTERS : RECIPE_PAGE_STARTERS;
+  $: showRecipeStarters = Boolean(
+    recipeWillSend && attachedRecipe && !attachedRecipe.hasAskedAboutThisRecipe && !$cheffyConversion
+  );
+  $: composerDescribedBy = recipeWillSend
+    ? 'cheffy-recipe-chip-summary cheffy-recipe-disclosure'
+    : hasAttachedRecipe
+      ? 'cheffy-recipe-chip-summary'
+      : undefined;
+
   // ── Layout mode ────────────────────────────────────────────────
-  let isDesktop = false; // ≥1024px → non-modal floating panel
-  $: isModal = !isDesktop;
+  let isDesktop1024 = browser ? window.matchMedia('(min-width: 1024px)').matches : false;
+  let isDesktop1280 = browser ? window.matchMedia('(min-width: 1280px)').matches : false;
+  let viewportHeight = browser ? (window.visualViewport?.height ?? window.innerHeight) : 900;
+  // Use the ≥1280px docked breakpoint both when a recipe is attached AND while
+  // awaiting same-page sign-in from a recipe/cooking step (Check 13).
+  $: hasRecipeLayout = hasAttachedRecipe || $cheffyPendingSignInRecipe !== null;
+  $: isDockedDesktop = hasRecipeLayout ? isDesktop1280 : isDesktop1024;
+  $: isModal = !isDockedDesktop;
+  $: isShortViewport = isModal && viewportHeight < 480;
 
   let dialogEl: HTMLDivElement;
   let listEl: HTMLDivElement;
@@ -116,9 +193,15 @@
   // ── Composer ───────────────────────────────────────────────────
   let placeholderIndex = 0;
   let placeholderTimer: ReturnType<typeof setInterval>;
-  // With a photo attached the composer is asking about it, so the
-  // rotating cooking placeholders would be misleading.
-  $: placeholder = attachedPhoto ? 'Ask about this photo…' : PROMPT_PLACEHOLDERS[placeholderIndex];
+  // With a photo or sendable recipe attached, freeze the placeholder so
+  // rotating prompts don't contradict what's attached.
+  $: placeholder = attachedPhoto
+    ? 'Ask about this photo…'
+    : recipeWillSend
+      ? attachedRecipe?.activeStep !== undefined
+        ? 'Ask about this step…'
+        : 'Ask about this recipe…'
+      : PROMPT_PLACEHOLDERS[placeholderIndex];
   // A photo alone is a valid send — the server fills in the question.
   $: canSend = ($cheffyDraft.trim().length > 0 || attachedPhoto !== null) && !$cheffyLoading;
 
@@ -126,10 +209,16 @@
     await tick();
     if (!composerEl) return;
     composerEl.style.height = 'auto';
-    composerEl.style.height = `${Math.min(composerEl.scrollHeight, 132)}px`;
+    // Check 14: below 480 px visible height, cap composer at 2 lines (~64 px).
+    const maxPx = isShortViewport ? 64 : 132;
+    const borderY = composerEl.offsetHeight - composerEl.clientHeight;
+    const naturalHeight = composerEl.scrollHeight + borderY;
+    composerEl.style.height = `${Math.min(naturalHeight, maxPx)}px`;
+    composerEl.style.overflowY = naturalHeight > maxPx ? 'auto' : 'hidden';
   }
   $: if (browser) {
     $cheffyDraft;
+    isShortViewport;
     autoSize();
   }
 
@@ -149,23 +238,32 @@
   }
 
   // ── Suggestions ────────────────────────────────────────────────
-  // `send` chips fire immediately; `populate` chips drop text into the
-  // composer for the user to finish (without clobbering an existing
-  // draft). Contextual chips attach only to the latest response.
+  // `send` chips fire immediately unless a photo or recipe is attached
+  // (Check 3: starter & follow-up suggestions only populate while a recipe
+  // is attached). Tracking `lastSeededPrompt` lets tapping a second starter
+  // replace an unedited starter without ever clobbering cook-typed text.
   $: lastMsgId = $cheffyThread[$cheffyThread.length - 1]?.id;
+  let lastSeededPrompt: string | null = null;
+  let lastRecipeKeyForDraft: string | null = null;
+  $: if ((attachedRecipe?.a ?? null) !== lastRecipeKeyForDraft) {
+    lastRecipeKeyForDraft = attachedRecipe?.a ?? null;
+    lastSeededPrompt = null;
+  }
 
   async function handleSuggestion(s: CheffySuggestion) {
-    // While a photo is held, even a 'send' chip only seeds the composer:
-    // sendCheffy would fire a text-only turn and strand the attachment.
-    // The send button is what carries the file.
-    if (s.behavior === 'send' && !attachedPhoto) {
+    // While a photo or recipe is attached, NEVER auto-send on a chip tap.
+    const forcePopulate = attachedPhoto !== null || hasAttachedRecipe;
+    if (s.behavior === 'send' && !forcePopulate) {
+      lastSeededPrompt = null;
       sendCheffy(s.prompt);
       return;
     }
-    // populate: only seed the composer when it's empty so we never
-    // overwrite what the user already typed.
-    if ($cheffyDraft.trim().length === 0) {
+    const current = $cheffyDraft;
+    const canReplace =
+      current.trim().length === 0 || (lastSeededPrompt !== null && current === lastSeededPrompt);
+    if (canReplace) {
       cheffyDraft.set(s.prompt);
+      lastSeededPrompt = s.prompt;
     }
     await tick();
     if (composerEl) {
@@ -173,6 +271,21 @@
       const end = composerEl.value.length;
       composerEl.setSelectionRange(end, end);
     }
+  }
+
+  async function removeAttachedRecipe() {
+    detachCheffyRecipe({ announce: true });
+    lastSeededPrompt = null;
+    await tick();
+    // Move focus to Cheffy's window (not the composer) so phone keyboards
+    // don't pop open mid-cooking while keeping focus inside the dialog.
+    dialogEl?.focus();
+  }
+
+  async function handleRetry() {
+    void retryCheffy();
+    await tick();
+    dialogEl?.focus();
   }
 
   // ── Header overflow menu ───────────────────────────────────────
@@ -260,6 +373,12 @@
   // an empty question is fine (the server supplies the default ask).
   function submitComposer() {
     if (!canSend) return;
+    lastSeededPrompt = null;
+    // Check 17: disabling the textarea/send button during loading blurs them
+    // back to document.body, which lets page Arrow keys change the step and
+    // breaks Escape. Keep focus on the dialog instead (never popping mobile
+    // keyboards back open when an answer lands).
+    dialogEl?.focus({ preventScroll: true });
     if (attachedPhoto) {
       const file = attachedPhoto;
       const question = $cheffyDraft;
@@ -328,24 +447,31 @@
   let appScroll: HTMLElement | null = null;
   let savedOverflow = '';
   let wasOpen = false;
+  let wasLoading = false;
 
   function lockScroll() {
-    appScroll = document.getElementById('app-scroll');
-    if (appScroll) {
-      savedOverflow = appScroll.style.overflow;
+    if (appScroll) return;
+    const el = document.getElementById('app-scroll');
+    if (el) {
+      appScroll = el;
+      savedOverflow = el.style.overflow;
       // Lock the actual scroll container — scrollTop is retained, so the
       // homepage position is preserved and restored on close.
-      appScroll.style.overflow = 'hidden';
+      el.style.overflow = 'hidden';
     }
   }
   function unlockScroll() {
-    if (appScroll) appScroll.style.overflow = savedOverflow;
+    if (!appScroll) return;
+    appScroll.style.overflow = savedOverflow;
     appScroll = null;
+    savedOverflow = '';
   }
 
   function syncViewport() {
-    if (!browser || !dialogEl) return;
+    if (!browser) return;
     const vv = window.visualViewport;
+    viewportHeight = vv ? vv.height : window.innerHeight;
+    if (!dialogEl) return;
     if (vv && isModal) {
       dialogEl.style.setProperty('--cheffy-vh', `${vv.height}px`);
       dialogEl.style.setProperty('--cheffy-top', `${vv.offsetTop}px`);
@@ -360,6 +486,7 @@
     if (isModal) lockScroll();
     window.visualViewport?.addEventListener('resize', syncViewport);
     window.visualViewport?.addEventListener('scroll', syncViewport);
+    window.addEventListener('resize', syncViewport);
     await tick();
     syncViewport();
     // Focus the dialog (not the composer) so screen-reader users land
@@ -368,27 +495,38 @@
     scheduleScroll();
   }
 
+  function firstVisible(selector: string): HTMLElement | undefined {
+    return [...document.querySelectorAll<HTMLElement>(selector)].find(
+      (el) => el.getClientRects().length > 0
+    );
+  }
+
   function onClose() {
     unlockScroll();
     window.visualViewport?.removeEventListener('resize', syncViewport);
     window.visualViewport?.removeEventListener('scroll', syncViewport);
+    window.removeEventListener('resize', syncViewport);
     menuOpen = false;
     attachOpen = false;
-    // Return focus to whatever opened the messenger. The header
-    // IntelligenceMenu unmounts on selection, so its "Ask Cheffy" item
-    // (the prevFocus at open time) is detached by now and .focus() would
-    // no-op, dropping focus to <body>. Fall back to the header's stable
-    // Intelligence trigger in that case so keyboard focus is never lost.
-    // The trigger must be VISIBLE to take focus: below xl the sidebar's
-    // copy sits earlier in the DOM but is display:none, so the first match
-    // would no-op and drop focus to <body>.
+    // Return focus to whatever opened the messenger. If that trigger was
+    // unmounted (e.g. IntelligenceMenu closed, or switched Cook → Prep on
+    // desktop), fall back to Ask Cheffy, the active Cook/Prep tab, or the
+    // visible header Intelligence trigger (Check 2).
     const target =
       prevFocus && prevFocus.isConnected
         ? prevFocus
-        : [...document.querySelectorAll<HTMLElement>('.zh-intelligence-btn')].find(
-            (el) => el.getClientRects().length > 0
-          );
+        : firstVisible('[data-testid="cook-ask-cheffy"], [data-testid="recipe-ask-cheffy"]') ??
+          firstVisible(
+            '[data-testid="cook-tab-cook"][aria-selected="true"], [data-testid="cook-tab-prep"][aria-selected="true"]'
+          ) ??
+          firstVisible('.zh-intelligence-btn');
     target?.focus?.();
+  }
+
+  $: if (browser && $cheffyOpen) {
+    if (isModal) lockScroll();
+    else unlockScroll();
+    syncViewport();
   }
 
   $: if (browser && $cheffyOpen !== wasOpen) {
@@ -397,13 +535,44 @@
     else onClose();
   }
 
+  // Keep focus inside Cheffy when loading disables the composer/send controls
+  // (e.g. Enter, Send click, suggestion send, or Try again) so Arrow keys never
+  // fall through to the cooking page and Escape still closes Cheffy (Check 17).
+  $: if (browser && $cheffyOpen && $cheffyLoading !== wasLoading) {
+    const nowLoading = $cheffyLoading;
+    wasLoading = nowLoading;
+    if (nowLoading) {
+      const active = document.activeElement;
+      if (active === document.body || (active && dialogEl?.contains(active))) {
+        dialogEl?.focus({ preventScroll: true });
+      }
+      tick().then(() => {
+        if ($cheffyOpen && document.activeElement === document.body) {
+          dialogEl?.focus({ preventScroll: true });
+        }
+      });
+    }
+  } else if (!$cheffyOpen) {
+    wasLoading = false;
+  }
+
   // ── Focus trap (modal only) + Escape ───────────────────────────
+  function handleEscape(e: KeyboardEvent) {
+    if ($loginOverlayOpen) return;
+    e.preventDefault();
+    if (attachOpen) attachOpen = false;
+    else if (menuOpen) menuOpen = false;
+    else closeCheffy();
+  }
+
+  function onWindowKeydown(e: KeyboardEvent) {
+    if (!$cheffyOpen || !isModal || e.defaultPrevented) return;
+    if (e.key === 'Escape') handleEscape(e);
+  }
+
   function onDialogKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape') {
-      e.preventDefault();
-      if (attachOpen) attachOpen = false;
-      else if (menuOpen) menuOpen = false;
-      else closeCheffy();
+      handleEscape(e);
       return;
     }
     if (e.key !== 'Tab' || !isModal || !dialogEl) return;
@@ -423,19 +592,30 @@
   }
 
   onMount(() => {
-    const mq = window.matchMedia('(min-width: 1024px)');
-    isDesktop = mq.matches;
-    const onMq = (e: MediaQueryListEvent) => {
-      isDesktop = e.matches;
+    const mq1024 = window.matchMedia('(min-width: 1024px)');
+    const mq1280 = window.matchMedia('(min-width: 1280px)');
+    isDesktop1024 = mq1024.matches;
+    isDesktop1280 = mq1280.matches;
+    viewportHeight = window.visualViewport?.height ?? window.innerHeight;
+    const onMq1024 = (e: MediaQueryListEvent) => {
+      isDesktop1024 = e.matches;
       syncViewport();
     };
-    mq.addEventListener('change', onMq);
+    const onMq1280 = (e: MediaQueryListEvent) => {
+      isDesktop1280 = e.matches;
+      syncViewport();
+    };
+    mq1024.addEventListener('change', onMq1024);
+    mq1280.addEventListener('change', onMq1280);
 
     placeholderTimer = setInterval(() => {
       placeholderIndex = (placeholderIndex + 1) % PROMPT_PLACEHOLDERS.length;
     }, 4000);
 
-    return () => mq.removeEventListener('change', onMq);
+    return () => {
+      mq1024.removeEventListener('change', onMq1024);
+      mq1280.removeEventListener('change', onMq1280);
+    };
   });
 
   onDestroy(() => {
@@ -446,11 +626,14 @@
   });
 </script>
 
+<svelte:window on:keydown={onWindowKeydown} />
+
 {#if $cheffyOpen}
   <!-- Backdrop: modal only (hidden on desktop so the page stays usable) -->
   <button
     type="button"
     class="cheffy-backdrop"
+    class:has-recipe={hasRecipeLayout}
     aria-label="Close Cheffy"
     tabindex="-1"
     on:click={() => closeCheffy()}
@@ -460,6 +643,8 @@
   <!-- The dialog handles Escape + Tab focus-trap; keydown here is correct. -->
   <div
     class="cheffy-dialog"
+    class:has-recipe={hasRecipeLayout}
+    class:short-vh={isShortViewport}
     bind:this={dialogEl}
     role="dialog"
     aria-modal={isModal}
@@ -470,8 +655,10 @@
     <!-- sr-only live region for status -->
     <div class="sr-only" aria-live="polite" aria-atomic="true">{$cheffyAnnounce}</div>
 
-    <!-- Drag handle (visual affordance for the mobile sheet) -->
-    <div class="drag-handle" aria-hidden="true"><span></span></div>
+    <!-- Drag handle (hidden below 480 px visible height to preserve chat space) -->
+    {#if !isShortViewport}
+      <div class="drag-handle" aria-hidden="true"><span></span></div>
+    {/if}
 
     <!-- Fixed header -->
     <header class="cheffy-head">
@@ -510,21 +697,24 @@
                   menuOpen = false;
                   clearAttachedPhoto();
                   scanError = '';
+                  lastSeededPrompt = null;
                   startOverCheffy();
                 }}
-                disabled={$cheffyLoading || $cheffyThread.length === 0}
+                disabled={$cheffyLoading || ($cheffyThread.length === 0 && !hasAttachedRecipe)}
               >
                 Start over
               </button>
-              <button type="button" role="menuitem" class="menu-item" on:click={openFullPage}>
-                Open full Cheffy
-              </button>
+              {#if !hasAttachedRecipe}
+                <button type="button" role="menuitem" class="menu-item" on:click={openFullPage}>
+                  Open full Cheffy
+                </button>
+              {/if}
             </div>
           {/if}
         </div>
         <button
           type="button"
-          class="icon-btn"
+          class="icon-btn minimize-btn"
           aria-label="Minimize Cheffy"
           on:click={() => closeCheffy()}
         >
@@ -553,27 +743,41 @@
       </div>
     {:else if showSignInGate}
       <!-- Sign-in gate -->
-      <div class="cheffy-gate">
+      <div class="cheffy-gate" data-testid={$cheffyPendingSignInRecipe ? 'cheffy-recipe-signin-gate' : 'cheffy-signin-gate'}>
         <CheffyAvatar size={72} expression="neutral" />
-        <h2>Sign in to cook with Cheffy</h2>
-        <p>
-          Try {CHEFFY_TRIAL_LIMIT} free messages with your free account. Sign in to get started.
-        </p>
-        {#if $hasHeldCheffyMessage}
-          <p role="status" data-testid="cheffy-held-message">
-            Your message wasn’t sent. Sign in to send it.
+        {#if $cheffyPendingSignInRecipe}
+          <h2>Sign in to ask about this recipe.</h2>
+          <p>You get {CHEFFY_TRIAL_LIMIT} free messages with a free account.</p>
+          <button
+            type="button"
+            class="primary-btn"
+            disabled={recipeSignInBusy}
+            on:click={signInForRecipe}
+            data-testid="cheffy-recipe-signin-btn"
+          >
+            Sign in
+          </button>
+        {:else}
+          <h2>Sign in to cook with Cheffy</h2>
+          <p>
+            Try {CHEFFY_TRIAL_LIMIT} free messages with your free account. Sign in to get started.
           </p>
+          {#if $hasHeldCheffyMessage}
+            <p role="status" data-testid="cheffy-held-message">
+              Your message wasn’t sent. Sign in to send it.
+            </p>
+          {/if}
+          <button
+            type="button"
+            class="primary-btn"
+            on:click={() => {
+              closeCheffy();
+              goto('/login?redirect=/cheffy');
+            }}
+          >
+            Sign in
+          </button>
         {/if}
-        <button
-          type="button"
-          class="primary-btn"
-          on:click={() => {
-            closeCheffy();
-            goto('/login?redirect=/cheffy');
-          }}
-        >
-          Sign in
-        </button>
       </div>
     {:else if showTrialLoading}
       <div class="cheffy-gate" role="status">
@@ -589,15 +793,29 @@
       <div class="cheffy-list" bind:this={listEl}>
         {#if $cheffyThread.length === 0 && !$cheffyConversion}
           <!-- Minimal welcome — the starter chips live above the
-               composer, not here, so users can also just start typing. -->
+               composer (or inside this list on short viewports), not
+               blocking typing. -->
           <div class="welcome">
             <CheffyAvatar size={64} expression="happy" />
-            <p class="welcome-q">What are we cooking?</p>
+            <p class="welcome-q">
+              {recipeWillSend && attachedRecipe?.activeStep !== undefined
+                ? 'What do you need for this step?'
+                : 'What are we cooking?'}
+            </p>
             <p class="welcome-sub">Ask anything, or pick a place to start.</p>
           </div>
         {:else}
           {#each $cheffyThread as m (m.id)}
-            {#if m.role === 'user'}
+            {#if m.kind === 'recipe-divider'}
+              <div
+                class="recipe-divider"
+                role="separator"
+                aria-label={m.content}
+                data-testid="cheffy-recipe-divider"
+              >
+                <span>{m.content}</span>
+              </div>
+            {:else if m.role === 'user'}
               <div class="msg msg-user">
                 <div class="bubble-user">
                   {#if m.imagePreview}
@@ -641,7 +859,7 @@
                         <button
                           type="button"
                           class="retry"
-                          on:click={() => retryCheffy()}
+                          on:click={handleRetry}
                           disabled={$cheffyLoading}
                         >
                           <RefreshIcon size={13} /> Try again
@@ -661,11 +879,19 @@
                     <CheffyRecipeCard content={m.content} />
                   {:else}
                     <div class="cheffy-text prose dark:prose-invert max-w-none">
-                      <!-- Sanitized via parseMarkdown → sanitizeHTML. -->
-                      <!-- $mentionNamesVersion re-renders when a queued
-                           mention-name lookup lands. -->
-                      <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-                      {@html parseMarkdown(m.content, $mentionNamesVersion)}
+                      {#if m.fromRecipeContext}
+                        <!-- Check 10 & Sous correction #4: recipe-grounded answers
+                             (and follow-ups carrying one in history) never load images
+                             or show clickable links. -->
+                        <!-- eslint-disable-next-line svelte/no-at-html-tags -->
+                        {@html parseRecipeAnswerMarkdown(m.content)}
+                      {:else}
+                        <!-- Sanitized via parseMarkdown → sanitizeHTML. -->
+                        <!-- $mentionNamesVersion re-renders when a queued
+                             mention-name lookup lands. -->
+                        <!-- eslint-disable-next-line svelte/no-at-html-tags -->
+                        {@html parseMarkdown(m.content, $mentionNamesVersion)}
+                      {/if}
                     </div>
                   {/if}
 
@@ -687,6 +913,45 @@
               </div>
             {/if}
           {/each}
+        {/if}
+
+        <!-- Starter chips inside the scrolling chat when after an earlier chat
+             (Check 16) or when visible height is < 480 px (Check 14). -->
+        {#if showRecipeStarters && ($cheffyThread.length > 0 || isShortViewport)}
+          <div class="in-list-starters" data-testid="cheffy-recipe-starters">
+            <CheffySuggestionChips
+              suggestions={recipeStarters}
+              compact
+              ariaLabel="Questions to ask about this recipe"
+              onSelect={handleSuggestion}
+            />
+          </div>
+        {:else if !hasAttachedRecipe && $cheffyThread.length === 0 && !$cheffyConversion && !attachedPhoto && isShortViewport}
+          <div class="in-list-starters">
+            <CheffySuggestionChips
+              suggestions={STARTER_SUGGESTIONS}
+              ariaLabel="Cheffy conversation suggestions"
+              onSelect={handleSuggestion}
+            />
+          </div>
+        {/if}
+
+        <!-- On short viewports (< 480 px), keep the trial counter and
+             recipe-attached memory notices inside the scrolling chat so the
+             chip, disclosure, composer, and Send stay above the keyboard. -->
+        {#if isShortViewport && !$cheffyConversion}
+          {#if inExperience}
+            <p class="text-xs text-caption" role="status" data-testid="cheffy-trial-counter-in-list">
+              {CHEFFY_TRIAL_LIMIT - $cheffyExperienceCount} of {CHEFFY_TRIAL_LIMIT} free messages left
+            </p>
+          {/if}
+          {#if hasAttachedRecipe}
+            <CheffyMemoryNotice compact change={$cheffyMemoryChange} />
+            <CheffyRememberCard
+              message={lastUserMessage}
+              skipFields={$cheffyMemoryChange?.entries.map((e) => e.field) ?? []}
+            />
+          {/if}
         {/if}
 
         {#if inExperience && $cheffyConversion}
@@ -718,18 +983,28 @@
         {/if}
       </div>
 
-      <!-- Starter suggestions — a single scrollable row directly above
-           the composer; removed once the conversation begins, the
-           conversion card takes over, or a photo is attached (its own
-           chips are the relevant ones then, and two rows read as one). -->
-      {#if $cheffyThread.length === 0 && !$cheffyConversion && !attachedPhoto}
-        <div class="starter-row">
-          <CheffySuggestionChips
-            suggestions={STARTER_SUGGESTIONS}
-            ariaLabel="Cheffy conversation suggestions"
-            onSelect={handleSuggestion}
-          />
-        </div>
+      <!-- Starter suggestions above the composer on standard viewports.
+           Hidden on short viewports (< 480 px), after an earlier chat (rendered
+           in-list above), when a recipe is too long, or when a photo is attached. -->
+      {#if !isShortViewport && $cheffyThread.length === 0 && !$cheffyConversion && !attachedPhoto}
+        {#if showRecipeStarters}
+          <div class="starter-row" data-testid="cheffy-recipe-starters">
+            <CheffySuggestionChips
+              suggestions={recipeStarters}
+              compact
+              ariaLabel="Questions to ask about this recipe"
+              onSelect={handleSuggestion}
+            />
+          </div>
+        {:else if !hasAttachedRecipe}
+          <div class="starter-row">
+            <CheffySuggestionChips
+              suggestions={STARTER_SUGGESTIONS}
+              ariaLabel="Cheffy conversation suggestions"
+              onSelect={handleSuggestion}
+            />
+          </div>
+        {/if}
       {/if}
 
       <!-- Composer — usable during a member chat and during the preview
@@ -737,11 +1012,123 @@
       {#if !$cheffyConversion}
         <!-- Fixed composer -->
         <div class="cheffy-composer">
-          {#if inExperience}<p class="text-xs text-caption" role="status">
+          {#if inExperience && !isShortViewport}<p class="text-xs text-caption" role="status">
               {CHEFFY_TRIAL_LIMIT - $cheffyExperienceCount} of {CHEFFY_TRIAL_LIMIT} free messages left
             </p>{/if}
           {#if scanError}
             <p class="scan-error" role="alert">{scanError}</p>
+          {/if}
+          {#if !(hasAttachedRecipe && isShortViewport)}
+            <!-- Cooking preferences beta (renders nothing while the flag is off). -->
+            <CheffyMemoryNotice compact change={$cheffyMemoryChange} />
+            <CheffyRememberCard
+              message={lastUserMessage}
+              skipFields={$cheffyMemoryChange?.entries.map((e) => e.field) ?? []}
+            />
+          {/if}
+          {#if !attachedPhoto}
+            <CheffyProfileControl
+              compact
+              prompt={$cheffyDraft}
+              mode="chat"
+              earlierMessages={earlierUserMessages}
+              hasRecipeServings={recipeHasServings}
+              collapsible={hasAttachedRecipe}
+              shortViewport={isShortViewport}
+            />
+          {/if}
+          {#if attachedRecipe}
+            {#if attachedPhoto}
+              <div
+                class="recipe-chip recipe-chip--photo"
+                role="region"
+                aria-label="Recipe attached to Cheffy"
+                data-testid="cheffy-recipe-chip"
+              >
+                <span id="cheffy-recipe-chip-summary" class="recipe-chip-photo-line">
+                  <span class="recipe-chip-title-inline" title={attachedRecipe.title}
+                    >{attachedRecipe.title}</span
+                  ><span class="recipe-chip-photo-sep" aria-hidden="true">&nbsp;·&nbsp;</span><span
+                    class="recipe-chip-photo-notice">Not sent with photos.</span
+                  >
+                </span>
+                <button
+                  type="button"
+                  class="recipe-chip-remove"
+                  aria-label={`Remove ${attachedRecipe.title} from Cheffy`}
+                  on:click={removeAttachedRecipe}
+                  data-testid="cheffy-recipe-chip-remove"
+                >
+                  <XIcon size={16} weight="bold" />
+                </button>
+              </div>
+            {:else if attachedRecipe.tooLong}
+              <div
+                class="recipe-chip recipe-chip--too-long"
+                role="status"
+                aria-label="Recipe attached to Cheffy"
+                data-testid="cheffy-recipe-chip"
+              >
+                <div id="cheffy-recipe-chip-summary" class="recipe-chip-warning-body">
+                  <WarningIcon size={16} weight="bold" class="shrink-0 mt-0.5" />
+                  <span>This recipe is too long to send. Paste the part you're asking about.</span>
+                </div>
+                <button
+                  type="button"
+                  class="recipe-chip-remove"
+                  aria-label={`Remove ${attachedRecipe.title} from Cheffy`}
+                  on:click={removeAttachedRecipe}
+                  data-testid="cheffy-recipe-chip-remove"
+                >
+                  <XIcon size={16} weight="bold" />
+                </button>
+              </div>
+            {:else}
+              <div
+                class="recipe-chip"
+                role="region"
+                aria-label="Recipe attached to Cheffy"
+                data-testid="cheffy-recipe-chip"
+              >
+                <div id="cheffy-recipe-chip-summary" class="recipe-chip-body">
+                  <p class="recipe-chip-line1" title={attachedRecipe.title}>
+                    <span class="recipe-chip-prefix">Looking at:</span>
+                    <strong class="recipe-chip-title">{attachedRecipe.title}</strong>
+                  </p>
+                  {#if recipeChipMeta || attachedRecipe.hasSwaps}
+                    <p
+                      class="recipe-chip-line2"
+                      class:has-swaps={attachedRecipe.hasSwaps}
+                      title={attachedRecipe.hasSwaps
+                        ? `${recipeChipMeta ? recipeChipMeta + ' · ' : ''}Your swaps aren't included.`
+                        : recipeChipMeta}
+                    >
+                      {#if recipeChipMeta}<span>{recipeChipMeta}</span>{/if}
+                      {#if recipeChipMeta && attachedRecipe.hasSwaps}<span aria-hidden="true"> · </span>{/if}
+                      {#if attachedRecipe.hasSwaps}<span class="recipe-chip-swaps" data-testid="cheffy-recipe-swaps-note">Your swaps aren't included.</span>{/if}
+                    </p>
+                  {/if}
+                </div>
+                <button
+                  type="button"
+                  class="recipe-chip-remove"
+                  aria-label={`Remove ${attachedRecipe.title} from Cheffy`}
+                  on:click={removeAttachedRecipe}
+                  data-testid="cheffy-recipe-chip-remove"
+                >
+                  <XIcon size={16} weight="bold" />
+                </button>
+              </div>
+              {#if recipeDisclosure}
+                <p
+                  id="cheffy-recipe-disclosure"
+                  class="recipe-disclosure"
+                  data-testid="cheffy-recipe-disclosure"
+                >
+                  {recipeDisclosure}
+                </p>
+              {/if}
+            {/if}
           {/if}
           {#if attachedPhoto}
             <!-- Held photo: the question and the picture travel together
@@ -766,20 +1153,6 @@
                 onSelect={handleSuggestion}
               />
             </div>
-          {/if}
-          <!-- Cooking preferences beta (renders nothing while the flag is off). -->
-          <CheffyMemoryNotice compact change={$cheffyMemoryChange} />
-          <CheffyRememberCard
-            message={lastUserMessage}
-            skipFields={$cheffyMemoryChange?.entries.map((e) => e.field) ?? []}
-          />
-          {#if !attachedPhoto}
-            <CheffyProfileControl
-              compact
-              prompt={$cheffyDraft}
-              mode="chat"
-              earlierMessages={earlierUserMessages}
-            />
           {/if}
           <div class="composer-row">
             {#if !inExperience}
@@ -809,6 +1182,7 @@
               rows="1"
               class="composer-input"
               {placeholder}
+              aria-describedby={composerDescribedBy}
               disabled={$cheffyLoading}
               on:keydown={onComposerKeydown}
             ></textarea>
@@ -941,12 +1315,34 @@
     }
   }
 
-  /* Desktop: bottom-right floating panel; page behind stays usable. */
+  /* Desktop: bottom-right floating panel; page behind stays usable.
+     Menu Cheffy keeps ≥1024px; recipe-attached Cheffy waits until ≥1280px
+     (centered modal at 640–1279px; Check 13). */
   @media (min-width: 1024px) {
-    .cheffy-backdrop {
+    .cheffy-backdrop:not(.has-recipe) {
       display: none;
     }
-    .cheffy-dialog {
+    .cheffy-dialog:not(.has-recipe) {
+      left: auto;
+      top: auto;
+      transform: none;
+      right: 1.5rem;
+      bottom: 1.5rem;
+      width: 400px;
+      height: min(620px, 82vh);
+      border-radius: 18px;
+      box-shadow:
+        0 18px 48px rgba(0, 0, 0, 0.3),
+        0 4px 12px rgba(0, 0, 0, 0.18);
+      animation: cheffy-pop 180ms ease-out;
+    }
+  }
+
+  @media (min-width: 1280px) {
+    .cheffy-backdrop.has-recipe {
+      display: none;
+    }
+    .cheffy-dialog.has-recipe {
       left: auto;
       top: auto;
       transform: none;
@@ -1024,8 +1420,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
     border-radius: 999px;
     background: transparent;
     border: 0;
@@ -1035,6 +1431,22 @@
   }
   .icon-btn:hover {
     background-color: var(--color-input-bg);
+  }
+  .icon-btn:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+  /* Phones hide ⌄ because it duplicates ✕; tablet/desktop keep it. */
+  .minimize-btn {
+    display: none;
+  }
+  @media (min-width: 640px) {
+    .minimize-btn {
+      display: inline-flex;
+    }
+  }
+  .cheffy-dialog.short-vh .cheffy-head {
+    padding: 4px 10px 4px;
   }
   .menu-wrap {
     position: relative;
@@ -1270,20 +1682,176 @@
     align-self: flex-start;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
     margin-top: 2px;
-    padding: 5px 11px;
+    min-height: 44px;
+    padding: 0 14px;
     border-radius: 999px;
-    border: 1px solid var(--color-input-border);
+    border: 1.5px solid var(--color-caption);
     background: transparent;
     color: var(--color-primary);
-    font-size: 0.78rem;
+    font-size: 0.82rem;
     font-weight: 600;
     cursor: pointer;
+  }
+  .retry:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
   }
   .retry:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+  }
+
+  /* ── Quiet recipe divider (earlier chat, Check 16) ────────── */
+  .recipe-divider {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 2px 0;
+    color: var(--color-caption);
+    font-size: 0.75rem;
+    line-height: 1.25;
+  }
+  .recipe-divider::before,
+  .recipe-divider::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background-color: var(--color-input-border);
+  }
+  .recipe-divider span {
+    max-width: 75%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .in-list-starters {
+    margin: 0 -16px;
+  }
+
+  /* ── Recipe chip & disclosure ──────────────────────────────── */
+  .recipe-chip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 4px;
+    padding: 4px 4px 4px 10px;
+    border-radius: 12px;
+    background-color: var(--color-bg-secondary);
+    border: 1px solid var(--color-accent-gray);
+    color: var(--color-text-primary);
+  }
+  .recipe-chip--photo {
+    padding: 2px 4px 2px 10px;
+    color: var(--color-caption);
+  }
+  .recipe-chip--too-long {
+    border-color: color-mix(in srgb, var(--color-warning) 55%, var(--color-accent-gray));
+    color: var(--color-warning);
+  }
+  .recipe-chip-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .recipe-chip-line1 {
+    margin: 0;
+    font-size: 0.78rem;
+    line-height: 1.25;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .recipe-chip-prefix {
+    color: var(--color-caption);
+    font-weight: 500;
+  }
+  .recipe-chip-title {
+    color: var(--color-text-primary);
+    font-weight: 600;
+  }
+  .recipe-chip-line2 {
+    margin: 0;
+    font-size: 0.72rem;
+    line-height: 1.2;
+    color: var(--color-caption);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .recipe-chip-line2.has-swaps {
+    white-space: normal;
+  }
+  .recipe-chip-swaps {
+    color: var(--color-warning);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .recipe-chip-photo-line {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    font-size: 0.75rem;
+    line-height: 1.25;
+  }
+  .recipe-chip-title-inline {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--color-text-primary);
+    font-weight: 500;
+  }
+  .recipe-chip-photo-sep,
+  .recipe-chip-photo-notice {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .recipe-chip-warning-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    font-size: 0.76rem;
+    line-height: 1.3;
+    color: var(--color-warning);
+  }
+  .recipe-chip-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+    border-radius: 999px;
+    border: 0;
+    background: transparent;
+    color: var(--color-caption);
+    cursor: pointer;
+    transition:
+      background-color 140ms ease,
+      color 140ms ease;
+  }
+  .recipe-chip-remove:hover {
+    background-color: var(--color-hover-bg);
+    color: var(--color-text-primary);
+  }
+  .recipe-chip-remove:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: -2px;
+  }
+  .recipe-disclosure {
+    margin: 0 2px 6px;
+    font-size: 0.7rem;
+    line-height: 1.25;
+    color: var(--color-caption);
   }
 
   /* ── Composer (fixed above the keyboard) ───────────────────── */
@@ -1292,6 +1860,29 @@
     border-top: 1px solid var(--color-input-border);
     padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
     background-color: var(--color-bg-primary);
+  }
+  .cheffy-dialog.short-vh .cheffy-composer {
+    padding: 3px 10px calc(5px + env(safe-area-inset-bottom, 0px));
+  }
+  .cheffy-dialog.short-vh .recipe-chip {
+    margin-bottom: 3px;
+    padding: 1px 2px 1px 8px;
+  }
+  .cheffy-dialog.short-vh .recipe-chip-line1 {
+    font-size: 0.74rem;
+    line-height: 1.2;
+  }
+  .cheffy-dialog.short-vh .recipe-chip-line2 {
+    font-size: 0.68rem;
+    line-height: 1.15;
+  }
+  .cheffy-dialog.short-vh .recipe-disclosure {
+    margin: 0 2px 4px;
+    font-size: 0.65rem;
+    line-height: 1.2;
+  }
+  .cheffy-dialog.short-vh .composer-input {
+    max-height: 64px;
   }
   .scan-error {
     margin: 0 0 8px;
@@ -1382,7 +1973,7 @@
     min-width: 0;
     min-height: 44px;
     max-height: 132px;
-    padding: 11px 14px;
+    padding: 10px 14px;
     border-radius: 18px;
     border: 1px solid var(--color-input-border);
     background-color: var(--color-input-bg);
@@ -1390,7 +1981,7 @@
     font-size: 16px; /* ≥16px stops iOS zoom-on-focus */
     line-height: 1.35;
     resize: none;
-    overflow-y: auto;
+    overflow-y: hidden;
   }
   .composer-input:focus {
     outline: none;

@@ -13,9 +13,9 @@
  * what makes the lock's weakness (below) acceptable.
  */
 
-import { REPOS, START_MS, type PowRepo } from './config';
+import { REPOS, START_MS, isCountOnlyRepo, type CountOnlyPowRepo, type PowRepo } from './config';
 import type { RepoSyncState } from './github.server';
-import type { PrRecord } from './types';
+import type { CountOnlyPrRecord, PrRecord } from './types';
 
 export interface PowKV {
   get(key: string, type?: 'text' | 'json'): Promise<string | unknown | null>;
@@ -47,6 +47,19 @@ export interface StoredSummary {
    * older summaries until their next refresh stamps it.
    */
   lastFullSyncAt?: string;
+  /**
+   * Repos known to the code when this summary was built. Absent on older
+   * summaries (which only covered PUBLIC_REPOS). When REPOS gains a repo,
+   * an older summary is immediately due for refresh so the new repo
+   * backfills from START without resetting existing cursors.
+   */
+  repos?: readonly PowRepo[];
+  /**
+   * Per-repo backoff for COUNT_ONLY_REPOS whose GitHub access is missing
+   * (403 / GraphQL NOT_FOUND or FORBIDDEN). Keeps the public repos updating
+   * normally while retrying the missing repo once per STALE_MS.
+   */
+  repoBackoffs?: Partial<Record<CountOnlyPowRepo, { label: string; until: string }>>;
   /** Last refresh GitHub answered, whether or not it changed anything. Drives staleness. */
   lastSuccessAt: string;
   /**
@@ -92,12 +105,32 @@ export async function writeRepoState(
 }
 
 /**
+ * Defense in depth before persisting to KV: COUNT_ONLY_REPOS records keep
+ * only aggregate fields, stripping any stray title/url/number/labels/etc.
+ */
+function sanitizeRecord(r: PrRecord): PrRecord {
+  if (!isCountOnlyRepo(r.repo)) return r;
+  const clean: CountOnlyPrRecord = {
+    id: r.id,
+    repo: r.repo,
+    author: r.author,
+    mergedAt: r.mergedAt,
+    additions: r.additions,
+    deletions: r.deletions,
+    countedAdditions: r.countedAdditions,
+    countedDeletions: r.countedDeletions
+  };
+  return clean;
+}
+
+/**
  * Merge records into their shards by id. Returns how many were new or
  * changed; shards with nothing new are not rewritten.
  */
 export async function upsertRecords(kv: PowKV, records: readonly PrRecord[]): Promise<number> {
   const byShard = new Map<string, PrRecord[]>();
-  for (const r of records) {
+  for (const raw of records) {
+    const r = sanitizeRecord(raw);
     const key = shardKey(r.repo, r.mergedAt.slice(0, 7));
     byShard.set(key, [...(byShard.get(key) ?? []), r]);
   }

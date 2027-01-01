@@ -3,7 +3,10 @@ import fixture from '../../test/fixtures/pow-prs.json';
 import { rollup } from './rollup';
 import type { PowPayload, PrRecord } from './types';
 import {
+  FILTERS,
   FIRST_DAY,
+  GROUP_LABELS,
+  REPO_GROUPS,
   displayTitle,
   facts,
   heatCells,
@@ -163,5 +166,104 @@ describe('pageState', () => {
   it('unconfigured and unavailable are the calm empty state', () => {
     expect(pageState({ state: 'unconfigured' })).toEqual({ kind: 'empty' });
     expect(pageState({ state: 'unavailable' })).toEqual({ kind: 'empty' });
+  });
+});
+
+describe('Relays display group', () => {
+  it('shows member-relay and feed-relay as one Relays group in filters and monthly rows', () => {
+    expect(FILTERS).toEqual([
+      { value: 'all', label: 'All' },
+      { value: 'frontend', label: 'Web' },
+      { value: 'zap_cooking_android', label: 'Android' },
+      { value: 'zapcooking_ios', label: 'iOS' },
+      { value: 'relays', label: 'Relays' }
+    ]);
+    expect(REPO_GROUPS).toEqual(['frontend', 'zap_cooking_android', 'zapcooking_ios', 'relays']);
+    expect(GROUP_LABELS.relays).toBe('Relays');
+
+    const p = payload({
+      daily: {
+        '2026-01-02': { frontend: 2, 'member-relay': 3, 'feed-relay': 4 },
+        '2026-01-03': { 'feed-relay': 1 }
+      }
+    });
+    const relays = heatCells(p, '2026-01-05', 'relays');
+    const at = (d: string) => relays.cells.find((c) => c.date === d)!;
+    expect(at('2026-01-02')).toMatchObject({
+      count: 7,
+      level: 4,
+      byGroup: { frontend: 2, zap_cooking_android: 0, zapcooking_ios: 0, relays: 7 }
+    });
+    expect(at('2026-01-03')).toMatchObject({ count: 1, level: 1 });
+    expect(relays.max).toBe(7);
+
+    const all = heatCells(p, '2026-01-05', 'all');
+    expect(all.cells.find((c) => c.date === '2026-01-02')!.count).toBe(9);
+  });
+
+  it('groups relay counts in monthlyRows and tolerates pre-relay summaries without NaN', () => {
+    const withRelays = payload({
+      monthly: [
+        {
+          month: '2026-01',
+          prs: 10,
+          additions: 100,
+          deletions: 10,
+          countedAdditions: 100,
+          countedDeletions: 10,
+          byRepo: {
+            frontend: 3,
+            zap_cooking_android: 1,
+            zapcooking_ios: 0,
+            'member-relay': 2,
+            'feed-relay': 4
+          }
+        }
+      ]
+    });
+    expect(monthlyRows(withRelays)[0].byGroup).toEqual({
+      frontend: 3,
+      zap_cooking_android: 1,
+      zapcooking_ios: 0,
+      relays: 6
+    });
+
+    // Older summary from KV before relays were added (missing relay keys)
+    const preRelay = payload({
+      monthly: [
+        {
+          month: '2026-01',
+          prs: 4,
+          additions: 100,
+          deletions: 10,
+          countedAdditions: 100,
+          countedDeletions: 10,
+          byRepo: { frontend: 3, zap_cooking_android: 1, zapcooking_ios: 0 } as never
+        }
+      ]
+    });
+    expect(monthlyRows(preRelay)[0].byGroup).toEqual({
+      frontend: 3,
+      zap_cooking_android: 1,
+      zapcooking_ios: 0,
+      relays: 0
+    });
+  });
+
+  it('never returns relay records from recentShipped even if passed in recent', () => {
+    const p = payload();
+    const strayRelay = {
+      id: 'mr-stray',
+      repo: 'member-relay',
+      author: 'dmnyc',
+      mergedAt: '2026-03-11T13:59:00Z',
+      additions: 1,
+      deletions: 1,
+      countedAdditions: 1,
+      countedDeletions: 1
+    } as never;
+    const items = recentShipped({ ...p, recent: [strayRelay, ...p.recent] });
+    expect(items.some((r) => (r.repo as string) === 'member-relay')).toBe(false);
+    expect(items).toHaveLength(10);
   });
 });

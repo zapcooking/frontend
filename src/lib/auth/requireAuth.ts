@@ -29,7 +29,7 @@ import { writable, type Readable } from 'svelte/store';
 import { loginOverlayOpen } from '$lib/stores/loginOverlay';
 import { getAuthManager, type AuthState } from '$lib/authManager';
 
-export type AuthIntentKind = 'save' | 'react' | 'reply' | 'post' | 'follow' | 'zap';
+export type AuthIntentKind = 'save' | 'react' | 'reply' | 'post' | 'follow' | 'zap' | 'cheffy';
 
 export interface AuthIntent {
   kind: AuthIntentKind;

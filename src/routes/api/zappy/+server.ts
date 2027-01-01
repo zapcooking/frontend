@@ -49,9 +49,24 @@ import {
   parseCheffyProfilePayload
 } from '$lib/kitchenProfile/cheffy';
 import { createAiClient, safeErrorSummary, type AiMessage } from '$lib/server/ai';
+import {
+  CHEFFY_MEMBER_LIMITS,
+  countAiRequest,
+  readBoundedBody
+} from '$lib/server/ai/rateLimits.server';
+import { CHEFFY_TRY_AGAIN_LINE, trimCheffyHistory } from '$lib/cheffy';
 // Cheffy's personality and rules live in the shared prompt module (also
 // consumed by /api/zappy/note-review) — edit voice there, not here.
-import { SYSTEM_INSTRUCTION, FORMAT_SYSTEM_INSTRUCTION } from '$lib/cheffyPrompt.server';
+import {
+  SYSTEM_INSTRUCTION,
+  FORMAT_SYSTEM_INSTRUCTION,
+  CHEFFY_RECIPE_CONTEXT_SYSTEM_RULE
+} from '$lib/cheffyPrompt.server';
+import {
+  buildRecipeContextUserMessage,
+  parseCheffyRecipeContext,
+  type SanitizedCheffyRecipeContext
+} from '$lib/cheffyRecipeContext';
 import { verifyNip98 } from '$lib/nip98.server';
 import { checkMembership } from '$lib/membershipApi.server';
 import { CHEFFY_TRIAL_LIMIT, CHEFFY_TRIAL_PROMPT_CHARS } from '$lib/cheffyTrial';
@@ -69,16 +84,14 @@ import {
 // the strict format kicks in.
 const HUNGRY_PROMPT = `Surprise me with a complete recipe! It could be any cuisine, any meal type — breakfast, lunch, dinner, snack, or dessert. Make it practical, achievable for a home cook, and use ingredients most people have or can easily get. Give me the full recipe to cook.`;
 
-// Keep the live conversation bounded — the client passes the thread on
-// every request, so cap turns and per-message length to protect the
-// token budget and reject abuse.
-const MAX_HISTORY_TURNS = 12;
-const MAX_HISTORY_MESSAGE_CHARS = 4000;
+// Bound the raw HTTP body before JSON parsing or NIP-98 hashing.
+// 256 KiB comfortably fits a trimmed 12-turn chat + 12,000-char recipe
+// (even in 3-byte UTF-8 scripts, ~186 KB max) while blocking oversized loads.
+const MAX_ZAPPY_BODY_BYTES = 256 * 1024;
 
 // Free accounts can try three text replies. The signed account, not a
 // browser cookie, owns the atomic lifetime quota. Photos/formatting stay paid.
 // Free messages are also limited per address and across the site (countFreeMessage).
-const EXPERIENCE_MAX_HISTORY = 6;
 const EXPERIENCE_MAX_TOKENS = 700;
 const MAX_TOKENS = 2048;
 
@@ -87,6 +100,9 @@ const MAX_TOKENS = 2048;
  * may be as long as members', and a reply that was cut off is refused instead of shown.
  */
 const tasteTestOn = () => publicEnv.PUBLIC_TASTE_TEST_ENABLED === 'true';
+
+/** Ask Cheffy about this recipe: off unless PUBLIC_ASK_CHEFFY_RECIPE_ENABLED is exact 'true'. */
+const askCheffyRecipeOn = () => publicEnv.PUBLIC_ASK_CHEFFY_RECIPE_ENABLED === 'true';
 
 const reply: RequestHandler = async ({ request, platform, getClientAddress }) => {
   let reservation: { db: TrialDatabase; pubkey: string; requestId: string } | null = null;
@@ -104,15 +120,23 @@ const reply: RequestHandler = async ({ request, platform, getClientAddress }) =>
       );
     }
 
-    // Read the body ONCE as bytes: NIP-98 hashes the exact payload, and
-    // request.json() here would consume the stream before verifyNip98 sees
-    // it. Same pattern as /api/zappy/scan.
-    let bodyBytes: Uint8Array;
-    try {
-      bodyBytes = new Uint8Array(await request.arrayBuffer());
-    } catch {
-      return json({ ok: false, error: 'Invalid request body' }, { status: 400 });
+    // Read the body ONCE as bounded bytes: NIP-98 hashes the exact payload,
+    // and reading through readBoundedBody rejects oversized requests before
+    // buffering, JSON parsing, auth, or rate-limit counting.
+    const bodyRead = await readBoundedBody(request, MAX_ZAPPY_BODY_BYTES);
+    if (!bodyRead.ok) {
+      return json(
+        {
+          ok: false,
+          error:
+            bodyRead.reason === 'too-large'
+              ? 'Request is too large.'
+              : 'Invalid request body'
+        },
+        { status: 400 }
+      );
     }
+    const bodyBytes = bodyRead.bytes;
 
     let body: any;
     try {
@@ -202,22 +226,35 @@ const reply: RequestHandler = async ({ request, platform, getClientAddress }) =>
 
     // Sanitize optional conversation history (ignored for format mode).
     // The preview keeps a short window so Cheffy can follow the chat.
-    let history: { role: 'user' | 'assistant'; content: string }[] = [];
-    if (!isFormatMode && Array.isArray(body.messages)) {
-      const turnLimit = experienceGranted ? EXPERIENCE_MAX_HISTORY : MAX_HISTORY_TURNS;
-      history = body.messages
-        .filter(
-          (m: any) =>
-            m &&
-            (m.role === 'user' || m.role === 'assistant') &&
-            typeof m.content === 'string' &&
-            m.content.trim().length > 0
-        )
-        .slice(-turnLimit)
-        .map((m: any) => ({
-          role: m.role,
-          content: String(m.content).slice(0, MAX_HISTORY_MESSAGE_CHARS)
-        }));
+    const history = !isFormatMode
+      ? trimCheffyHistory(body.messages, { isExperience: experienceGranted })
+      : [];
+
+    // Optional attached recipe (Ask Cheffy about this recipe): active only
+    // in conversational modes when PUBLIC_ASK_CHEFFY_RECIPE_ENABLED is 'true'.
+    // Validated and rejected with 400 BEFORE trial reservation or rate counting.
+    let recipeContext: SanitizedCheffyRecipeContext | null = null;
+    if (
+      !isFormatMode &&
+      !isHungry &&
+      askCheffyRecipeOn() &&
+      body.recipeContext !== undefined &&
+      body.recipeContext !== null
+    ) {
+      const parsedRecipe = parseCheffyRecipeContext(body.recipeContext);
+      if (!parsedRecipe.ok) {
+        return json(
+          {
+            ok: false,
+            error:
+              parsedRecipe.reason === 'too-long'
+                ? "This recipe is too long to send. Paste the part you're asking about."
+                : 'Invalid recipe context.'
+          },
+          { status: 400 }
+        );
+      }
+      recipeContext = parsedRecipe.context;
     }
 
     // Determine the user prompt and system instruction based on mode
@@ -231,23 +268,35 @@ const reply: RequestHandler = async ({ request, platform, getClientAddress }) =>
     // Cooking preferences beta: a strictly validated, structured note the
     // client attaches only when the cook turned it on. Off with the flag.
     // Same flag the root layout reads (a plain var in wrangler.jsonc).
-    const kitchenProfile =
+    let kitchenProfile =
       !isFormatMode && publicEnv.PUBLIC_KITCHEN_PROFILE_ENABLED === 'true'
         ? parseCheffyProfilePayload(body.kitchenProfile, {
             swaps: publicEnv.PUBLIC_USUAL_SWAPS_ENABLED === 'true'
           })
         : null;
+    // When an attached recipe carries servings on screen, those servings win
+    // over saved household servings — never send both.
+    if (kitchenProfile && recipeContext?.servings !== undefined) {
+      const { householdServings: _dropped, ...rest } = kitchenProfile;
+      kitchenProfile = Object.keys(rest).length ? rest : null;
+    }
     // The cook's own typed text: passed as data in their role, never as a system message.
     const swapsMessage = kitchenProfile ? cheffySwapsMessage(kitchenProfile) : null;
 
-    // Assemble messages: system + prior turns + this turn.
+    // Assemble messages: system + prior turns + attached recipe (untrusted user data) + this turn.
     const messages: AiMessage[] = [
       { role: 'system', content: systemInstruction },
+      ...(recipeContext
+        ? [{ role: 'system' as const, content: CHEFFY_RECIPE_CONTEXT_SYSTEM_RULE }]
+        : []),
       ...(kitchenProfile
         ? [{ role: 'system' as const, content: cheffyProfileSystemNote(kitchenProfile) }]
         : []),
       ...(swapsMessage ? [{ role: 'user' as const, content: swapsMessage }] : []),
       ...history,
+      ...(recipeContext
+        ? [{ role: 'user' as const, content: buildRecipeContextUserMessage(recipeContext) }]
+        : []),
       { role: 'user', content: userPrompt }
     ];
 
@@ -325,6 +374,29 @@ const reply: RequestHandler = async ({ request, platform, getClientAddress }) =>
             retryAfter: refused.retryAfter
           },
           { status: 429 }
+        );
+      }
+    } else {
+      const refused = await countAiRequest(
+        platform?.env?.SCHEDULER_DB,
+        authPubkey,
+        CHEFFY_MEMBER_LIMITS
+      );
+      if (refused === 'unavailable') {
+        return json(
+          { ok: false, code: 'TRY_AGAIN', error: CHEFFY_TRY_AGAIN_LINE },
+          { status: 503 }
+        );
+      }
+      if (refused) {
+        return json(
+          {
+            ok: false,
+            code: 'RATE_LIMITED',
+            error: "Cheffy needs a breather — you've hit the message limit for now. Please try again later.",
+            retryAfter: refused.retryAfter
+          },
+          { status: 429, headers: { 'Retry-After': String(refused.retryAfter) } }
         );
       }
     }

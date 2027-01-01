@@ -2,6 +2,8 @@ import { nip19 } from 'nostr-tools';
 import { browser } from '$app/environment';
 import { getPrimalCache, type PrimalProfile } from '$lib/primalCache';
 import { searchNames } from '$lib/nameSearch';
+import { isSecretKeyInput } from '$lib/nip19Input';
+import { getAnonChefName } from '$lib/anonName';
 
 export interface SearchProfile {
   pubkey: string;
@@ -93,6 +95,24 @@ export function getDisplayName(profile: SearchProfile): string {
   return profile.displayName || profile.name || formatNpub(profile.pubkey);
 }
 
+const KEY_TEXT = /npub1/i;
+const clean = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+
+/**
+ * The name in a search result. Without one it's the site's usual friendly name:
+ * never an `npub`, which searchNames also uses as a stand-in name.
+ */
+export function getPersonName(profile: SearchProfile): string {
+  const names = [clean(profile.displayName), clean(profile.name)];
+  return names.find((name) => name && !KEY_TEXT.test(name)) || getAnonChefName(profile.pubkey);
+}
+
+/** Their Nostr address, or nothing. Some addresses are an `npub` at a domain. */
+export function getPersonAddress(profile: SearchProfile): string {
+  const address = clean(profile.nip05).replace(/^_@/, '');
+  return KEY_TEXT.test(address) ? '' : address;
+}
+
 /**
  * Order profiles for a name query: exact name, name prefix, exact NIP-05
  * local part, NIP-05 prefix, then the rest, each tier in the order the
@@ -122,6 +142,13 @@ export interface SearchProfilesOptions {
    * Not called after the search settles (use the returned promise).
    */
   onPartial?: (profiles: SearchProfile[]) => void;
+  /**
+   * Called when nobody was found and an index didn't answer: that isn't the
+   * same as nobody matching.
+   */
+  onFailed?: () => void;
+  /** Ask again right away, also an index that is paused after a failure. */
+  retry?: boolean;
 }
 
 export async function searchProfiles(
@@ -130,6 +157,11 @@ export async function searchProfiles(
   options: SearchProfilesOptions = {}
 ): Promise<SearchProfile[]> {
   if (!browser || !query) {
+    return [];
+  }
+
+  // A secret key is never a name: look nothing up and send nothing.
+  if (isSecretKeyInput(query)) {
     return [];
   }
 
@@ -173,6 +205,7 @@ export async function searchProfiles(
   const primalRows: SearchProfile[] = [];
   const searchRows: SearchProfile[] = [];
   let settled = false;
+  let missing = false;
   const merged = (): SearchProfile[] => {
     const seen = new Set<string>();
     const out: SearchProfile[] = [];
@@ -210,9 +243,15 @@ export async function searchProfiles(
         }
         partial();
       },
-      (error) => console.error('[ProfileSearch] Search error:', error)
+      (error) => {
+        missing = true;
+        console.error('[ProfileSearch] Search error:', error);
+      }
     ),
-    searchNames(query).then((results) => {
+    searchNames(query, undefined, {
+      retry: options.retry,
+      onFailed: () => (missing = true)
+    }).then((results) => {
       for (const s of results) {
         searchRows.push(
           row(s.pubkey, { name: s.name, picture: s.picture || undefined, nip05: s.nip05 || undefined })
@@ -222,7 +261,9 @@ export async function searchProfiles(
     })
   ]);
   settled = true;
-  return merged();
+  const found = merged();
+  if (missing && found.length === 0) options.onFailed?.();
+  return found;
 }
 
 export async function fetchProfile(pubkey: string): Promise<SearchProfile | null> {

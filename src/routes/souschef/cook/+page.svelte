@@ -49,6 +49,21 @@
   } from '$lib/souschef/cook/session';
   import { setBottomDockClaim } from '$lib/stores/bottomDock';
   import { extractRecipeDetails } from '$lib/recipeValidator';
+  import { isPantryOnly } from '$lib/pantryPosts';
+  import { askCheffyRecipeFlag } from '$lib/cheffyRecipeFlag';
+  import {
+    buildCookRecipeContext,
+    validateRecipeCoordinate
+  } from '$lib/cheffyRecipeContext';
+  import {
+    attachCheffyRecipe,
+    cheffyAttachedRecipe,
+    cheffyPendingSignInRecipe,
+    cheffyRecipeDocked,
+    detachCheffyRecipe,
+    syncCheffyRecipe
+  } from '$lib/stores/cheffyChat';
+  import CheffyIcon from '../../../components/icons/CheffyIcon.svelte';
   import PanLoader from '../../../components/PanLoader.svelte';
   import CaretLeftIcon from 'phosphor-svelte/lib/CaretLeft';
   import CaretRightIcon from 'phosphor-svelte/lib/CaretRight';
@@ -216,10 +231,79 @@
     stepIndex = stepAfter(stepIndex, delta, session.steps.length);
   }
 
+  $: cookCoord = ctx ? validateRecipeCoordinate(ctx.recipe) : null;
+  $: canAskCheffy = Boolean(
+    $askCheffyRecipeFlag &&
+      recipe &&
+      session &&
+      cookCoord &&
+      !isPantryOnly(recipe.event)
+  );
+
+  function buildCurrentCookCheffyContext(liveServings: number | null, liveStep: number | null) {
+    if (!recipe || !session || !cookCoord) return null;
+    // Sous correction #5: buildCookRecipeContext always builds with swaps: []
+    // while scaling ingredient amounts to the servings shown on screen.
+    return buildCookRecipeContext(recipe, {
+      a: cookCoord,
+      servings: liveServings,
+      activeStep: liveStep
+    });
+  }
+
+  function askCheffyAboutStep() {
+    // Sous correction #6: run isPantryOnly right at tap time.
+    if (!canAskCheffy || !recipe || !session || isPantryOnly(recipe.event)) return;
+    const contextInput = buildCurrentCookCheffyContext(
+      servingsInfo?.count ?? servings,
+      view === 'cook' && step ? step.number : null
+    );
+    if (!contextInput) return;
+    attachCheffyRecipe(contextInput, {
+      surface: 'cook',
+      hasSwaps: session.swaps.length > 0
+    });
+  }
+
+  // Live sync when the cook presses Next/Back, switches Cook/Prep, or changes
+  // servings (Check 5). Never steals focus from the page controls.
+  // Reference view, step, servings, and servingsInfo lexically so Svelte 4 tracks all of them.
+  $: if (browser && cookCoord && recipe && session) {
+    const liveServings = servingsInfo?.count ?? servings;
+    const liveStep = view === 'cook' && step ? step.number : null;
+    const attached = $cheffyAttachedRecipe;
+    const pending = $cheffyPendingSignInRecipe;
+    if (attached?.a === cookCoord || pending?.a === cookCoord) {
+      if (!$askCheffyRecipeFlag || isPantryOnly(recipe.event)) {
+        detachCheffyRecipe();
+      } else {
+        const contextInput = buildCurrentCookCheffyContext(liveServings, liveStep);
+        if (contextInput) {
+          syncCheffyRecipe(contextInput, {
+            surface: 'cook',
+            hasSwaps: session.swaps.length > 0
+          });
+        }
+      }
+    } else if (attached && attached.a !== cookCoord) {
+      detachCheffyRecipe();
+    }
+  }
+
   function onKey(e: KeyboardEvent) {
     if (view !== 'cook' || !session) return;
+    if (e.defaultPrevented) return;
     const target = e.target as HTMLElement | null;
     if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+    // Check 17: arrow keys anywhere inside Cheffy (or while a modal Cheffy
+    // covers the page) never change the step behind it.
+    if (
+      target?.closest?.('.cheffy-dialog') ||
+      document.activeElement?.closest?.('.cheffy-dialog') ||
+      document.querySelector('.cheffy-dialog[aria-modal="true"]')
+    ) {
+      return;
+    }
     if (e.key === 'ArrowRight') go(1);
     else if (e.key === 'ArrowLeft') go(-1);
   }
@@ -259,7 +343,11 @@
 
 <svelte:window on:keydown={onKey} />
 
-<div class="max-w-3xl mx-auto px-4 py-6 flex flex-col gap-5" data-testid="souschef-cook">
+<div
+  class="cook-shell max-w-3xl mx-auto px-4 py-6 flex flex-col gap-5"
+  class:cheffy-recipe-docked={$cheffyRecipeDocked}
+  data-testid="souschef-cook"
+>
   {#if !$sousChefCookFlag}
     <p class="text-sm" style="color: var(--color-text-secondary);">
       Cooking with Sous Chef isn’t available yet.
@@ -589,7 +677,7 @@
             {/each}
           </div>
         </div>
-        <div class="grid gap-4 {step.swaps.length ? 'md:grid-cols-2' : ''}">
+        <div class="cook-step-grid grid gap-4 {step.swaps.length ? 'md:grid-cols-2' : ''}">
           <div class="cook-card">
             <p class="text-lg leading-relaxed" data-testid="cook-step-text">{step.text}</p>
             {#if step.times.length}
@@ -597,6 +685,20 @@
                 {#each step.times as t}
                   <span class="cook-chip"><ClockIcon size={14} /> {t}</span>
                 {/each}
+              </div>
+            {/if}
+            {#if canAskCheffy}
+              <div class="mt-3">
+                <button
+                  type="button"
+                  class="ask-cheffy-btn"
+                  on:click={askCheffyAboutStep}
+                  aria-label={`Ask Cheffy about step ${step.number}`}
+                  data-testid="cook-ask-cheffy"
+                >
+                  <CheffyIcon size={18} mono />
+                  <span>Ask Cheffy</span>
+                </button>
               </div>
             {/if}
           </div>
@@ -719,6 +821,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
+    min-height: 44px;
     padding: 0.625rem 1rem;
     border-radius: 9999px;
     border: 1px solid var(--color-input-border);
@@ -729,11 +832,50 @@
     align-items: center;
     justify-content: center;
     gap: 0.25rem;
+    min-height: 44px;
     padding: 0.625rem 1.25rem;
     border-radius: 9999px;
     font-weight: 600;
     background: var(--color-action);
     color: var(--color-on-action);
+  }
+  .ask-cheffy-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 44px;
+    padding: 0 1rem;
+    border-radius: 9999px;
+    border: 1.5px solid var(--color-caption);
+    background-color: var(--color-bg-primary);
+    color: var(--color-text-primary);
+    font-size: 0.875rem;
+    font-weight: 600;
+    line-height: 1.2;
+    cursor: pointer;
+    transition: background-color 140ms ease;
+  }
+  .ask-cheffy-btn:hover {
+    background-color: var(--color-hover-bg);
+  }
+  .ask-cheffy-btn:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+  /* Check 13: left-anchor the cooking column beside docked Cheffy from 1280px
+     and stack any swap card under the step so nothing is covered. */
+  @media (min-width: 1280px) {
+    .cook-shell.cheffy-recipe-docked {
+      margin-left: 0;
+      margin-right: auto;
+      max-width: min(48rem, calc(100% - 424px));
+      padding-left: 0;
+      padding-right: 0;
+    }
+    .cook-shell.cheffy-recipe-docked .cook-step-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
   .cook-link {
     font-size: 0.875rem;

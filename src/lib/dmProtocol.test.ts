@@ -16,6 +16,7 @@ vi.mock('$lib/nostr', async () => {
   const { writable } = await import('svelte/store');
   return {
     ndk: writable({ fetchEvents: (...args: unknown[]) => h.fetchEvents(...args) }),
+    userPublickey: writable(''),
     ensureNdkConnected: async () => {}
   };
 });

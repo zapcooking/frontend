@@ -9,17 +9,18 @@ import {
 } from 'nostr-tools';
 import { normalizeUrl, sha256Hex } from '$lib/nip98';
 
-const { hasActiveMembership, parseRecipe, countRequest } = vi.hoisted(() => ({
-  hasActiveMembership: vi.fn(),
+const { checkMembership, parseRecipe, countRequest } = vi.hoisted(() => ({
+  checkMembership: vi.fn(),
   parseRecipe: vi.fn(),
   countRequest: vi.fn()
 }));
 
 vi.mock('$lib/membershipApi.server', () => ({
-  hasActiveMembership
+  checkMembership
 }));
 
-vi.mock('$lib/parseRecipe.server', () => ({
+vi.mock('$lib/parseRecipe.server', async () => ({
+  ...(await vi.importActual('$lib/parseRecipe.server')),
   parseRecipe
 }));
 
@@ -57,8 +58,12 @@ beforeEach(() => {
   env.MEMBERSHIP_ENABLED = 'true';
   env.RELAY_API_SECRET = 'test-relay-secret';
 
-  hasActiveMembership.mockReset();
-  hasActiveMembership.mockImplementation(async (pubkey: string) => pubkey === memberPubkey);
+  checkMembership.mockReset();
+  checkMembership.mockImplementation(async (pubkey: string) =>
+    pubkey === memberPubkey
+      ? { state: 'active', found: true }
+      : { state: 'inactive', found: false, reason: 'not-found' }
+  );
 
   parseRecipe.mockReset();
   parseRecipe.mockResolvedValue({ ok: true, recipe: MOCK_RECIPE });
@@ -122,7 +127,7 @@ describe('POST /api/extract-recipe auth', () => {
     expect(response.status).toBe(200);
     const data = await response.json();
     expect(data.success).toBe(true);
-    expect(hasActiveMembership).toHaveBeenCalledWith(memberPubkey, 'test-relay-secret');
+    expect(checkMembership).toHaveBeenCalledWith(memberPubkey, 'test-relay-secret');
   });
 
   it('image + valid NIP-98 header + non-member → 403', async () => {
@@ -149,7 +154,7 @@ describe('POST /api/extract-recipe auth', () => {
     const response = await invokePost({ body });
 
     expect(response.status).toBe(401);
-    expect(hasActiveMembership).not.toHaveBeenCalled();
+    expect(checkMembership).not.toHaveBeenCalled();
     expect(parseRecipe).not.toHaveBeenCalled();
   });
 
@@ -168,7 +173,7 @@ describe('POST /api/extract-recipe auth', () => {
       const response = await invokePost({ body });
 
       expect(response.status).toBe(401);
-      expect(hasActiveMembership).not.toHaveBeenCalled();
+      expect(checkMembership).not.toHaveBeenCalled();
       expect(parseRecipe).not.toHaveBeenCalled();
     } finally {
       delete env.EXTRACT_LEGACY_AUTH;
@@ -197,7 +202,7 @@ describe('POST /api/extract-recipe auth', () => {
     const response = await invokePost({ body });
 
     expect(response.status).toBe(200);
-    expect(hasActiveMembership).not.toHaveBeenCalled();
+    expect(checkMembership).not.toHaveBeenCalled();
     expect(countRequest).toHaveBeenCalled();
     expect(parseRecipe).toHaveBeenCalled();
   });

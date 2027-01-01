@@ -410,7 +410,7 @@ describe('an upload and a draft that was not saved yet', () => {
     first.destroy();
     localStorage.setItem(draftKey(NOTE_DRAFT, h.pubkey), JSON.stringify({ content: 'The unsent post', media: [] }));
     const restore = {
-      poll: null, zapPoll: null, relayMode: 'all' as const, sensitive: false, publishAt: 0, openPicker: false, rescheduling: null
+      poll: null, relayMode: 'all' as const, sensitive: false, publishAt: 0, openPicker: false, rescheduling: null
     };
     const handle = await mount({ tab: 'notes', initialRestore: restore });
     choose(
@@ -1673,7 +1673,7 @@ describe('one draft in the place of another', () => {
       tab,
       onClose: () => {},
       initialRestore: {
-        poll: null, zapPoll: null, relayMode: 'all', sensitive: false, publishAt, openPicker: false,
+        poll: null, relayMode: 'all', sensitive: false, publishAt, openPicker: false,
         rescheduling: { id: 'e'.repeat(64), publishAt }
       } as never
     });
@@ -2079,6 +2079,29 @@ describe('what Post sends', () => {
     expect(row.dataset.fold).toBeUndefined();
   });
 
+  it('names the pictures of the custom emoji in it, and shows them in the picker and the preview', async () => {
+    const soup = { shortcode: 'soup', url: 'https://i.example/soup.png' };
+    localStorage.setItem(`zapcooking_custom_emoji:${h.pubkey}`, JSON.stringify({
+      list: { pubkey: h.pubkey, tags: [['a', `30030:${h.pubkey}:food`]] },
+      sets: [{ pubkey: h.pubkey, tags: [['d', 'food'], ['title', 'Food'], ['emoji', soup.shortcode, soup.url]] }]
+    }));
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    await mount({ tab: 'notes', live: true });
+    countdown(false);
+    type('Dinner ');
+    tool('[title="Emoji"]');
+    tool('.emoji-tab[title="Food"]');
+    tool('.emoji-cell[title=":soup:"]');
+    expect(editor().textContent).toContain(':soup:');
+    [...container.querySelectorAll('button')].find((b) => b.textContent === 'Preview')!.click();
+    expect(container.querySelector<HTMLImageElement>('.preview-body img.custom-emoji')!.src).toBe(soup.url);
+    [...container.querySelectorAll('button')].find((b) => b.textContent === 'Write')!.click();
+    el('post').click();
+    await vi.waitFor(() => expect(h.posted).toHaveLength(1), 5000);
+    expect(h.posted[0].tags).toContainEqual(['emoji', 'soup', soup.url, `30030:${h.pubkey}:food`]);
+  }, 10000);
+
   it('is Pantry only and sensitive still, after closing and opening the draft again', async () => {
     const first = await mount({ tab: 'notes', live: true });
     type('For members');
@@ -2221,7 +2244,7 @@ describe('what Post sends', () => {
       tab: 'notes',
       live: true,
       initialRestore: {
-        poll: null, zapPoll: null, relayMode: 'all', sensitive: false, publishAt, openPicker: false,
+        poll: null, relayMode: 'all', sensitive: false, publishAt, openPicker: false,
         rescheduling: { id: 'e'.repeat(64), publishAt, relayMode: 'all', relays: [] }
       }
     });
@@ -2454,7 +2477,7 @@ describe('what Post sends', () => {
     const handle = await mount({
       tab: 'notes',
       initialRestore: {
-        poll: null, zapPoll: null, relayMode: 'pantry', sensitive: false, publishAt: 0, openPicker: false, rescheduling: null
+        poll: null, relayMode: 'pantry', sensitive: false, publishAt: 0, openPicker: false, rescheduling: null
       }
     });
     choose(
