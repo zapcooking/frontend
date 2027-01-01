@@ -15,7 +15,10 @@ const text = (value: unknown) => (typeof value === 'string' && value.trim()) || 
 /** Their newest profile, from relays. Throws when it can't be read for certain. */
 export async function readZapProfile(ndk: NDK, pubkey: string): Promise<ZapProfile> {
   const loaded = withPendingKind0(ndk, pubkey, await loadLatestKind0(ndk, pubkey));
-  const fields = loaded.status === 'found' ? loaded.content : {};
+  return zapProfileOf(loaded.status === 'found' ? loaded.content : {});
+}
+
+export function zapProfileOf(fields: Record<string, unknown>): ZapProfile {
   return {
     address: text(fields.lud16),
     older: !!text(fields.lud06),

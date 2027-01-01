@@ -40,6 +40,12 @@ const ME = 'a'.repeat(64);
 const useWallet = (id: number) => (activeWallet as unknown as Writable<object>).set({ id });
 let shown: WalletZapSetup;
 const published = vi.fn();
+type Stop = { loaded: (profile: object) => void; signed: () => void };
+/** What their profile has as it is published, when that isn't what was read before. */
+let now: object | null;
+let whileSigning: () => void;
+/** The new profile went out. */
+const sent = vi.fn();
 const done = vi.fn();
 const settle = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 const text = () => document.body.textContent!.replace(/\s+/g, ' ');
@@ -65,7 +71,17 @@ beforeEach(() => {
   m.existing.mockResolvedValue(null);
   m.free.mockResolvedValue(true);
   m.register.mockImplementation(async (name: string) => `${name}@sats.zap.cooking`);
-  m.sync.mockResolvedValue(true);
+  // As the real one: reads the profile, signs, and may be stopped after each.
+  m.sync.mockImplementation(async (_address: string, _pubkey: string, _ndk: object, stop: Stop) => {
+    stop.loaded(now ?? { lud16: (await m.profile()).address });
+    whileSigning();
+    stop.signed();
+    sent();
+    return true;
+  });
+  now = null;
+  whileSigning = () => {};
+  sent.mockReset();
 });
 afterEach(() => {
   shown.$destroy();
@@ -78,7 +94,8 @@ it('one press: a free name is registered and put on the profile', async () => {
   expect(document.querySelector('input')!.value).toBe('zoezaps');
   await press('Turn on zaps');
   expect(m.register).toHaveBeenCalledWith('zoezaps');
-  expect(m.sync).toHaveBeenCalledWith('zoezaps@sats.zap.cooking', ME, {});
+  expect(m.sync.mock.calls[0].slice(0, 3)).toEqual(['zoezaps@sats.zap.cooking', ME, {}]);
+  expect(sent).toHaveBeenCalledTimes(1);
   expect(text()).toContain('You can get zapped! zoezaps@sats.zap.cooking');
   expect(published).toHaveBeenCalledWith({ address: 'zoezaps@sats.zap.cooking', pubkey: ME });
   await press('Go to my wallet');
@@ -117,7 +134,8 @@ it('the profile could not be read at first: the same, before anything is changed
   expect(text()).toContain('It will be replaced');
   expect(text()).not.toContain("couldn't read your profile");
   await press('Use this address');
-  expect(m.sync).toHaveBeenCalledWith('zoe@this.com', ME, {});
+  expect(m.sync.mock.calls[0].slice(0, 2)).toEqual(['zoe@this.com', ME]);
+  expect(sent).toHaveBeenCalledTimes(1);
 });
 
 it('a taken name cannot be used, and is told while typing', async () => {
@@ -172,4 +190,58 @@ it('another wallet pays by now: nothing is registered, or what was is not publis
   await press('Turn on zaps');
   expect(m.register).toHaveBeenCalledTimes(1);
   expect(m.sync).not.toHaveBeenCalled();
+});
+
+it('an address added in another app meanwhile is shown before it is replaced', async () => {
+  await show('zoe@this.com');
+  now = { lud16: 'zoe@other.com' };
+  await press('Turn on zaps');
+  expect(sent).not.toHaveBeenCalled();
+  expect(text()).toContain('Your profile has zoe@other.com. It will be replaced');
+  expect(text()).toContain('Your profile has changed meanwhile');
+  // Changed once more.
+  now = { lud16: 'zoe@third.com' };
+  await press('Use this address');
+  expect(sent).not.toHaveBeenCalled();
+  expect(text()).toContain('Your profile has zoe@third.com');
+  await press('Use this address');
+  expect(sent).toHaveBeenCalledTimes(1);
+});
+
+it('the same when a name is picked here: none is registered before', async () => {
+  await show();
+  m.profile.mockResolvedValue({ address: 'zoe@other.com', older: false, names: [] });
+  await press('Turn on zaps');
+  expect(m.register).not.toHaveBeenCalled();
+  expect(text()).toContain('Your profile has zoe@other.com');
+  await press('Use this address');
+  expect(sent).toHaveBeenCalledTimes(1);
+});
+
+it('another wallet or account by the time it is signed: it does not go out', async () => {
+  await show('zoe@this.com');
+  whileSigning = () => useWallet(2);
+  await press('Turn on zaps');
+  expect(sent).not.toHaveBeenCalled();
+  expect(published).not.toHaveBeenCalled();
+  useWallet(1);
+  whileSigning = () => (userPublickey as Writable<string>).set('b'.repeat(64));
+  await press('Turn on zaps');
+  expect(sent).not.toHaveBeenCalled();
+});
+
+it('an older kind of address is mentioned, at first or when it turns up', async () => {
+  m.profile.mockResolvedValue({ address: null, older: true, names: [] });
+  await show('zoe@this.com');
+  expect(text()).toContain('Your profile has an older kind of address, so people can already zap you');
+  expect(text()).not.toContain('so people can zap you.');
+  shown.$destroy();
+  m.profile.mockResolvedValue({ address: null, older: false, names: [] });
+  await show('zoe@this.com');
+  now = { lud06: 'lnurl1x' };
+  await press('Turn on zaps');
+  expect(sent).not.toHaveBeenCalled();
+  expect(text()).toContain('an older kind of address');
+  await press('Use this address');
+  expect(sent).toHaveBeenCalledTimes(1);
 });

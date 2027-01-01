@@ -1,9 +1,9 @@
 import { expect, it, vi } from 'vitest';
 
-const m = vi.hoisted(() => ({ load: vi.fn() }));
+const m = vi.hoisted(() => ({ load: vi.fn(), pending: null as object | null }));
 vi.mock('$lib/ownKind0', () => ({
   loadLatestKind0: m.load,
-  withPendingKind0: (_ndk: unknown, _pubkey: string, loaded: unknown) => loaded
+  withPendingKind0: (_ndk: unknown, _pubkey: string, loaded: unknown) => m.pending ?? loaded
 }));
 import { addressNameIdeas, readZapProfile, sameAddress, toAddressName } from './zapAddress';
 
@@ -39,4 +39,11 @@ it('reads the address, and does not guess when the profile cannot be read', asyn
 it('compares addresses, and none is never the same as none', () => {
   expect(sameAddress('Zoe@x.com ', 'zoe@x.com')).toBe(true);
   expect(sameAddress(null, null)).toBe(false);
+});
+
+it("a new account's profile that no relay has accepted yet counts", async () => {
+  m.load.mockResolvedValueOnce({ status: 'none' });
+  m.pending = { status: 'found', content: { name: 'Zoe', lud16: 'zoe@x.com' } };
+  expect(await readZapProfile({} as never, PK)).toMatchObject({ address: 'zoe@x.com', names: ['Zoe', undefined] });
+  m.pending = null;
 });

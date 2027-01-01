@@ -17,7 +17,9 @@
     addressNameIdeas,
     readZapProfile,
     sameAddress,
-    toAddressName
+    toAddressName,
+    zapProfileOf,
+    type ZapProfile
   } from '$lib/wallet/zapAddress';
   import LightningIcon from 'phosphor-svelte/lib/Lightning';
 
@@ -35,6 +37,8 @@
   let typed = false;
   /** On their profile now. Undefined until it has been read. */
   let published: string | null | undefined = undefined;
+  /** It has the older kind, which can be zapped too. */
+  let older = false;
   let preparing = true;
   /** The profile couldn't be read: it may well have an address. */
   let unread = false;
@@ -52,7 +56,7 @@
   onMount(async () => {
     const profile = await readZapProfile(get(ndk), pubkey).catch(() => null);
     if (gone) return;
-    if (profile) published = profile.address;
+    if (profile) show(profile);
     else unread = true;
     if (!address) {
       // A restored wallet may turn out to have one already.
@@ -95,7 +99,22 @@
     }, 400);
   }
 
+  function show(profile: ZapProfile) {
+    published = profile.address;
+    older = !profile.address && profile.older;
+    unread = false;
+  }
   class Switched extends Error {}
+  /** The profile isn't what they were shown: show that first. */
+  class Changed extends Error {}
+  function asShown(now: ZapProfile, mine: string | null) {
+    const news = now.address
+      ? !sameAddress(now.address, published) && !sameAddress(now.address, mine)
+      : now.older && !older;
+    const first = published === undefined;
+    show(now);
+    if (news) throw new Changed(first ? '' : 'Your profile has changed meanwhile. Check it, then press again.');
+  }
   /** The wallet and the signer are the signed-in account's, whoever that is by now. */
   function stillThem() {
     const what = get(userPublickey) !== pubkey ? 'accounts' : get(activeWallet)?.id !== wallet ? 'wallets' : '';
@@ -108,27 +127,31 @@
     error = '';
     let mine = address;
     try {
-      if (published === undefined) {
-        published = (await readZapProfile(get(ndk), pubkey)).address;
-        unread = false;
-        // They haven't seen that this replaces an address: show it first.
-        if (published && !sameAddress(published, mine)) return;
-      }
+      // No name is registered before they have seen what it replaces.
+      if (!mine || published === undefined) asShown(await readZapProfile(get(ndk), pubkey), mine);
       stillThem();
       if (!mine) registered = mine = await registerLightningAddress(name);
       stillThem();
-      await syncLightningAddressToProfile(mine, pubkey, get(ndk));
+      const as = mine;
+      await syncLightningAddressToProfile(as, pubkey, get(ndk), {
+        loaded: (now) => {
+          stillThem();
+          asShown(zapProfileOf(now), as);
+        },
+        signed: stillThem
+      });
       finished = mine;
       dispatch('published', { address: mine, pubkey });
     } catch (e) {
       const why = e instanceof Error ? e.message : 'Something went wrong. Try again.';
-      error = mine && !(e instanceof Switched) ? `It isn't on your profile yet, so you can't get zapped. ${why}` : why;
+      error = mine && !(e instanceof Switched || e instanceof Changed) ? `It isn't on your profile yet, so you can't get zapped. ${why}` : why;
     } finally {
       busy = false;
     }
   }
 
   $: replaces = published && !sameAddress(published, address) ? published : null;
+  $: replacing = !!replaces || older;
   $: canPublish = !!address || (name.length >= 3 && available === true);
   $: status = !name
     ? preparing
@@ -152,10 +175,13 @@
     </div>
     <button type="button" class="wallet-big-btn main" on:click={() => dispatch('done')}>Go to my wallet</button>
   {:else}
-    <h3>{replaces ? 'Zaps go to another wallet' : 'Get zapped for your recipes'}</h3>
+    <h3>{replacing ? 'Zaps go to another wallet' : 'Get zapped for your recipes'}</h3>
     <p>
       {#if replaces}
         Your profile has <strong>{replaces}</strong>. It will be replaced with this wallet's address:
+      {:else if older}
+        Your profile has an older kind of address, so people can already zap you. Many apps will use this
+        wallet's address instead:
       {:else}
         Put a Lightning address on your profile so people can zap you.
       {/if}
@@ -188,10 +214,10 @@
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <button type="submit" class="wallet-big-btn main" disabled={busy || preparing || !canPublish}>
-      {busy ? 'Turning on zaps...' : replaces ? 'Use this address' : 'Turn on zaps'}
+      {busy ? 'Turning on zaps...' : replacing ? 'Use this address' : 'Turn on zaps'}
     </button>
     <button type="button" class="wallet-big-btn" disabled={busy} on:click={() => dispatch('done')}>
-      {replaces ? 'Keep my other address' : 'Not now'}
+      {replacing ? 'Keep my other address' : 'Not now'}
     </button>
   {/if}
 </form>
