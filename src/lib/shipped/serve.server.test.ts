@@ -195,4 +195,54 @@ describe('loadPowPage', () => {
     expect(page).toEqual({ state: 'unavailable' });
     expect(headers['cache-control']).toBe('no-store');
   });
+
+  it('never leaks relay secret titles, links, PR numbers, or labels into /pow page data', async () => {
+    const store = memoryKV();
+    const secretGithub = (async (_url: string, init: RequestInit) => {
+      const { variables } = JSON.parse(init.body as string);
+      const page = structuredClone(fixture.listPage);
+      const pr = page.data.repository.pullRequests;
+      pr.pageInfo.hasNextPage = false;
+      pr.nodes = [
+        {
+          ...pr.nodes[0],
+          id: `PR_${variables.name}`,
+          number: variables.name.includes('relay') ? 9090 : 12,
+          title: variables.name.includes('relay')
+            ? `SECRET_PAGE_TITLE_${variables.name}`
+            : `Public title ${variables.name}`,
+          url: `https://github.com/zapcooking/${variables.name}/pull/${variables.name.includes('relay') ? 9090 : 12}`,
+          labels: {
+            nodes: [{ name: variables.name.includes('relay') ? 'SECRET_PAGE_LABEL' : 'public-label' }]
+          }
+        }
+      ];
+      return new Response(JSON.stringify(page), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    await refreshPow(store.kv, createGithubClient(TOKEN, secretGithub), NOW);
+    const { data: page } = await load({ POW: store.kv });
+    expect(page.state).toBe('ok');
+    if (page.state === 'ok') {
+      expect(page.summary.totals.prs).toBe(5);
+      expect(page.summary.byRepo['member-relay'].prs).toBe(1);
+      expect(page.summary.byRepo['feed-relay'].prs).toBe(1);
+      expect(page.summary.recent.map((r) => r.repo).sort()).toEqual([
+        'frontend',
+        'zap_cooking_android',
+        'zapcooking_ios'
+      ]);
+      const serialized = JSON.stringify(page);
+      for (const secret of [
+        'SECRET_PAGE_TITLE_member-relay',
+        'SECRET_PAGE_TITLE_feed-relay',
+        'SECRET_PAGE_LABEL',
+        'member-relay/pull/9090',
+        'feed-relay/pull/9090',
+        '9090'
+      ]) {
+        expect(serialized).not.toContain(secret);
+      }
+    }
+  });
 });
