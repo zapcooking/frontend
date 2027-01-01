@@ -20,13 +20,7 @@
     align-items: center;
     justify-content: center;
     color: currentColor;
-    transition: filter 220ms ease, transform 220ms ease;
-  }
-
-  .is-active {
-    filter:
-      drop-shadow(0 0 3px rgba(168, 85, 247, 0.7))
-      drop-shadow(0 0 8px rgba(168, 85, 247, 0.35));
+    transition: transform 220ms ease;
   }
 
   .is-active :global(svg) {

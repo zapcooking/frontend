@@ -82,7 +82,12 @@
         <div class="nrc-bar-row" class:highlight={highlightDimension === dim.key}>
           <span class="nrc-bar-icon">{dim.icon}</span>
           <div class="nrc-bar-track">
-            <div class="nrc-bar-fill" style="width: {score * 10}%;" />
+            <div
+              class="nrc-bar-fill"
+              class:nrc-bar-moderate={score >= 4 && score < 7}
+              class:nrc-bar-light={score <= 3}
+              style="width: {score * 10}%;"
+            />
           </div>
         </div>
       {/each}
@@ -108,7 +113,7 @@
     color: inherit;
   }
   .nrc-card:hover {
-    border-color: rgba(34, 197, 94, 0.25);
+    border-color: color-mix(in srgb, var(--color-nourish) 30%, transparent);
     transform: translateY(-2px);
   }
 
@@ -173,8 +178,8 @@
     font-weight: 500;
     padding: 0.0625rem 0.375rem;
     border-radius: 9999px;
-    background: rgba(34, 197, 94, 0.08);
-    color: #22c55e;
+    background: color-mix(in srgb, var(--color-nourish) 10%, transparent);
+    color: var(--color-nourish);
     white-space: nowrap;
   }
 
@@ -191,7 +196,7 @@
     gap: 0.25rem;
   }
   .nrc-bar-row.highlight .nrc-bar-fill {
-    opacity: 0.85;
+    opacity: 1;
   }
   .nrc-bar-icon {
     font-size: 0.5rem;
@@ -209,9 +214,16 @@
   .nrc-bar-fill {
     height: 100%;
     border-radius: 2px;
-    background: #22c55e;
-    opacity: 0.5;
+    background: var(--color-nourish);
+    opacity: 0.85;
     transition: width 400ms ease-out;
+  }
+  .nrc-bar-fill.nrc-bar-moderate {
+    background: var(--color-nourish-mid);
+  }
+  .nrc-bar-fill.nrc-bar-light {
+    background: var(--color-caption);
+    opacity: 0.8;
   }
 
   /* Summary */

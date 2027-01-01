@@ -1475,8 +1475,13 @@
   }
   .nourish-empty-prompt:hover {
     opacity: 1;
-    border-color: rgba(34, 197, 94, 0.3);
-    color: #22c55e;
+    border-color: color-mix(in srgb, var(--color-nourish) 35%, transparent);
+    color: var(--color-nourish);
+  }
+  .nourish-empty-prompt:focus-visible {
+    opacity: 1;
+    outline: 2px solid var(--color-nourish);
+    outline-offset: 2px;
   }
 
   /* Dark mode support for prose content */
