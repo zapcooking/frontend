@@ -273,3 +273,46 @@ export function consumeCheffyPrompt(): string | null {
   }
   return null;
 }
+
+// ── Shared conversation history bounds ──────────────────────────
+// Client chat pages and POST /api/zappy share one trim rule so long
+// chats never exceed the HTTP body limit (256 KiB) while still keeping
+// every turn the server actually sends to the model.
+
+export const CHEFFY_MAX_HISTORY_TURNS = 12;
+export const CHEFFY_EXPERIENCE_MAX_HISTORY = 6;
+export const CHEFFY_MAX_HISTORY_MESSAGE_CHARS = 4000;
+
+export interface CheffyApiMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+/**
+ * Trim a chat history array to the exact window POST /api/zappy uses:
+ * last 12 non-empty messages for members (6 for free accounts), each
+ * capped at 4,000 characters.
+ */
+export function trimCheffyHistory(
+  raw: readonly unknown[] | null | undefined,
+  opts: { isExperience?: boolean } = {}
+): CheffyApiMessage[] {
+  if (!Array.isArray(raw)) return [];
+  const turnLimit = opts.isExperience ? CHEFFY_EXPERIENCE_MAX_HISTORY : CHEFFY_MAX_HISTORY_TURNS;
+  return raw
+    .filter(
+      (m): m is { role: 'user' | 'assistant'; content: string } =>
+        Boolean(m) &&
+        typeof m === 'object' &&
+        ((m as { role?: unknown }).role === 'user' ||
+          (m as { role?: unknown }).role === 'assistant') &&
+        typeof (m as { content?: unknown }).content === 'string' &&
+        (m as { content: string }).content.trim().length > 0
+    )
+    .slice(-turnLimit)
+    .map((m) => ({
+      role: m.role,
+      content: m.content.slice(0, CHEFFY_MAX_HISTORY_MESSAGE_CHARS)
+    }));
+}
+

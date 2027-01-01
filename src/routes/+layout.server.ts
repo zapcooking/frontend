@@ -41,6 +41,9 @@ export const load: LayoutServerLoad = async () => {
     // Taste Test (docs/taste-test.md): a recipe, then a grocery list, from Cheffy.
     // Off unless PUBLIC_TASTE_TEST_ENABLED is 'true'.
     tasteTestEnabled: env.PUBLIC_TASTE_TEST_ENABLED || 'false',
+    // Ask Cheffy about the recipe you're looking at.
+    // Off unless PUBLIC_ASK_CHEFFY_RECIPE_ENABLED is 'true'.
+    askCheffyRecipeEnabled: env.PUBLIC_ASK_CHEFFY_RECIPE_ENABLED || 'false',
     // Cooks' public pages (/kitchen/<name>). Off unless KITCHEN_PAGES_ENABLED is 'true'.
     kitchenPagesEnabled: kitchenPagesOn(privateEnv)
   };
