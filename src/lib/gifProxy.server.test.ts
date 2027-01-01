@@ -42,6 +42,20 @@ describe('proxyGifRequest: configuration and input', () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
+	it('400 for a secret key, without calling upstream or counting it', async () => {
+		// Made-up strings in the right shape, not real keys.
+		const body = 'q9x8gf2tvdw0s3jn54khce6mua7l';
+		const db = createRateDatabase();
+		for (const endpoint of ['search', 'suggest'] as const) {
+			for (const q of [`nsec1${body}${body}qq`, `NCRYPTSEC1${body.toUpperCase()}`, `pie nsec1${body}`, `sec1${body}`]) {
+				const request = proxyGifRequest(endpoint, params({ q }), ctx(db));
+				await expect(request).rejects.toMatchObject({ status: 400, body: { message: 'Not a search term' } });
+			}
+		}
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(db.rows('rate_counts')).toEqual([]);
+	});
+
 	it('normalizes the query: trimmed, ≤500 chars, safe=1, limit 1–50 (default 24), offset 0–199', async () => {
 		const cases: [Record<string, string>, { limit: string; offset: string }][] = [
 			[{ q: '  pie  ' }, { limit: '24', offset: '0' }],
