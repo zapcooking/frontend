@@ -118,8 +118,9 @@
     // size and weeknight time limits in the cook's browser. Needs
     // PUBLIC_KITCHEN_PROFILE_ENABLED. "false" turns it off; saved preferences stay.
     "PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED": "true",
-    // Nourish carb line (docs/ai/kitchen-profile.md). Off in production; on for previews.
-    "PUBLIC_NOURISH_CARB_LINE_ENABLED": "false",
+    // Nourish carb line (docs/ai/kitchen-profile.md). Needs PUBLIC_KITCHEN_PROFILE_ENABLED.
+    // "false" turns it off; saved preferences stay.
+    "PUBLIC_NOURISH_CARB_LINE_ENABLED": "true",
     // "Swaps I always make" (docs/ai/kitchen-profile.md). Off in production; on for previews.
     // Sends the cook's typed swaps to the AI provider with Cheffy messages: Seth approves turning it on.
     "PUBLIC_USUAL_SWAPS_ENABLED": "false",

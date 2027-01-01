@@ -1,8 +1,8 @@
 /**
  * These flags reach the page as strings; the root layout turns each on only
  * for exactly 'true'. Missing or any other value: off. wrangler.jsonc keeps
- * automatic memory, Keepers, Dinner changes and Taste Test on in production and
- * previews, and the Nourish carb line and usual swaps on for previews only.
+ * automatic memory, Keepers, Dinner changes, Taste Test and the Nourish carb line
+ * on in production and previews, and usual swaps on for previews only.
  */
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -133,11 +133,11 @@ describe('PUBLIC_NOURISH_CARB_LINE_ENABLED', () => {
     }
   });
 
-  it('wrangler.jsonc: false in production, true for previews', () => {
+  it('wrangler.jsonc: true in production and previews', () => {
     const src = readFileSync('wrangler.jsonc', 'utf8');
     const preview = src.indexOf('"preview"');
     const found = [...src.matchAll(/"PUBLIC_NOURISH_CARB_LINE_ENABLED":\s*"(\w+)"/g)];
-    expect(found.map((m) => m[1])).toEqual(['false', 'true']);
+    expect(found.map((m) => m[1])).toEqual(['true', 'true']);
     expect(found[0].index).toBeLessThan(preview);
     expect(found[1].index).toBeGreaterThan(preview);
   });
