@@ -78,6 +78,7 @@ vi.mock('$lib/wallet/nwcBackup', () => ({
 }));
 
 import { walletModalOpen } from '$lib/wallet/walletModalStore';
+import { isUnsaved, setUnsaved } from '$lib/wallet/unsavedWallets';
 import WalletModal from './WalletModal.svelte';
 
 let panel: SvelteComponent;
@@ -127,4 +128,36 @@ for (const [when, saved, asks] of [
     panel.$destroy();
     walletModalOpen.set(false);
     document.body.innerHTML = '';
+  });
+
+const ID = '0123456789abcdef';
+const ME = 'a'.repeat(64);
+for (const [when, saved, unsaved, says, action] of [
+  ['a relay did not answer and none was found', { complete: false, answered: true, spark: {} }, false, 'No backup found yet', 'Back up'],
+  ['the same, for a wallet made here', { complete: false, answered: true, spark: {} }, true, 'Not backed up', 'Back up'],
+  ['nobody could be asked, for a wallet made here', null, true, 'Not backed up', 'Back up'],
+  ['every relay says there is none', { complete: true, answered: true, spark: {} }, false, 'Not backed up', 'Back up'],
+  ['a wallet made here was backed up elsewhere', { complete: false, answered: true, spark: { [ID]: 1_700_000_000 } }, true, 'Backed up', 'Manage']
+] as const)
+  it(`the wallet's screen says "${says}" when ${when}, also when opened again`, async () => {
+    Object.assign(Element.prototype, { animate: () => ({ cancel() {}, finished: Promise.resolve() }) });
+    Object.assign(HTMLDialogElement.prototype, { show() {} });
+    localStorage.clear();
+    setUnsaved(ME, ID, unsaved);
+    if (saved) m.backups.mockResolvedValue(saved);
+    else m.backups.mockRejectedValue(new Error('offline'));
+    for (let opened = 0; opened < 2; opened++) {
+      walletModalOpen.set(true);
+      panel = new WalletModal({ target: document.body });
+      await wait(100);
+      const row = document.querySelector<HTMLElement>('.wallet-row.backup')!;
+      expect(row.textContent!.replace(/\s+/g, ' ')).toContain(says);
+      expect(row.querySelector('.wallet-row-action')!.textContent!.trim()).toBe(action);
+      expect(row.classList.contains('missing')).toBe(action === 'Back up');
+      panel.$destroy();
+      walletModalOpen.set(false);
+      document.body.innerHTML = '';
+    }
+    // A backup that was seen ends it.
+    expect(isUnsaved(ME, ID)).toBe(unsaved && action === 'Back up');
   });

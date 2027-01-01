@@ -333,6 +333,12 @@ it('a new wallet can be opened without a backup, and home says there is none', a
   await press('Not now');
   // The relays can't be asked here, but it was made a moment ago.
   await vi.waitFor(() => expect(text()).toContain('Not backed up'));
+  // Opened again, where no relay answers: it is still known that this one was never backed up.
+  panel.$destroy();
+  panel = new WalletPanel({ target: document.body });
+  await new Promise((r) => setTimeout(r, 300));
+  expect(text()).toContain('Not backed up');
+  expect(text()).toContain('Back up');
   // Removing it still asks about the phrase.
   document.querySelector<HTMLElement>('[title="Wallet settings"]')!.click();
   await new Promise((r) => setTimeout(r, 20));

@@ -283,6 +283,8 @@ function startSearch(pubkey: string): BackupSearch {
 export interface SavedBackups {
   /** Every relay answered: what isn't here doesn't exist. */
   complete: boolean;
+  /** Their relay list was read, and a relay answered: looked for, if not everywhere. */
+  answered: boolean;
   nwc?: number;
   /** By wallet id. */
   spark: Record<string, number>;
@@ -291,8 +293,8 @@ export interface SavedBackups {
 }
 
 export async function savedBackups(pubkey: string): Promise<SavedBackups> {
-  const { events, complete } = await searchWalletBackups(pubkey).done;
-  const saved: SavedBackups = { complete, spark: {} };
+  const { events, complete, answered } = await searchWalletBackups(pubkey).done;
+  const saved: SavedBackups = { complete, answered, spark: {} };
   for (const { dTag, event } of newestBackups(
     events,
     pubkey,

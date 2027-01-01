@@ -100,6 +100,7 @@
   import { hasEncryptionSupport } from '$lib/encryptionService';
   import { syncLightningAddressToProfile } from '$lib/spark/profileSync';
   import { readZapProfile } from '$lib/wallet/zapAddress';
+  import { isUnsaved, setUnsaved } from '$lib/wallet/unsavedWallets';
   import { qr } from '@svelte-put/qr/svg';
   import { ndk, ndkReady } from '$lib/nostr';
   import { nip19 } from 'nostr-tools';
@@ -2420,10 +2421,12 @@
     errorMessage = '';
 
     try {
-      const newMnemonic = await createSparkWallet($userPublickey, BREEZ_API_KEY);
+      const owner = $userPublickey;
+      const newMnemonic = await createSparkWallet(owner, BREEZ_API_KEY);
       // Register in wallet store with walletId so deletion can target the right relay backup
       const id = getSparkWalletId(newMnemonic);
       justCreated = id;
+      setUnsaved(owner, id, true);
       askForZaps = true;
       await connectWallet(4, id);
       closePicker();
@@ -2703,8 +2706,11 @@
     isBackingUp = true;
     errorMessage = '';
 
+    const owner = $userPublickey;
+    const id = $activeWallet?.kind === 4 ? $activeWallet.data : '';
     try {
-      await backupWalletToNostr($userPublickey);
+      await backupWalletToNostr(owner);
+      if (id) setUnsaved(owner, id, false);
       successMessage = 'Wallet backed up to Nostr relays!';
       if ($activeWallet?.kind === 4) activeBackup = { is: 'saved', at: Date.now() / 1000 };
       if (walletToDelete?.kind === 4) removalSaved = true;
@@ -2739,10 +2745,15 @@
     successMessage = 'Good. Keep it somewhere safe.';
   }
 
-  /** `elsewhere`: another app saved it. `unknown`: a relay didn't answer, or only the signer could tell. */
-  let activeBackup: { is: 'looking' | 'saved' | 'elsewhere' | 'missing' | 'unknown'; at?: number } = {
-    is: 'looking'
-  };
+  /**
+   * `elsewhere`: another app saved it. `missing`: there is none, for certain. `unseen`: none was
+   * found, but some relays didn't answer. `unknown`: nobody could be asked, or only the signer
+   * could tell.
+   */
+  let activeBackup: {
+    is: 'looking' | 'saved' | 'elsewhere' | 'missing' | 'unseen' | 'unknown';
+    at?: number;
+  } = { is: 'looking' };
   let backupCheck = 0;
   async function checkActiveBackup(wallet: Wallet) {
     const check = ++backupCheck;
@@ -2750,10 +2761,14 @@
       activeBackup = { is: 'missing' };
       return;
     }
-    activeBackup = { is: 'looking' };
+    const owner = $userPublickey;
+    // Made here and never backed up: that is known, whoever doesn't answer.
+    const made = wallet.kind === 4 && isUnsaved(owner, wallet.data);
+    const before: typeof activeBackup = { is: made ? 'missing' : 'looking' };
+    activeBackup = before;
     let found: typeof activeBackup = { is: 'unknown' };
     try {
-      const saved = await savedBackups($userPublickey);
+      const saved = await savedBackups(owner);
       if (wallet.kind === 3) {
         if (saved.nwc && (await isOurNwcBackupOf($userPublickey, wallet.data))) {
           found = { is: 'saved', at: saved.nwc };
@@ -2764,14 +2779,17 @@
         }
       } else if (saved.spark[wallet.data]) {
         found = { is: 'saved', at: saved.spark[wallet.data] };
-      } else if (saved.complete && !saved.olderSpark && /^[0-9a-f]{16}$/.test(wallet.data)) {
-        found = { is: 'missing' };
+      } else if (!saved.olderSpark && /^[0-9a-f]{16}$/.test(wallet.data)) {
+        if (saved.complete) found = { is: 'missing' };
+        else if (saved.answered) found = { is: 'unseen' };
       }
     } catch {
       // Can't tell.
     }
+    if (made && found.is === 'saved') setUnsaved(owner, wallet.data, false);
+    else if (made) found = { is: 'missing' };
     // Another wallet by now, or this one was backed up while we looked.
-    if (check !== backupCheck || activeBackup.is !== 'looking') return;
+    if (check !== backupCheck || activeBackup !== before) return;
     activeBackup = found;
   }
 
@@ -3291,16 +3309,17 @@
             activeBackup.is === 'saved' ||
             activeBackup.is === 'elsewhere' ||
             ($activeWallet.kind === 4 && writtenFor === $activeWallet.data)}
+          {@const unsaved = !safe && (activeBackup.is === 'missing' || activeBackup.is === 'unseen')}
           <button
             type="button"
             class="wallet-row backup"
             class:safe
-            class:missing={activeBackup.is === 'missing' && !safe}
+            class:missing={unsaved}
             on:click={() => show('backups')}
           >
             {#if safe}
               <CheckCircleIcon size={22} weight="fill" class="flex-shrink-0" />
-            {:else if activeBackup.is === 'missing'}
+            {:else if unsaved}
               <WarningIcon size={22} weight="fill" class="flex-shrink-0" />
             {:else if activeBackup.is === 'looking'}
               <Spinner size="22px" />
@@ -3316,6 +3335,8 @@
                 Phrase written down
               {:else if activeBackup.is === 'missing'}
                 Not backed up
+              {:else if activeBackup.is === 'unseen'}
+                No backup found yet
               {:else if activeBackup.is === 'looking'}
                 Checking backup
               {:else}
@@ -3323,7 +3344,7 @@
               {/if}
             </span>
             <span class="wallet-row-action">
-              {activeBackup.is === 'missing' && !safe ? 'Back up' : 'Manage'}
+              {unsaved ? 'Back up' : 'Manage'}
             </span>
           </button>
           <!-- Only for wallets that have an address to give, or can get one. -->
@@ -3496,6 +3517,8 @@
                       ? 'Phrase written down'
                       : activeBackup.is === 'missing'
                         ? 'Not backed up'
+                        : activeBackup.is === 'unseen'
+                        ? 'No backup found yet'
                         : wallet.kind === 4
                           ? 'Nostr or a recovery phrase'
                           : 'Nostr or a file'}

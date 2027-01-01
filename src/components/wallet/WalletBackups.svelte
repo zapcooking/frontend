@@ -46,7 +46,7 @@
   async function look(of: string, kind: number, data: string, _changes: number) {
     const mine = ++looking;
     saved = null;
-    const found = (await savedBackups(of).catch(() => null)) ?? { complete: false, spark: {} };
+    const found = (await savedBackups(of).catch(() => null)) ?? { complete: false, answered: false, spark: {} };
     const whose = found.nwc && kind === 3 ? await isOurNwcBackupOf(of, data).catch(() => null) : null;
     if (mine !== looking) return;
     isOf = whose;

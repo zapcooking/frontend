@@ -512,14 +512,14 @@ describe('when our own backups were made', () => {
       saved(`${SPARK}:two`, '', 7),
       saved(SPARK, 'x', 3)
     ];
-    expect(await savedBackups(ME)).toEqual({ complete: true, nwc: 5, spark: { one: 6 }, olderSpark: 3 });
+    expect(await savedBackups(ME)).toEqual({ complete: true, answered: true, nwc: 5, spark: { one: 6 }, olderSpark: 3 });
     expect(extension).not.toHaveBeenCalled();
   });
 
   it("a relay that didn't answer may have one", async () => {
     h.own = { status: 'known', write: ['wss://dead.example'] };
     h.relays['wss://dead.example'] = 'refuses';
-    expect(await savedBackups(ME)).toEqual({ complete: false, spark: {} });
+    expect(await savedBackups(ME)).toEqual({ complete: false, answered: true, spark: {} });
   });
 });
 
