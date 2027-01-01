@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { prefersReducedMotion } from '$lib/motion';
+  import Spinner from './Spinner.svelte';
   import { displayCurrency, type CurrencyCode } from '$lib/currencyStore';
   import {
     convertSatsToFiat,
@@ -11,6 +12,8 @@
   export let sats: number | null;
   export let visible: boolean = true;
   export let loading: boolean = false;
+  /** It couldn't be read: say so instead of waiting for it. */
+  export let unknown: boolean = false;
   /** When true, large sats values are abbreviated (1.2k / 3.4M). */
   export let compact: boolean = true;
 
@@ -74,20 +77,26 @@
   // wrapper is an inline-grid with every state on the same cell so the
   // overlapping outro/intro never shifts layout. The first render skips
   // the animation — a page-load pop on every mount would be noise.
+  /** The figure isn't known yet: a spinner stands in for it. */
+  $: waiting =
+    visible &&
+    (loading ||
+      (sats === null && !unknown) ||
+      ($displayCurrency !== 'SATS' && fiatValue === null && fiatLoading));
   $: swapText = !visible
     ? '•••'
-    : loading || sats === null
-      ? '...'
-      : $displayCurrency === 'SATS'
+    : waiting
+      ? ''
+      : sats === null
+        ? '--'
+        : $displayCurrency === 'SATS'
         ? formatSatsValue(sats!)
         : fiatValue !== null
           ? compact
             ? formatFiatValueCompact(fiatValue)
             : formatFiatValue(fiatValue)
-          : fiatLoading
-            ? '...'
-            : '--';
-  $: swapKey = `${visible}|${loading}|${sats}|${fiatValue}|${fiatLoading}|${$displayCurrency}|${compact}`;
+          : '--';
+  $: swapKey = `${visible}|${loading}|${sats}|${fiatValue}|${waiting}|${$displayCurrency}|${compact}`;
 
   let mounted = false;
   onMount(() => {
@@ -117,7 +126,9 @@
 
 <span class="balance-swap">
   {#key swapKey}
-    <span class="balance-swap-item" in:swapIn out:swapOut>{swapText}</span>
+    <span class="balance-swap-item" in:swapIn out:swapOut
+      >{#if waiting}<Spinner size="0.95em" label="Loading balance" />{:else}{swapText}{/if}</span
+    >
   {/key}
 </span>
 
@@ -128,5 +139,8 @@
   .balance-swap-item {
     grid-area: 1 / 1;
     display: inline-block;
+  }
+  .balance-swap-item :global(.spinner) {
+    vertical-align: -0.12em;
   }
 </style>

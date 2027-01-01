@@ -12,6 +12,7 @@
 
 import { writable, get } from 'svelte/store';
 import { browser } from '$app/environment';
+import { onAccountDataReset } from '$lib/sessionCleanup';
 
 const STORAGE_KEY = 'zapcooking_bitcoin_connect_enabled';
 
@@ -21,12 +22,19 @@ interface WebLNProvider {
   getInfo?(): Promise<{ node?: { alias?: string; pubkey?: string } }>;
   getBalance?(): Promise<{ balance: number; currency?: string }>;
   sendPayment(paymentRequest: string): Promise<{ preimage: string }>;
+  /** The Nostr Wallet Connect client underneath, which says more than WebLN passes on. */
+  client?: {
+    lud16?: string;
+    getInfo?(): Promise<{ alias?: string; pubkey?: string; lud16?: string }>;
+  };
 }
 
 // Wallet info type
 export interface BitcoinConnectWalletInfo {
   alias?: string;
   pubkey?: string;
+  /** Its Lightning address, where it gives one. */
+  address?: string;
   connected: boolean;
 }
 
@@ -121,14 +129,20 @@ export function getBitcoinConnectProvider(): WebLNProvider | null {
  * Fetch wallet info from the connected Bitcoin Connect wallet
  */
 export async function fetchBitcoinConnectInfo(): Promise<void> {
-  if (!bcProvider) return;
+  const provider = bcProvider;
+  if (!provider) return;
+  const client = provider.client;
 
   try {
-    if (typeof bcProvider.getInfo === 'function') {
-      const info = await bcProvider.getInfo();
+    if (client?.getInfo || provider.getInfo) {
+      const info: { alias?: string; pubkey?: string; lud16?: string } | undefined = client?.getInfo
+        ? await client.getInfo()
+        : (await provider.getInfo!()).node;
+      if (provider !== bcProvider) return;
       bitcoinConnectWalletInfo.set({
-        alias: info.node?.alias,
-        pubkey: info.node?.pubkey,
+        alias: info?.alias,
+        pubkey: info?.pubkey,
+        address: client?.lud16 || info?.lud16 || undefined,
         connected: true
       });
     }
@@ -207,6 +221,22 @@ export function disableBitcoinConnect(): void {
       });
   }
 }
+
+/** The library keeps the connection itself, under this key. */
+const LIBRARY_KEY = 'bc:config';
+
+// The next account can't pay from, or see, the last one's wallet.
+onAccountDataReset(() => {
+  let kept = false;
+  try {
+    kept = localStorage.getItem(LIBRARY_KEY) !== null;
+    // Now: the page may reload before the library is there to do it.
+    localStorage.removeItem(LIBRARY_KEY);
+  } catch {
+    // Storage blocked: nothing was kept.
+  }
+  if (kept || bcProvider || get(bitcoinConnectEnabled)) disableBitcoinConnect();
+});
 
 /**
  * Check if Bitcoin Connect is enabled

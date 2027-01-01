@@ -35,7 +35,7 @@ vi.mock('@nostr-dev-kit/ndk', () => ({
 
 import { InvoiceAmountError } from '$lib/invoiceAmount';
 import { RIGHT_INVOICE, WRONG_INVOICES } from '../../test/fixtures/invoices';
-import { connectNwc, payNwcLightningAddress } from './nwc';
+import { connectNwc, isNwcConnectedTo, payNwcLightningAddress } from './nwc';
 
 const walletKey = generateSecretKey();
 
@@ -79,3 +79,31 @@ for (const [what, invoice] of WRONG_INVOICES) {
     expect(fetched).toHaveBeenCalledTimes(2);
   });
 }
+
+it('connecting a wallet while another is still connecting ends up on the one asked for last', async () => {
+  const to = () =>
+    `nostr+walletconnect://${getPublicKey(walletKey)}?relay=wss://relay.example&secret=${bytesToHex(generateSecretKey())}`;
+  const [first, second] = [to(), to()];
+  await Promise.all([connectNwc(first), Promise.resolve().then(() => connectNwc(second))]);
+  expect(isNwcConnectedTo(second)).toBe(true);
+});
+
+it('pays nothing when another wallet was picked while the invoice was on its way', async () => {
+  const connection = (secret = bytesToHex(generateSecretKey())) =>
+    `nostr+walletconnect://${getPublicKey(walletKey)}?relay=wss://relay.example&secret=${secret}`;
+  const [first, second] = [connection(), connection()];
+  await connectNwc(first);
+  let answer!: (r: Response) => void;
+  vi.stubGlobal('fetch', (url: string) =>
+    url.includes('amount=')
+      ? new Promise((r) => (answer = r))
+      : Promise.resolve(Response.json({ callback: 'https://pay.example/callback' }))
+  );
+  const paying = payNwcLightningAddress('cook@pay.example', 21, undefined, first);
+  const refused = expect(paying).rejects.toThrow('nothing was sent');
+  await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+  await connectNwc(second);
+  answer(Response.json({ pr: RIGHT_INVOICE }));
+  await refused;
+  expect(wallet.requests).toEqual([]);
+});

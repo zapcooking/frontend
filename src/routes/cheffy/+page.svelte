@@ -51,6 +51,8 @@
     type MembershipStatus
   } from '$lib/stores/membershipStatus';
   import { activeWallet, getWalletKindName } from '$lib/wallet';
+  import { paysInApp } from '$lib/wallet/payer';
+  import { weblnWalletName } from '$lib/wallet/webln';
   import { sendPayment } from '$lib/wallet/walletManager';
   import { PENDING_MESSAGE } from '$lib/wallet/paymentOutcome';
   import { lightningService } from '$lib/lightningService';
@@ -309,7 +311,7 @@
     { amount: 10000, emoji: '🚀', label: '10K' }
   ];
 
-  $: hasInAppWallet = $activeWallet && ($activeWallet.kind === 3 || $activeWallet.kind === 4);
+  $: hasInAppWallet = $paysInApp;
 
   $: canSend =
     (input.trim().length > 0 || detectedIngredients.length > 0 || attachedPhoto !== null) &&
@@ -1780,13 +1782,13 @@
           maxlength="140"
         />
         <div class="p-3 bg-input rounded-xl">
-          {#if hasInAppWallet && $activeWallet}
+          {#if hasInAppWallet}
             <div class="flex items-center gap-2">
               <span class="text-sm text-caption">Paying with:</span>
               <span class="font-semibold" style="color: var(--color-text-primary)"
-                >{$activeWallet.name}</span
+                >{$activeWallet?.name ?? $weblnWalletName}</span
               >
-              <span class="text-xs text-caption">({getWalletKindName($activeWallet.kind)})</span>
+              <span class="text-xs text-caption">({$activeWallet ? getWalletKindName($activeWallet.kind) : 'Browser wallet'})</span>
             </div>
           {:else}
             <div class="flex items-center gap-2">

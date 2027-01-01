@@ -11,6 +11,8 @@ import { NDKEvent, NDKUser } from '@nostr-dev-kit/ndk';
 import { ndk, userPublickey } from '$lib/nostr';
 import { ZapManager } from '$lib/zapManager';
 import { activeWallet } from '$lib/wallet';
+import { standInNotice } from '$lib/wallet/payer';
+import { showToast } from '$lib/toast';
 import {
   sendPayment,
   walletAvailability,
@@ -190,6 +192,11 @@ export async function sendZapAmount(
     );
     console.log('[ZapAmount] Zap invoice created:', zapResult.invoice?.substring(0, 50) + '...');
 
+    // Pressed by the account that was here then, for its own wallet.
+    if (get(userPublickey) !== currentUserPubkey) {
+      return { success: false, status: 'prepare', error: 'Your account changed, so nothing was sent.' };
+    }
+
     // LNURL succeeded → recipient is zappable → apply the optimistic
     // update so the UI shows immediate feedback while payment processes.
     // Addressable targets (streams) have no note-engagement cache to bump.
@@ -198,6 +205,10 @@ export async function sendZapAmount(
       optimisticApplied = true;
       console.log('[ZapAmount] Optimistic update applied for event:', eventId, 'amount:', amount, 'sats');
     }
+
+    // No window names the wallet here, so say when it isn't the one they picked.
+    const notice = standInNotice();
+    if (notice) showToast('info', notice, 6000);
 
     // Send the payment
     console.log('[ZapAmount] Sending payment...');

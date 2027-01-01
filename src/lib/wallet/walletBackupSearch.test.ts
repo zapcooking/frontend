@@ -36,13 +36,14 @@ vi.mock('$lib/nip46Rpc', () => ({
 }));
 
 import { clearDecryptCache, decrypt } from '$lib/encryptionService';
-import { forgetBackupSearch } from './walletBackupSearch';
+import { forgetBackupSearch, savedBackups } from './walletBackupSearch';
 const publish = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('./walletBackupPublish', () => ({ saveBackup: publish }));
 
 import {
   hasNwcBackupInNostr,
   isNwcConnectionBackedUp,
+  isOurNwcBackupOf,
   restoreNwcFromAnyApp,
   restoreNwcFromNostr,
   type RestoredNwc
@@ -499,4 +500,46 @@ describe('the "isn\'t in your backups" warning', () => {
     h.own = { status: 'unknown' };
     expect(await isNwcConnectionBackedUp(ME, url('w'))).toBeNull();
   });
+});
+
+describe('when our own backups were made', () => {
+  const SPARK = 'spark-wallet-backup';
+  it('by wallet, without those of other apps or the deleted ones, and without the signer', async () => {
+    h.relays['wss://app.example'] = [
+      saved(SIDECAR, url('theirs'), 9),
+      saved(OURS, url('ours'), 5),
+      saved(`${SPARK}:one`, 'x', 6),
+      saved(`${SPARK}:two`, '', 7),
+      saved(SPARK, 'x', 3)
+    ];
+    expect(await savedBackups(ME)).toEqual({ complete: true, answered: true, nwc: 5, spark: { one: 6 }, olderSpark: 3 });
+    expect(extension).not.toHaveBeenCalled();
+  });
+
+  it("a relay that didn't answer may have one", async () => {
+    h.own = { status: 'known', write: ['wss://dead.example'] };
+    h.relays['wss://dead.example'] = 'refuses';
+    expect(await savedBackups(ME)).toEqual({ complete: false, answered: true, spark: {} });
+  });
+});
+
+it("whose our backup is: known once it was opened here, until it's replaced, without asking the signer", async () => {
+  const kept = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => kept.get(k) ?? null,
+    setItem: (k: string, v: string) => kept.set(k, v),
+    removeItem() {}
+  });
+  h.relays['wss://app.example'] = [saved(OURS, url('mine'), 5), saved(SIDECAR, url('theirs'), 9)];
+  expect(await isOurNwcBackupOf(ME, url('mine'))).toBeNull();
+  expect(extension).not.toHaveBeenCalled();
+  await restore();
+  extension.mockClear();
+  expect(await isOurNwcBackupOf(ME, url('mine'))).toBe(true);
+  expect(await isOurNwcBackupOf(ME, url('theirs'))).toBe(false);
+  expect([...kept.values()].join()).not.toContain('secret');
+  forgetBackupSearch(ME);
+  h.relays['wss://app.example'] = [saved(OURS, url('newer'), 6)];
+  expect(await isOurNwcBackupOf(ME, url('mine'))).toBeNull();
+  expect(extension).not.toHaveBeenCalled();
 });

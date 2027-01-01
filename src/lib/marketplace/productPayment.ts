@@ -28,13 +28,15 @@
  *   on:click={() => payment.reset()}   // after error, to return to idle
  */
 
-import { writable, derived, get, type Readable } from 'svelte/store';
+import { writable, get, type Readable } from 'svelte/store';
 import type { Product } from './types';
+import { userPublickey } from '$lib/nostr';
 import { convertToSats } from '$lib/currencyConversion';
 import { getInvoiceFromLightningAddress } from './products';
-import { activeWallet } from '$lib/wallet';
+import { paysInApp, standInNotice } from '$lib/wallet/payer';
 import { sendPayment } from '$lib/wallet/walletManager';
 import { lightningService } from '$lib/lightningService';
+import { showToast } from '$lib/toast';
 
 /** 'pending': the payment may still go through, so it isn't paid and can't be tried again. */
 export type PaymentState = 'idle' | 'loading' | 'success' | 'pending' | 'error';
@@ -99,10 +101,7 @@ export function createProductPaymentController(): ProductPaymentController {
   const paymentError = writable<string>('');
   const copiedLightning = writable<boolean>(false);
 
-  const hasInAppWallet = derived(
-    activeWallet,
-    ($activeWallet) => !!$activeWallet && ($activeWallet.kind === 3 || $activeWallet.kind === 4)
-  );
+  const hasInAppWallet = paysInApp;
 
   let lastOpen = false;
 
@@ -175,6 +174,7 @@ export function createProductPaymentController(): ProductPaymentController {
 
     paymentState.set('loading');
     paymentError.set('');
+    const pressedBy = get(userPublickey);
 
     try {
       let amountSats: number;
@@ -191,6 +191,14 @@ export function createProductPaymentController(): ProductPaymentController {
         lightningAddr,
         amountSats
       );
+
+      // Another account's wallet doesn't pay for what this one bought.
+      if (get(userPublickey) !== pressedBy)
+        throw new Error('Your account changed, so nothing was sent.');
+
+      // The window doesn't name the wallet, so say when it isn't the one they picked.
+      const notice = standInNotice();
+      if (notice) showToast('info', notice, 6000);
 
       if (get(hasInAppWallet)) {
         const result = await sendPayment(invoice, {

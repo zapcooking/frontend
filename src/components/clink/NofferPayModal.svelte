@@ -32,8 +32,7 @@
     type OfferInvoice
   } from '$lib/clink/payOffer';
   import { PENDING_MESSAGE, type PaymentResult } from '$lib/wallet/paymentOutcome';
-  import { activeWallet } from '$lib/wallet';
-  import { weblnConnected } from '$lib/wallet/webln';
+  import { paysInApp } from '$lib/wallet/payer';
   import CustomName from '../CustomName.svelte';
   import CustomAvatar from '../CustomAvatar.svelte';
 
@@ -50,9 +49,7 @@
   let asking: OfferInvoice | null = null;
   let paidMsats = 0;
 
-  $: hasInAppWallet =
-    $weblnConnected ||
-    ($activeWallet && ($activeWallet.kind === 3 || $activeWallet.kind === 4));
+  $: hasInAppWallet = $paysInApp;
 
   $: lightningUri = `lightning:${stripNostrPrefix(noffer)}`;
 

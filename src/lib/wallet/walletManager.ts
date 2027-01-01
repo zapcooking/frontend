@@ -6,13 +6,16 @@
  */
 
 import { get, writable } from 'svelte/store';
+import { fetchLightningAddressInvoice } from '$lib/lightningAddressInvoice';
 import {
+  failed,
   fromBreez,
   fromError,
   fromPreimage,
   unavailable,
   type PaymentResult
 } from './paymentOutcome';
+import { signedWords, type SignedWords } from './messageParts';
 import { hasStoredMnemonic } from '$lib/spark/storage';
 import { ndkReady } from '$lib/nostr';
 import { onAccountDataReset } from '$lib/sessionCleanup';
@@ -49,14 +52,14 @@ import {
   type NwcTransaction
 } from './nwc';
 import {
+  canUseWebln,
   connectWebln,
-  disconnectWebln,
-  getWeblnBalance,
   payWeblnInvoice,
-  isWeblnAvailable,
+  makeWeblnInvoice,
   isWeblnConnected,
-  getWeblnDisplayName
+  forgetWeblnBalance
 } from './webln';
+import { keepPick, payer, payWithWallet, settlePayer, startPayer, payerFellBack } from './payer';
 
 // Import Spark functions
 import {
@@ -75,9 +78,11 @@ import {
 import { userPublickey } from '$lib/nostr';
 import {
   conversionDestinedForBitcoin,
+  extractSparkConversion,
   extractSparkPaymentAsset,
-  extractSparkPaymentConversionFrom,
-  extractSparkPaymentSats
+  extractSparkPaymentSats,
+  isTokenPayment,
+  type SparkConversion
 } from './sparkPayment';
 
 /**
@@ -99,14 +104,6 @@ export async function connectWallet(
     let name: string;
 
     switch (kind) {
-      case 1: // WebLN
-        if (!isWeblnAvailable()) {
-          throw new Error('No WebLN provider found');
-        }
-        await connectWebln();
-        name = await getWeblnDisplayName();
-        break;
-
       case 3: // NWC
         if (!data) {
           throw new Error('NWC connection URL required');
@@ -161,7 +158,11 @@ export async function connectWallet(
     const wallet = addWallet(kind, name, data || kind.toString());
 
     // Make it active
-    setActiveWallet(wallet.id);
+    if (origin === 'setup') payWithWallet(wallet.id);
+    else {
+      setActiveWallet(wallet.id);
+      keepPick(wallet.id);
+    }
 
     // Not waited for: the wallet is connected, and its balance can take half a minute.
     void refreshBalance().catch((e) => console.warn('[WalletManager] No balance yet:', e));
@@ -192,10 +193,6 @@ export async function disconnectWallet(walletId?: number): Promise<void> {
 
   try {
     switch (wallet.kind) {
-      case 1: // WebLN
-        disconnectWebln();
-        break;
-
       case 3: // NWC
         await disconnectNwc();
         break;
@@ -211,6 +208,7 @@ export async function disconnectWallet(walletId?: number): Promise<void> {
     // Still remove from store even if disconnect fails
     removeWallet(wallet.id);
   }
+  settlePayer();
 }
 
 /**
@@ -219,16 +217,6 @@ export async function disconnectWallet(walletId?: number): Promise<void> {
 async function ensureWalletConnected(wallet: Wallet): Promise<boolean> {
   try {
     switch (wallet.kind) {
-      case 1: // WebLN
-        if (!isWeblnConnected()) {
-          if (isWeblnAvailable()) {
-            await connectWebln();
-            return true;
-          }
-          return false;
-        }
-        return true;
-
       case 3: // NWC
         // Check if already connected to the correct wallet to avoid reconnection attempts
         if (wallet.data) {
@@ -314,15 +302,6 @@ export async function refreshBalance(
     let balance: number | null = null;
 
     switch (wallet.kind) {
-      case 1: // WebLN
-        try {
-          balance = await getWeblnBalance();
-        } catch (e) {
-          console.warn('[WalletManager] WebLN balance fetch failed:', e);
-          balance = null;
-        }
-        break;
-
       case 3: // NWC
         try {
           // Interactive refreshes fail fast (one attempt) so a dead
@@ -341,7 +320,9 @@ export async function refreshBalance(
         // Pass sync flag - only sync when needed (payment detection)
         try {
           const sparkBal = await refreshSparkBalance(sync);
-          balance = sparkBal !== null ? Number(sparkBal) : null;
+          // Not synced yet. The one on screen stays.
+          if (sparkBal === null) return null;
+          balance = Number(sparkBal);
         } catch (e) {
           console.warn('[WalletManager] Spark balance refresh failed:', e);
           // Fall back to current store value
@@ -377,10 +358,11 @@ export type { PaymentResult, PaymentStatus } from './paymentOutcome';
  */
 export function walletAvailability(): 'ready' | 'connectable' | 'none' {
   const wallet = getActiveWallet();
-  if (!wallet) return isWeblnConnected() ? 'ready' : 'none';
+  if (!wallet) {
+    if (get(payer) !== 'webln' || !canUseWebln()) return 'none';
+    return isWeblnConnected() ? 'ready' : 'connectable';
+  }
   switch (wallet.kind) {
-    case 1:
-      return isWeblnConnected() ? 'ready' : isWeblnAvailable() ? 'connectable' : 'none';
     case 3:
       if (!wallet.data) return 'none';
       return isNwcConnectedTo(wallet.data) ? 'ready' : 'connectable';
@@ -405,7 +387,14 @@ export async function ensurePaymentWalletReady(): Promise<boolean> {
   if (availability === 'ready') return true;
   if (availability === 'none') return false;
   const wallet = getActiveWallet();
-  return wallet ? ensureWalletConnected(wallet) : false;
+  if (wallet) return ensureWalletConnected(wallet);
+  return connectWebln().then(
+    () => true,
+    (e) => {
+      console.warn('[WalletManager] The browser wallet is not ready:', e);
+      return false;
+    }
+  );
 }
 
 /**
@@ -422,24 +411,46 @@ export async function sendPayment(
 ): Promise<PaymentResult> {
   const wallet = getActiveWallet();
 
-  // WebLN-only state: WebLN wallets aren't stored in $wallets (kind=1 entries
-  // are stripped on mount in WalletPanel), so getActiveWallet() returns null
-  // even though window.webln is connected and ready to pay. Route through
-  // WebLN before bailing on "No wallet connected".
+  // The browser wallet pays (see ./payer). It keeps its own history.
   if (!wallet) {
-    if (isWeblnConnected()) {
-      walletLoading.set(true);
-      try {
-        const { preimage } = await payWeblnInvoice(invoice);
-        return fromPreimage(preimage);
-      } catch (e) {
-        console.error('[WalletManager] WebLN payment failed:', e);
-        return fromError(e);
-      } finally {
-        walletLoading.set(false);
+    if (walletAvailability() === 'none') return unavailable();
+    // Pressed by this account, for the browser wallet: not for whoever is here afterwards.
+    const pubkey = get(userPublickey);
+    const changed = () => get(userPublickey) !== pubkey || get(payer) !== 'webln';
+    walletLoading.set(true);
+    try {
+      if (!isWeblnConnected()) {
+        try {
+          await connectWebln();
+        } catch (e) {
+          return unavailable(e instanceof Error ? e.message : undefined);
+        }
       }
+      let bolt11 = invoice;
+      if (isLightningAddress(invoice)) {
+        try {
+          bolt11 = await fetchLightningAddressInvoice(
+            invoice.trim().toLowerCase(),
+            (metadata?.amount ?? 0) * 1000,
+            metadata?.comment
+          );
+        } catch (e) {
+          // The wallet wasn't asked yet, so nothing can have been paid.
+          return failed(e instanceof Error ? e.message : "Couldn't get an invoice from this address");
+        }
+      }
+      if (changed()) return failed('Your account or wallet changed, so nothing was sent.');
+      const result = fromPreimage((await payWeblnInvoice(bolt11)).preimage);
+      if (!changed()) forgetWeblnBalance();
+      return result;
+    } catch (e) {
+      console.error('[WalletManager] Browser wallet payment failed:', e);
+      const result = fromError(e);
+      if (result.status === 'pending' && !changed()) forgetWeblnBalance();
+      return result;
+    } finally {
+      walletLoading.set(false);
     }
-    return unavailable();
   }
 
   // Nothing usable on this site (e.g. a preview domain): say so at once.
@@ -476,10 +487,6 @@ export async function sendPayment(
       result = unavailable('Wallet not connected. Please try again.');
     } else {
       switch (wallet.kind) {
-        case 1: // WebLN
-          result = fromPreimage((await payWeblnInvoice(invoice)).preimage);
-          break;
-
         case 3: // NWC
           // Check if it's a Lightning address
           if (isLightningAddress(invoice)) {
@@ -489,11 +496,12 @@ export async function sendPayment(
             const lnAddrResult = await payNwcLightningAddress(
               invoice,
               metadata.amount,
-              metadata?.comment
+              metadata?.comment,
+              wallet.data
             );
             result = fromPreimage(lnAddrResult.preimage);
           } else {
-            result = fromPreimage((await payNwcInvoice(invoice)).preimage);
+            result = fromPreimage((await payNwcInvoice(invoice, wallet.data)).preimage);
           }
           break;
 
@@ -546,11 +554,9 @@ export async function sendPayment(
  */
 export function isWalletReady(): boolean {
   const wallet = getActiveWallet();
-  if (!wallet) return false;
+  if (!wallet) return walletAvailability() === 'ready';
 
   switch (wallet.kind) {
-    case 1:
-      return isWeblnConnected();
     case 3:
       return isNwcConnected();
     case 4:
@@ -588,6 +594,9 @@ export async function createInvoice(
 ): Promise<{ invoice: string; paymentHash?: string }> {
   const wallet = getActiveWallet();
 
+  if (!wallet && get(payer) === 'webln' && amountSats > 0) {
+    return { invoice: await makeWeblnInvoice(amountSats, description) };
+  }
   if (!wallet) {
     throw new Error('No wallet connected');
   }
@@ -697,15 +706,20 @@ export interface Transaction {
     amount: string; // base units; preserve precision beyond JavaScript's safe integer range
     decimals: number;
   };
-  conversionFrom?: string;
+  /** Spark: it was converted on the way, or was only a conversion. */
+  conversion?: SparkConversion;
+  via?: 'lightning' | 'spark' | 'token'; // Spark: how it traveled
+  paymentHash?: string; // Spark, whose `id` is its own
   description?: string;
   comment?: string; // Zap comment from kind 9734 content field
   timestamp: number; // unix timestamp
   fees?: number; // in sats
   status?: 'pending' | 'completed' | 'failed';
-  pubkey?: string; // Nostr pubkey for zap sender/recipient
+  pubkey?: string; // Nostr pubkey for zap sender/recipient. Not proven: see `signed`
+  signed?: SignedWords; // What the sender's signature proves they wrote
   walletId?: number; // ID of wallet this transaction belongs to
   sdkPaymentId?: string; // Spark: the SDK payment this local pending row stands for
+  zap?: { request: string; post?: string; anonymous?: boolean }; // Read from a public zap receipt: `id` is the receipt's
   unsettled?: boolean; // Nobody knows yet what happened to it: the row stays until that's clear
 }
 
@@ -939,7 +953,7 @@ onAccountDataReset(clearPendingTransactions);
 /**
  * Map a Spark payment object to our Transaction type
  */
-function mapSparkPayment(p: any): Transaction {
+export function mapSparkPayment(p: any): Transaction {
   const paymentType = p.paymentType || p.payment_type || p.type || '';
   const isIncoming =
     paymentType === 'received' ||
@@ -951,9 +965,16 @@ function mapSparkPayment(p: any): Transaction {
   // USDB that was spent. Denominating both legs in the token made a
   // USD-mode round-trip read as two identical "$12.61 USDB" credits.
   const toBitcoin = conversionDestinedForBitcoin(p);
-  const asset = toBitcoin ? undefined : extractSparkPaymentAsset(p);
-  const conversionFrom = extractSparkPaymentConversionFrom(p);
+  let asset = toBitcoin ? undefined : extractSparkPaymentAsset(p);
+  const conversion = extractSparkConversion(p, isIncoming);
   const amountSat = extractSparkPaymentSats(p, !!asset || toBitcoin);
+  let amount = Number(amountSat);
+  // Until it's converted, or if it couldn't be, what they have is what went in.
+  if (conversion?.from && conversion.status !== 'completed' && (isIncoming || conversion.own)) {
+    const sats = conversion.from.ticker === 'BTC';
+    asset = sats ? undefined : conversion.from;
+    if (sats) amount = Number(conversion.from.amount);
+  }
   let timestamp = p.createdAt || p.created_at || p.timestamp || p.time || 0;
   if (timestamp > 4102444800) timestamp = Math.floor(timestamp / 1000);
   const feesMsat = p.feesMsat || p.fees_msat || p.feesMSat || 0;
@@ -1033,6 +1054,7 @@ function mapSparkPayment(p: any): Transaction {
   // Extract NIP-57 zap data from LnurlReceiveMetadata or LnurlPayInfo
   let comment: string | undefined;
   let pubkey: string | undefined;
+  let signed: SignedWords | undefined;
   const details = p.details;
 
   if (details) {
@@ -1045,8 +1067,9 @@ function mapSparkPayment(p: any): Transaction {
       if (meta.nostrZapRequest) {
         try {
           const zapReq = JSON.parse(meta.nostrZapRequest);
-          if (zapReq.pubkey) pubkey = zapReq.pubkey;
-          if (!comment && zapReq.content) comment = zapReq.content;
+          signed = signedWords(zapReq);
+          if (signed) pubkey = signed.by;
+          if (!comment && signed?.said) comment = signed.said;
         } catch {
           // Invalid zap request JSON
         }
@@ -1067,15 +1090,18 @@ function mapSparkPayment(p: any): Transaction {
     txid,
     isOnchain: isOnchain || undefined,
     type: isIncoming ? 'incoming' : ('outgoing' as 'incoming' | 'outgoing'),
-    amount: Number(amountSat),
+    amount,
     asset,
-    conversionFrom,
+    conversion,
+    via: isTokenPayment(p) ? 'token' : p.method === 'spark' ? 'spark' : 'lightning',
+    paymentHash: p.details?.htlcDetails?.paymentHash || p.paymentHash || p.payment_hash,
     description: p.description || p.memo || p.bolt11?.substring(0, 20),
     comment,
     timestamp: timestamp || Math.floor(Date.now() / 1000),
-    fees: asset || conversionFrom ? undefined : feesSat,
+    fees: asset || conversion ? undefined : feesSat,
     status,
-    pubkey
+    pubkey,
+    signed
   };
 }
 
@@ -1265,10 +1291,6 @@ async function restoreActiveWallet(options: InitializeWalletOptions = {}): Promi
 
   try {
     switch (active.kind) {
-      case 1:
-        if (isWeblnConnected()) break;
-        if (isWeblnAvailable()) await connectWebln();
-        break;
       case 3:
         if (active.data && isNwcConnectedTo(active.data)) break;
         await connectNwc(active.data);
@@ -1290,11 +1312,14 @@ async function restoreActiveWallet(options: InitializeWalletOptions = {}): Promi
 // Encrypted NWC wallets may decrypt after init (vault unlock, NIP-07
 // extension ready late) — restore connectivity as soon as they appear.
 if (typeof window !== 'undefined') {
-  walletsDecrypted.subscribe(() => {
-    if (isInitialized) {
-      void restoreActiveWallet({ deferSpark: true });
-    }
-  });
+  // Or one here starts to pay because the browser wallet is gone.
+  for (const change of [walletsDecrypted, payerFellBack]) {
+    change.subscribe(() => {
+      if (isInitialized) {
+        void restoreActiveWallet({ deferSpark: true });
+      }
+    });
+  }
 }
 
 /** The active wallet is a Spark one that isn't connected: put off, or failed. */
@@ -1349,6 +1374,7 @@ export async function initializeWalletManager(
   options: InitializeWalletOptions = {}
 ): Promise<void> {
   const deferSpark = options.deferSpark ?? false;
+  startPayer();
   if (isInitialized) {
     // Spark was put off or couldn't connect, and the caller needs it now
     // (e.g. user opened WalletModal).

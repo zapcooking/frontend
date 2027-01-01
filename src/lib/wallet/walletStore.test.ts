@@ -6,7 +6,7 @@ import { get, writable, type Writable } from 'svelte/store';
  *
  * kind-3 `data` values that are `nostr+walletconnect://…` connection
  * strings must be persisted as `{enc, method}` NIP-44 envelopes, never
- * plaintext. Everything else (webln/spark markers) stays plaintext.
+ * plaintext. Everything else (Spark markers) stays plaintext.
  * Envelope entries that can't be decrypted yet (no signer) are held in
  * `pendingEncrypted` and must survive every storage write.
  */
@@ -90,13 +90,34 @@ beforeEach(async () => {
 });
 
 describe('at-rest encryption of NWC connection strings', () => {
+  it('a signer that takes its time does not change which wallet is active', async () => {
+    store.set(
+      'zapcooking_wallets',
+      JSON.stringify([
+        { id: 1, kind: 3, name: 'Alby', active: true, data: { enc: 'CIPHER', method: 'nip44v2' } },
+        { id: 2, kind: 4, name: 'Spark', active: false, data: 'spark' }
+      ])
+    );
+    const answers: ((v: string) => void)[] = [];
+    encryption.decrypt.mockImplementation(() => new Promise((r) => answers.push(r)));
+    fakeNdk.signer = {};
+    userPubkeyStore.set(fakePubkey);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(answers.length).toBeGreaterThan(1);
+    for (const answer of answers) {
+      answer(NWC_URL);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(get(mod.wallets).filter((w) => w.active).map((w) => w.name)).toEqual(['Alby']);
+  });
+
   it('persists kind-3 NWC data as an envelope and leaves other kinds plaintext', async () => {
-    // Legacy plaintext seed: one NWC wallet, one webln marker
+    // Legacy plaintext seed: one NWC wallet, one Spark marker
     store.set(
       'zapcooking_wallets',
       JSON.stringify([
         { id: 1, kind: 3, name: 'Alby', active: true, data: NWC_URL },
-        { id: 2, kind: 1, name: 'WebLN', active: false, data: 'webln' }
+        { id: 2, kind: 4, name: 'Spark', active: false, data: 'spark' }
       ])
     );
 
@@ -104,10 +125,10 @@ describe('at-rest encryption of NWC connection strings', () => {
 
     const stored = readStored();
     const nwc = stored.find((w) => w.id === 1);
-    const webln = stored.find((w) => w.id === 2);
+    const spark = stored.find((w) => w.id === 2);
     expect(nwc.data).toEqual({ enc: 'ENVELOPE-CIPHERTEXT', method: 'nip44v2' });
     expect(nwc.data.enc).not.toContain(NWC_URL);
-    expect(webln.data).toBe('webln');
+    expect(spark.data).toBe('spark');
     expect(get(mod.wallets).length).toBe(2);
   });
 
@@ -254,12 +275,38 @@ describe('at-rest encryption of NWC connection strings', () => {
 });
 
 describe('deferred envelope decryption', () => {
+  it('a browser wallet listed by an older version is dropped', async () => {
+    store.set(
+      'zapcooking_wallets',
+      JSON.stringify([{ id: 2, kind: 1, name: 'WebLN', active: true, data: 'webln' }])
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    expect(get(mod.wallets)).toEqual([]);
+  });
+
+  it('a wallet picked while another was locked stays the one that pays', async () => {
+    store.set(
+      'zapcooking_wallets',
+      JSON.stringify([
+        { id: 1, kind: 3, name: 'Alby', active: true, data: { enc: 'CIPHER', method: 'nip44v2' } },
+        { id: 2, kind: 4, name: 'Spark', active: false, data: 'spark' }
+      ])
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    mod.setActiveWallet(2);
+    userPubkeyStore.set(fakePubkey);
+    fakeNdk.signer = {};
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(get(mod.wallets)).toHaveLength(2);
+    expect(get(mod.wallets).filter((w) => w.active).map((w) => w.id)).toEqual([2]);
+  });
+
   it('holds back envelope entries, decrypts them once a signer exists, preserves them until then', async () => {
     store.set(
       'zapcooking_wallets',
       JSON.stringify([
         { id: 1, kind: 3, name: 'Alby', active: true, data: { enc: 'CIPHER', method: 'nip44v2' } },
-        { id: 2, kind: 1, name: 'WebLN', active: false, data: 'webln' }
+        { id: 2, kind: 4, name: 'Spark', active: false, data: 'spark' }
       ])
     );
 
@@ -269,7 +316,7 @@ describe('deferred envelope decryption', () => {
     expect(get(mod.wallets).map((w) => w.id)).toEqual([2]);
 
     // Any write while undecrypted must keep the envelope in storage
-    mod.updateWalletName(2, 'WebLN 2');
+    mod.updateWalletName(2, 'Spark 2');
     await vi.advanceTimersByTimeAsync(10);
     expect(readStored().some((w) => w.id === 1 && w.data.enc === 'CIPHER')).toBe(true);
 
@@ -282,6 +329,31 @@ describe('deferred envelope decryption', () => {
     const merged = get(mod.wallets).find((w) => w.id === 1);
     expect(merged?.data).toBe(NWC_URL);
     expect(get(mod.walletsDecrypted)).toBeGreaterThan(0);
+  });
+
+  it('another wallet picked while the signer is asked is not undone by its answer', async () => {
+    store.set(
+      'zapcooking_wallets',
+      JSON.stringify([
+        { id: 1, kind: 3, name: 'Alby', active: true, data: { enc: 'CIPHER', method: 'nip44v2' } }
+      ])
+    );
+    let answer!: (v: unknown) => void;
+    encryption.decrypt.mockReturnValue(new Promise((r) => (answer = r)));
+    await vi.advanceTimersByTimeAsync(10);
+    userPubkeyStore.set(fakePubkey);
+    fakeNdk.signer = {};
+    await vi.advanceTimersByTimeAsync(5100);
+    mod.setActiveWallet(null); // one outside the app pays
+    answer(NWC_URL);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(get(mod.wallets)).toHaveLength(1);
+    expect(get(mod.activeWallet)).toBe(null);
+  });
+
+  it('an old browser wallet entry does not count as a saved wallet', () => {
+    store.set('zapcooking_wallets', JSON.stringify([{ id: 2, kind: 1, name: 'WebLN', data: 'webln' }]));
+    expect(mod.hasPersistedWallets()).toBe(false);
   });
 
   it('keeps failed envelopes pending instead of dropping them', async () => {

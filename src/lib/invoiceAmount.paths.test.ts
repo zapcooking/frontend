@@ -34,6 +34,14 @@ vi.mock('$lib/wallet', async () => {
     activeWallet: readable(null, (set) => set((m.inApp ? { kind: 3 } : null) as never))
   };
 });
+vi.mock('$lib/wallet/payer', async () => {
+  const { readable } = await import('svelte/store');
+  return {
+    payer: readable(null, (set) => set((m.inApp ? 'nwc' : null) as never)),
+    paysInApp: readable(false, (set) => set(m.inApp)),
+    standInNotice: () => null
+  };
+});
 vi.mock('$lib/wallet/walletManager', () => ({ sendPayment: m.sendPayment }));
 vi.mock('$lib/lightningService', () => ({
   lightningService: { launchPayment: m.launchPayment }
@@ -41,6 +49,7 @@ vi.mock('$lib/lightningService', () => ({
 vi.mock('$lib/clink/nofferClient', () => ({ requestInvoice: m.requestInvoice }));
 
 import NDK, { NDKPrivateKeySigner } from '@nostr-dev-kit/ndk';
+import { userPublickey } from '$lib/nostr';
 import { INVOICE_AMOUNT_MESSAGE, InvoiceAmountError } from './invoiceAmount';
 import { fetchLightningAddressInvoice } from './lightningAddressInvoice';
 import { createProductPaymentController } from './marketplace/productPayment';
@@ -52,6 +61,8 @@ import { ASKED_MSATS, makeInvoice, RIGHT_INVOICE, WRONG_INVOICES } from '../test
 
 const SATS = ASKED_MSATS / 1000;
 const COOK = '669ebbcccf409ee0467a33660ae88fd17e5379e646e41d7c236ff4963f3c36b6';
+const ME = 'f'.repeat(64);
+const CHANGED = 'Your account changed, so nothing was sent.';
 const PAID = { success: true, status: 'completed', preimage: 'p' };
 
 /** A Lightning address whose server answers with `invoice`. */
@@ -178,6 +189,22 @@ describe('a marketplace purchase', () => {
   });
 
   for (const inApp of [true, false]) {
+    it(`pays nothing ${inApp ? 'in the app' : 'with another wallet'} after an account change`, async () => {
+      m.inApp = inApp;
+      const fetched = serverAnswers(RIGHT_INVOICE);
+      const answer = fetched.getMockImplementation()!;
+      fetched.mockImplementation(async (url: unknown) => {
+        userPublickey.set('e'.repeat(64));
+        return answer(url);
+      });
+      try {
+        expect(await buy()).toEqual({ state: 'error', error: CHANGED });
+      } finally {
+        userPublickey.set(ME);
+      }
+      expect(m.sendPayment).not.toHaveBeenCalled();
+      expect(m.launchPayment).not.toHaveBeenCalled();
+    });
     for (const [what, invoice] of WRONG_INVOICES) {
       it(`refuses ${inApp ? 'in the app' : 'with another wallet'}: ${what}`, async () => {
         m.inApp = inApp;
@@ -217,6 +244,21 @@ describe('an offer', () => {
     ...over
   });
   const answers = (bolt11: unknown) => m.requestInvoice.mockResolvedValue({ bolt11 });
+
+  // The same amount would be paid at once, another one asked about.
+  for (const price of [SATS, SATS + 1]) {
+    it(`of ${price} sats: nothing is paid or asked after an account change`, async () => {
+      answers(RIGHT_INVOICE);
+      const paying = payOffer(offer({ price }), 0);
+      userPublickey.set('e'.repeat(64));
+      try {
+        await expect(paying).rejects.toThrow(CHANGED);
+      } finally {
+        userPublickey.set(ME);
+      }
+      expect(m.sendPayment).not.toHaveBeenCalled();
+    });
+  }
 
   it('with a typed amount: pays exactly that', async () => {
     answers(RIGHT_INVOICE);

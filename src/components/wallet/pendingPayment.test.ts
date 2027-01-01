@@ -47,6 +47,10 @@ vi.mock('$lib/wallet/walletManager', async () => {
     transactionsNeedRefresh: writable(false)
   };
 });
+vi.mock('$lib/wallet/payer', async () => {
+  const { writable } = await import('svelte/store');
+  return { payer: writable('nwc'), paysInApp: writable(true), payWithWallet: vi.fn(), payWithOutside: vi.fn(), settlePayer: vi.fn() };
+});
 vi.mock('$lib/wallet', async () => {
   const { writable } = await import('svelte/store');
   const wallet = { id: 'w', kind: 3, name: 'Made up', active: true, data: '' };
@@ -57,11 +61,8 @@ vi.mock('$lib/wallet', async () => {
     walletConnected: writable(true),
     walletLoading: writable(false),
     balanceVisible: writable(true),
-    getWalletKindName: () => 'NWC',
-    setActiveWallet: vi.fn(),
     toggleBalanceVisibility: vi.fn(),
-    removeWallet: vi.fn(),
-    fingerprintWalletData: () => 'x'
+    removeWallet: vi.fn()
   };
 });
 vi.mock('$lib/clink/nofferClient', () => ({ requestInvoice: m.requestInvoice }));
@@ -243,11 +244,25 @@ describe("the wallet's Send screen while a payment is pending", () => {
     expect(fields).toHaveLength(3);
     expect(fields.every((f) => f.disabled)).toBe(true);
     expect(button('Scan QR code')?.disabled).toBe(true);
-    await press('Back to wallet');
+    await press('Activity');
     await press('Send');
     expect(text()).not.toContain(PENDING_MESSAGE);
     expect(document.querySelector('textarea')?.disabled).toBe(false);
   });
+});
+
+it('the Send screen stays until its payment has an answer', async () => {
+  let answer: (r: PaymentResult) => void = () => {};
+  m.sendPayment.mockReturnValueOnce(new Promise((r) => (answer = r)));
+  const screen = screens["the wallet's Send screen, a Lightning address"];
+  await screen.start();
+  await press(screen.pay);
+  expect(button('Activity')?.disabled).toBe(true);
+  expect(button('Wallet settings')?.disabled).toBe(true);
+  answer({ status: 'failed', success: false, error: 'No route' } as PaymentResult);
+  await settle();
+  expect(text()).toContain('No route');
+  expect(button('Activity')?.disabled).toBe(false);
 });
 
 describe("the wallet's Send screen after a payment went through", () => {

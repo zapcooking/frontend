@@ -66,6 +66,10 @@ vi.mock('$lib/wallet/walletManager', async () => {
     transactionsNeedRefresh: writable(false)
   };
 });
+vi.mock('$lib/wallet/payer', async (original: () => Promise<object>) => {
+  const { writable } = await import('svelte/store');
+  return { ...(await original()), payer: writable('spark') };
+});
 vi.mock('$lib/wallet', async () => {
   const { writable } = await import('svelte/store');
   const wallet = { id: 1, kind: 4, name: 'Made up', active: true, data: '' };
@@ -85,6 +89,7 @@ vi.mock('$lib/wallet', async () => {
 });
 
 import { activeWallet as madeUpActive } from '$lib/wallet';
+import { payer as madeUpPayer } from '$lib/wallet/payer';
 import { pendingTransactions } from '$lib/wallet/walletManager';
 import { walletModalOpen } from '$lib/wallet/walletModalStore';
 import { ONCHAIN_PENDING_TITLE, UNSETTLED_PREFIX } from '$lib/wallet/onchainSend';
@@ -92,7 +97,8 @@ import { clearAccountLocalStorage } from '$lib/sessionCleanup';
 import WalletPanel from './WalletPanel.svelte';
 
 const ADDRESS = 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq';
-const activeWallet = madeUpActive as unknown as Writable<{ id: number; kind: number }>;
+const activeWallet = madeUpActive as unknown as Writable<{ id: number; kind: number } | null>;
+const payer = madeUpPayer as unknown as Writable<string>;
 const NEW = 'Start a new payment';
 let panel: SvelteComponent | null = null;
 const clock = {
@@ -163,6 +169,7 @@ beforeEach(async () => {
   localStorage.clear();
   pendingTransactions.set([]);
   activeWallet.set({ id: 1, kind: 4 });
+  payer.set('spark');
   m.made = madeUpWallet(clock);
   m.connected = true;
   m.sendPayment.mockReset();
@@ -240,7 +247,7 @@ describe('nobody knows what happened', () => {
         description: ONCHAIN_PENDING_TITLE
       }
     ]);
-    await press('Back to wallet');
+    await press('Activity');
     expect(text()).toContain('Still pending');
     expect(text()).not.toContain('Sending payment...');
     await press('Send');
@@ -254,7 +261,7 @@ describe('nobody knows what happened', () => {
     [
       'closing and opening it',
       async () => {
-        await press('Back to wallet');
+        await press('Activity');
         await press('Send');
       }
     ],
@@ -270,7 +277,7 @@ describe('nobody knows what happened', () => {
       async () => {
         const [mine, wallet] = [m.made, get(activeWallet)];
         m.made = madeUpWallet(clock, 'wallet-b');
-        activeWallet.set({ ...wallet, id: 2 });
+        activeWallet.set({ id: 2, kind: 4 });
         await settle();
         expect(text()).not.toContain(ONCHAIN_PENDING_TITLE);
         expect(kept()).toHaveLength(1);
@@ -280,11 +287,37 @@ describe('nobody knows what happened', () => {
       }
     ],
     [
+      'paying with Sidecar for a while',
+      async () => {
+        payer.set('webln');
+        activeWallet.set(null);
+        await settle();
+        expect(text()).not.toContain(ONCHAIN_PENDING_TITLE);
+        expect(kept()).toHaveLength(1);
+        payer.set('spark');
+        activeWallet.set({ id: 1, kind: 4 });
+        await settle();
+        await press('Send');
+      }
+    ],
+    [
+      'removing the wallet and adding it again',
+      async () => {
+        activeWallet.set(null);
+        await settle();
+        expect(kept()).toHaveLength(1);
+        activeWallet.set({ id: 2, kind: 4 });
+        await openPage();
+        await press('Send');
+        expect(rows()).toMatchObject([{ unsettled: true, walletId: 2 }]);
+      }
+    ],
+    [
       'logging out and adding the wallet again',
       async () => {
         clearAccountLocalStorage();
         pendingTransactions.set([]);
-        activeWallet.set({ ...get(activeWallet), id: 3 });
+        activeWallet.set({ id: 3, kind: 4 });
         await openPage();
         await press('Send');
         expect(rows()).toMatchObject([{ unsettled: true, walletId: 3 }]);
@@ -313,7 +346,7 @@ describe('nobody knows what happened', () => {
 
   it('is not shown for another wallet that is not connected yet', async () => {
     m.connected = false;
-    activeWallet.set({ ...get(activeWallet), id: 2 });
+    activeWallet.set({ id: 2, kind: 4 });
     await settle();
     expect(text()).not.toContain(ONCHAIN_PENDING_TITLE);
     expect(kept()).toHaveLength(1);
@@ -355,6 +388,26 @@ describe('nobody knows what happened', () => {
     expect(rows()).toEqual([]);
     expect(text()).not.toContain(ONCHAIN_PENDING_TITLE);
   });
+});
+
+it('another wallet that starts paying meanwhile: Send waits for the answer, and the record stays', async () => {
+  const answer = Promise.withResolvers<never>();
+  vi.spyOn(m.made.wallet, 'send').mockReturnValue(answer.promise);
+  await pay();
+  payer.set('nwc');
+  activeWallet.set({ id: 2, kind: 3 });
+  await settle();
+  expect(button('Activity')?.disabled).toBe(true);
+  answer.reject(new Error('no answer'));
+  await settle();
+  expect(button('Send Payment')).toBeUndefined();
+  expect(kept()).toHaveLength(1);
+  expect(rows()).toMatchObject([{ unsettled: true, walletId: 1 }]);
+  payer.set('spark');
+  activeWallet.set({ id: 1, kind: 4 });
+  await settle();
+  await press('Send');
+  expect(text()).toContain(ONCHAIN_PENDING_TITLE);
 });
 
 it('any other pending payment in the history is being sent', async () => {
@@ -433,7 +486,7 @@ describe('the wallet opens and Send stays closed', () => {
     await press('Send');
     expect(text()).toContain('On-chain payment sent!');
     expect(text()).not.toContain(ONCHAIN_PENDING_TITLE);
-    await press('Back to wallet');
+    await press('Activity');
     await press('Send');
     expect(text()).not.toContain('On-chain payment sent!');
   });

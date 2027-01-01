@@ -609,6 +609,20 @@ describe('spark syncLightningAddressToProfile', () => {
     expect(published.events).toHaveLength(0);
   });
 
+  it('can be stopped with the newest profile in hand, and once it is signed', async () => {
+    const ndk = makeNdk({ [PURPLEPAG]: { events: [kind0(RICH, 1000)] } });
+    const no = () => {
+      throw new Error('stopped');
+    };
+    const seen: object[] = [];
+    const loaded = (profile: object) => void seen.push(profile);
+    for (const stop of [{ loaded: no }, { loaded, signed: no }]) {
+      await expect(settle(syncLightningAddressToProfile('me@breez.tips', USER, ndk, stop))).rejects.toThrow('stopped');
+      expect(published.events).toHaveLength(0);
+    }
+    expect(seen).toEqual([RICH]);
+  });
+
   it('refused load: throws the user-facing message and publishes nothing', async () => {
     const ndk = makeNdk({ [PURPLEPAG]: { events: [kind0('{bad', 1000)] } });
     await expect(settle(syncLightningAddressToProfile('me@breez.tips', USER, ndk))).rejects.toThrow(

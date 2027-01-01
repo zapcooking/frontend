@@ -7,10 +7,10 @@
   import { qr } from '@svelte-put/qr/svg';
   import { onDestroy } from 'svelte';
   import type { Readable } from 'svelte/store';
-  import { sendPayment, walletConnected } from '$lib/wallet';
-  import { weblnConnected } from '$lib/wallet/webln';
-  import { bitcoinConnectEnabled, bitcoinConnectWalletInfo } from '$lib/wallet/bitcoinConnect';
-  import { fromError, type PaymentResult } from '$lib/wallet/paymentOutcome';
+  import { sendPayment } from '$lib/wallet';
+  import { payer, paysInApp, standInNotice } from '$lib/wallet/payer';
+  import { lightningService } from '$lib/lightningService';
+  import { fromError, PENDING_MESSAGE, type PaymentResult } from '$lib/wallet/paymentOutcome';
   import { showToast } from '$lib/toast';
   import { hapticSuccess } from '$lib/haptics';
   import { MAX_ONE_TAP_ZAP_AMOUNT } from '$lib/autoZapSettings';
@@ -67,15 +67,13 @@
   }
 
   // --- wallet ---
-  $: hasWallet =
-    $walletConnected ||
-    $weblnConnected ||
-    ($bitcoinConnectEnabled && $bitcoinConnectWalletInfo.connected);
+  $: hasWallet = $payer !== null;
 
   // --- pay state ---
   let paying = false;
   let paySuccess = false;
-  let payFailed = false;
+  /** It may still go through: it isn't offered again, and neither is a zap instead. */
+  let payPending = false;
   // The card's error line ('' hides it): a refusal the card answers itself,
   // or a zap that did not go through.
   let payError = '';
@@ -100,7 +98,7 @@
     note: event,
     viewerPubkey: $userPublickey,
     // The zap pays in place through the zap path: an in-app wallet or WebLN.
-    canPay: $walletConnected || $weblnConnected,
+    canPay: $paysInApp,
     authorZappable: canOfferZapToProfile($authorProfile)
   });
   $: zapNeedsConfirm = zapInsteadNeedsConfirm(amountSats ?? 0, MAX_ONE_TAP_ZAP_AMOUNT);
@@ -108,6 +106,7 @@
     canZapInstead &&
     !paySuccess &&
     !zapped &&
+    !payPending &&
     !fallbackDismissed &&
     (isExpired || fallbackRevealed);
 
@@ -117,6 +116,11 @@
   }
 
   function reportPayFailure(result: PaymentResult) {
+    if (result.status === 'pending') {
+      payPending = true;
+      payError = PENDING_MESSAGE;
+      return;
+    }
     const refusal = invoiceRefusal(result);
     if (refusal === 'expired') {
       markExpired();
@@ -131,7 +135,7 @@
   }
 
   async function pay() {
-    if (isExpired || paying || paySuccess || zapped || !hasWallet) return;
+    if (isExpired || paying || paySuccess || payPending || zapped || !hasWallet) return;
     payError = '';
     fallbackRevealed = false;
     fallbackDismissed = false;
@@ -143,8 +147,19 @@
       return;
     }
     paying = true;
-    payFailed = true;
+    // The card doesn't name the wallet, so say when it isn't the one they picked.
+    const notice = standInNotice();
+    if (notice) showToast('info', notice, 6000);
     try {
+      if (!$paysInApp) {
+        // Bitcoin Connect pays in its own window.
+        await lightningService.launchPayment({
+          invoice,
+          onPaid: () => (paySuccess = true),
+          onCancelled: () => {}
+        });
+        return;
+      }
       const result = await sendPayment(invoice);
       if (result.success) {
         paySuccess = true;
@@ -263,8 +278,8 @@
 
       <button
         class="ln-pay-btn"
-        class:ln-pay-btn--disabled={isExpired || paySuccess || zapped || !hasWallet}
-        disabled={isExpired || paySuccess || zapped || paying || zapBusy || !hasWallet}
+        class:ln-pay-btn--disabled={isExpired || paySuccess || payPending || zapped || !hasWallet}
+        disabled={isExpired || paySuccess || payPending || zapped || paying || zapBusy || !hasWallet}
         title={!hasWallet && !isExpired && !paySuccess && !zapped ? 'Connect a wallet to pay' : undefined}
         on:click|stopPropagation={pay}
       >
@@ -272,6 +287,8 @@
           <span class="ln-spinner"></span> Paying…
         {:else if paySuccess}
           ✓ Paid
+        {:else if payPending}
+          Pending
         {:else if zapped}
           ✓ Zapped
         {:else if isExpired}

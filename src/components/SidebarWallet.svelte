@@ -1,11 +1,12 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import ZapIcon from './icons/ZapIcon.svelte';
   import RefreshIcon from './icons/RefreshIcon.svelte';
   import EyeIcon from 'phosphor-svelte/lib/Eye';
   import EyeClosedIcon from 'phosphor-svelte/lib/EyeClosed';
   import DenominatedBalance from './DenominatedBalance.svelte';
+  import Spinner from './Spinner.svelte';
   import {
-    activeWallet,
     balanceVisible,
     openWallet,
     refreshBalance,
@@ -17,7 +18,14 @@
     wallets,
     walletSetupCheckPending
   } from '$lib/wallet';
-  import { weblnConnected, getWeblnBalance } from '$lib/wallet/webln';
+  import { payer } from '$lib/wallet/payer';
+  import {
+    readWeblnBalance,
+    weblnBalance,
+    weblnBalanceLoading,
+    weblnConnected,
+    weblnWalletName
+  } from '$lib/wallet/webln';
   import {
     bitcoinConnectEnabled,
     bitcoinConnectWalletInfo,
@@ -26,7 +34,7 @@
     refreshBitcoinConnectBalance
   } from '$lib/wallet/bitcoinConnect';
   import { displayCurrency } from '$lib/currencyStore';
-  import { stableBalance } from '$lib/spark';
+  import { stableBalance, sparkSyncing } from '$lib/spark';
   import { formatStableBalance } from '$lib/spark/format';
 
   // Sidebar sibling of the old header mini wallet: a balance card in the
@@ -48,58 +56,42 @@
   // actual restore is in flight.
   $: checkPending = $walletRestoring || $walletSetupCheckPending;
 
-  // WebLN balance state (mirrors WalletBalance.svelte)
-  let weblnBalance: number | null = null;
-  let weblnBalanceLoading = false;
-  // One auto-attempt per connection, ever: a rejected request must NOT
-  // re-arm the reactive trigger below (null + not-loading = fire again),
-  // or a failing provider gets an unbounded retry loop (once per card
-  // instance, and the card mounts in both the sidebar and the drawer).
-  // Re-entry only via the explicit refresh button or a fresh connection.
-  let weblnAttemptedForConnected = false;
-
-  async function refreshWeblnBalance() {
-    if (!$weblnConnected) return;
-    weblnBalanceLoading = true;
-    try {
-      weblnBalance = await getWeblnBalance();
-    } catch {
-      weblnBalance = null;
-    } finally {
-      weblnBalanceLoading = false;
-    }
+  // The balance is of the wallet that pays (see $lib/wallet/payer).
+  $: balanceSats =
+    $payer === 'webln'
+      ? $weblnBalance
+      : $payer === 'bitcoin-connect'
+        ? $bitcoinConnectBalance
+        : $walletBalance;
+  $: balanceLoading =
+    $payer === 'webln'
+      ? $weblnBalanceLoading
+      : $payer === 'bitcoin-connect'
+        ? $bitcoinConnectBalanceLoading
+        : $walletLoading;
+  // A balance that never came. Between reads there are short gaps, so it takes a while to say so.
+  let gaveUp = false;
+  let giveUp: ReturnType<typeof setTimeout> | undefined;
+  $: waitFor(unknown && !checking && !checkPending);
+  function waitFor(idle: boolean) {
+    clearTimeout(giveUp);
+    gaveUp = false;
+    if (idle) giveUp = setTimeout(() => (gaveUp = true), 10_000);
   }
-
-  $: if ($weblnConnected && !weblnAttemptedForConnected) {
-    weblnAttemptedForConnected = true;
-    refreshWeblnBalance();
-  }
-  // Re-arm when the connection drops so a reconnect gets a fresh attempt.
-  $: if (!$weblnConnected && weblnAttemptedForConnected) {
-    weblnAttemptedForConnected = false;
-  }
-
-  // Balance source follows the header pill's precedence: browser WebLN,
-  // then Bitcoin Connect, then the embedded wallet.
-  $: balanceSats = $weblnConnected
-    ? weblnBalance
-    : bcConnected
-      ? $bitcoinConnectBalance
-      : $walletBalance;
-  $: balanceLoading = $weblnConnected
-    ? weblnBalanceLoading
-    : bcConnected
-      ? $bitcoinConnectBalanceLoading
-      : $walletLoading;
+  onDestroy(() => clearTimeout(giveUp));
+  // A browser wallet asks before sharing its balance. Until then, say which it is.
+  $: nameOnly = $payer === 'webln' && $weblnBalance === null && !$weblnBalanceLoading;
 
   // Mirror WalletPanel's showStableBalanceAsPrimary: USDB is the primary
   // balance when the user has enabled it (even at $0.00) or when any
   // USDB is held. Embedded (Spark) wallets only.
   $: showStableBalance =
-    !$weblnConnected &&
-    !bcConnected &&
-    $activeWallet?.kind === 4 &&
+    $payer === 'spark' &&
     ($stableBalance.active || $stableBalance.balance > 0n);
+
+  $: unknown = showStableBalance ? !!$stableBalance.unsure : balanceSats === null;
+  $: checking = balanceLoading || ($payer === 'spark' && $sparkSyncing);
+  $: waiting = unknown && $balanceVisible && !gaveUp;
 
   $: unitLabel = $displayCurrency === 'SATS' ? 'sats' : $displayCurrency;
 
@@ -109,11 +101,11 @@
   }
 
   async function handleRefresh() {
-    if ($weblnConnected) {
-      await refreshWeblnBalance();
+    if ($payer === 'webln') {
+      await readWeblnBalance('press');
       return;
     }
-    if (bcConnected) {
+    if ($payer === 'bitcoin-connect') {
       await refreshBitcoinConnectBalance();
       return;
     }
@@ -138,18 +130,16 @@
   >
     {#if checkPending}
       <!-- Check/restore in flight: keep the card's silhouette with a
-           shimmering label instead of implying "Set up a Wallet" before
+           spinner and a label instead of implying "Set up a Wallet" before
            the answer is known (a restoring wallet is on its way back
            from the user's backup). -->
       <div class="flex items-center gap-2.5 px-3 py-2.5" aria-live="polite">
         <div class="wallet-orb">
           <ZapIcon size={13} weight="fill" class="text-white" />
         </div>
-        <span
-          class="t-shimmer text-sm font-medium"
-          data-text={$walletRestoring ? 'Restoring…' : 'Wallet…'}
-        >
-          {$walletRestoring ? 'Restoring…' : 'Wallet…'}
+        <Spinner />
+        <span class="text-sm font-medium truncate">
+          {$walletRestoring ? 'Restoring wallet' : 'Checking wallet'}
         </span>
       </div>
     {:else if hasWallet}
@@ -159,9 +149,15 @@
             <ZapIcon size={13} weight="fill" class="text-white" />
           </div>
           <div class="min-w-0 leading-tight">
-            {#if showStableBalance}
-              <div class="balance-line">
-                {#if $balanceVisible}
+            {#if nameOnly}
+              <div class="balance-line"><span class="truncate">{$weblnWalletName}</span></div>
+            {:else if waiting}
+              <div class="flex"><Spinner size="16px" label="Loading balance" /></div>
+            {:else if showStableBalance}
+              <div class="balance-line" class:pulse={checking}>
+                {#if $balanceVisible && unknown}
+                  --
+                {:else if $balanceVisible}
                   ${formatStableBalance($stableBalance.balance, $stableBalance.decimals)}
                   {$stableBalance.label}
                 {:else}
@@ -169,11 +165,11 @@
                 {/if}
               </div>
             {:else}
-              <div class="balance-line">
+              <div class="balance-line" class:pulse={checking}>
                 <DenominatedBalance
                   sats={balanceSats}
                   visible={$balanceVisible}
-                  loading={balanceLoading}
+                  unknown={gaveUp}
                 />
                 <span class="unit-label">{unitLabel}</span>
               </div>
@@ -302,6 +298,25 @@
     white-space: nowrap;
     overflow: hidden;
   }
+  /* Known, and being checked again. */
+  .pulse {
+    animation: balance-pulse 1.1s ease-in-out infinite;
+  }
+  @keyframes balance-pulse {
+    0%,
+    100% {
+      opacity: 0.35;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pulse {
+      animation: none;
+      opacity: 0.55;
+    }
+  }
   .unit-label {
     font-size: 10px;
     color: var(--color-caption);
@@ -352,52 +367,5 @@
   .card-actions-spacer {
     width: 62px;
     flex-shrink: 0;
-  }
-
-  /* ── Restoring shimmer ── (same treatment as WalletBalance.svelte) */
-  .t-shimmer {
-    --shimmer-dur: 2000ms;
-    --shimmer-band: 400%;
-    --shimmer-base: var(--color-caption);
-    --shimmer-highlight: var(--color-text-primary);
-
-    position: relative;
-    display: inline-block;
-    color: var(--shimmer-base);
-  }
-  .t-shimmer::before {
-    content: attr(data-text);
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    background-image: linear-gradient(
-      90deg,
-      transparent 0%,
-      transparent 40%,
-      var(--shimmer-highlight) 50%,
-      transparent 60%,
-      transparent 100%
-    );
-    background-size: var(--shimmer-band) 100%;
-    background-repeat: no-repeat;
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-    -webkit-text-fill-color: transparent;
-    animation: t-shimmer var(--shimmer-dur) linear infinite;
-  }
-  @keyframes t-shimmer {
-    0% {
-      background-position: 100% 0;
-    }
-    100% {
-      background-position: 0% 0;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .t-shimmer::before {
-      animation: none !important;
-    }
   }
 </style>

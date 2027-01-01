@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   conversionDestinedForBitcoin,
+  extractSparkConversion,
   extractSparkPaymentAsset,
-  extractSparkPaymentConversionFrom,
   extractSparkPaymentSats
 } from './sparkPayment';
 
@@ -58,7 +58,7 @@ describe('to-bitcoin conversion rows', () => {
     // to-bitcoin conversion is a plain sats row.
     expect(conversionDestinedForBitcoin(payment)).toBe(true);
     expect(extractSparkPaymentSats(payment, true)).toBe(1_950);
-    expect(extractSparkPaymentConversionFrom(payment)).toBe('USDB');
+    expect(extractSparkConversion(payment, true)?.from?.ticker).toBe('USDB');
   });
 });
 
@@ -116,22 +116,7 @@ describe('extractSparkPaymentAsset', () => {
       decimals: 6
     });
     expect(extractSparkPaymentSats(payment, true)).toBe(23_914);
-    expect(extractSparkPaymentConversionFrom(payment)).toBe('Bitcoin');
-  });
-
-  it('identifies a conversion from USDB', () => {
-    expect(
-      extractSparkPaymentConversionFrom({
-        conversionDetails: {
-          conversions: [
-            {
-              from: { asset: { identifier: 'usdb-token', ticker: 'USDB' }, amount: '15800000' },
-              to: { asset: { ticker: 'BTC' }, amount: '20339' }
-            }
-          ]
-        }
-      })
-    ).toBe('USDB');
+    expect(extractSparkConversion(payment, true)?.from?.ticker).toBe('BTC');
   });
 
   it('never treats token base units as sats', () => {

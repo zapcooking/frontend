@@ -288,7 +288,9 @@ export async function publishKind0Changes(
   pubkey: string,
   loaded: LoadedKind0,
   changes: Record<string, string | undefined>,
-  aliases: Record<string, string[]> = {}
+  aliases: Record<string, string[]> = {},
+  /** Called once it is signed, right before it goes out. Throwing stops it. */
+  beforePublish?: () => void
 ): Promise<Kind0PublishResult> {
   // A signup profile no relay has accepted yet is still this account's
   // newest profile: the relay read can't see it ('none', or an older one),
@@ -313,6 +315,7 @@ export async function publishKind0Changes(
   // session restore, an account switch), this content belongs to someone
   // else and would replace the signer's own profile.
   if (event.pubkey !== pubkey) throw new Error(KIND0_WRONG_SIGNER_MESSAGE);
+  beforePublish?.();
   const relays = await event.publish();
   if (relays.size === 0) {
     throw new Error('No relay accepted the profile update. Please try again.');

@@ -4,6 +4,18 @@ import { walletModalSuspended } from './walletModalStore';
 // modal in the same update, so this is a count, not a flag).
 let openCount = 0;
 
+/** Something that looks after its own keys is on top of the wallet. Call what it returns when it goes. */
+export function suspendWallet(): () => void {
+  openCount++;
+  walletModalSuspended.set(true);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    if (--openCount === 0) walletModalSuspended.set(false);
+  };
+}
+
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -19,8 +31,7 @@ export function stackedDialog(node: HTMLElement, options: { onEscape: () => void
   const previous = document.activeElement as HTMLElement | null;
   const focusable = () => Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE));
 
-  openCount++;
-  walletModalSuspended.set(true);
+  const resume = suspendWallet();
   queueMicrotask(() =>
     (node.querySelector<HTMLElement>('[data-autofocus]') ?? focusable()[0])?.focus()
   );
@@ -56,7 +67,7 @@ export function stackedDialog(node: HTMLElement, options: { onEscape: () => void
     },
     destroy() {
       window.removeEventListener('keydown', handleKeydown);
-      if (--openCount === 0) walletModalSuspended.set(false);
+      resume();
       if (previous?.isConnected) previous.focus();
     }
   };

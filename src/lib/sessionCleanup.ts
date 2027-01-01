@@ -45,7 +45,10 @@ import '$lib/draftStorage';
  */
 export const ACCOUNT_DATA_KEYS = [
   'zapcooking_wallets',
+  'zapcooking_webln_connected',
   'zapcooking_webln_wallet_name',
+  'zapcooking_webln_balance_declined',
+  'zapcooking_bitcoin_connect_enabled',
   'zapcooking_pending_transactions',
   'zapcooking_tx_metadata',
   'spark_lightning_address'

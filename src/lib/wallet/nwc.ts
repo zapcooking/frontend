@@ -183,7 +183,10 @@ export async function connectNwc(connectionUrl: string): Promise<boolean> {
 	// This prevents "WebSocket is closed before connection established" on Safari iOS
 	if (connectionInProgress) {
 		console.log('[NWC] Connection already in progress, waiting...')
-		return connectionInProgress
+		if (currentConnectionUrl === connectionUrl) return connectionInProgress
+		// It is to another wallet: its answer says nothing about this one.
+		await connectionInProgress.catch(() => {})
+		return connectNwc(connectionUrl)
 	}
 
 	// Start the connection with mutex
@@ -476,8 +479,12 @@ export async function getNwcBalance(retries = 3): Promise<number> {
 /** How long to wait for a pay_invoice answer before reporting the payment as pending. */
 export const NWC_PAY_TIMEOUT_MS = 30000
 
-export async function payNwcInvoice(invoice: string): Promise<{ preimage: string }> {
+/** `from`: the connection it is to be paid from. Another may have been picked since. */
+export async function payNwcInvoice(invoice: string, from?: string): Promise<{ preimage: string }> {
 	if (!isNwcConnected()) throw new Error('NWC not connected')
+	if (from !== undefined && currentConnectionUrl !== from) {
+		throw new Error('You switched wallets, so nothing was sent. Try again.')
+	}
 	const result = await executeNip47Request('pay_invoice', { invoice }, NWC_PAY_TIMEOUT_MS)
 	return { preimage: result?.preimage }
 }
@@ -596,7 +603,8 @@ async function fetchLnurlInvoice(callback: string, amountMsats: number, comment?
 export async function payNwcLightningAddress(
 	address: string,
 	amountSats: number,
-	comment?: string
+	comment?: string,
+	from?: string
 ): Promise<{ preimage: string }> {
 	if (!isNwcConnected()) throw new Error('NWC not connected')
 	if (!amountSats || amountSats <= 0) throw new Error('Amount is required for Lightning address payments')
@@ -620,5 +628,5 @@ export async function payNwcLightningAddress(
 	}
 
 	const invoice = await fetchLnurlInvoice(lnurlInfo.callback, amountMsats, finalComment)
-	return await payNwcInvoice(invoice)
+	return await payNwcInvoice(invoice, from)
 }

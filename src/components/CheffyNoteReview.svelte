@@ -22,7 +22,9 @@
   import { THINKING_LINES, COOKING_LINES, ERROR_LINES, pickLine } from '$lib/cheffy';
   import { onDestroy } from 'svelte';
   import { lightningService } from '$lib/lightningService';
-  import { activeWallet, sendPayment } from '$lib/wallet';
+  import { sendPayment } from '$lib/wallet';
+  import { payer, paysInApp } from '$lib/wallet/payer';
+  import { WEBLN_PAYMENT_MS } from '$lib/wallet/webln';
   import {
     requestNoteReview,
     phaseForResult,
@@ -37,7 +39,6 @@
     checkCreditStatus,
     pollActionForStatus,
     executeCreditPayment,
-    isInAppWalletKind,
     storePendingInvoice,
     clearPendingInvoice,
     resumePendingInvoice,
@@ -91,9 +92,9 @@
   // poll confirms → modal flips to success, then drafting starts).
   let paymentModalHandle: { setPaid: (r: { preimage: string }) => void } | null = null;
 
-  // productPayment.ts pattern, verbatim semantics: NWC/Spark pay
+  // productPayment.ts pattern: a wallet in the app or the browser pays
   // inline; everyone else gets the bitcoin-connect modal.
-  $: hasInAppWallet = isInAppWalletKind($activeWallet?.kind);
+  $: hasInAppWallet = $paysInApp;
 
   $: signedIn = $userPublickey !== '';
   $: normalizedPk = $userPublickey.trim().toLowerCase();
@@ -265,6 +266,8 @@
     // authority regardless of how the sats travel.
     const path = await executeCreditPayment(bolt11, {
       hasInAppWallet,
+      // A browser wallet asks first, and gives them minutes to answer.
+      inAppTimeoutMs: $payer === 'webln' ? WEBLN_PAYMENT_MS : undefined,
       sendPayment: (b) =>
         sendPayment(b, { amount: CREDIT_PRICE_SATS, description: 'Cheffy note review draft' }),
       launchExternal,

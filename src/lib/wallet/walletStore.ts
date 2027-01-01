@@ -1,6 +1,7 @@
 import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { ndk, userPublickey } from '$lib/nostr';
+import { fingerprintWalletData } from './fingerprint';
 import { onAccountDataReset } from '$lib/sessionCleanup';
 import { isUnapproved } from '$lib/askAgain';
 import { isOutOfDate } from '$lib/otherTabAccount';
@@ -68,17 +69,7 @@ function isEncryptedData(value: unknown): value is EncryptedData {
   );
 }
 
-// FNV-1a fingerprint of wallet data (NWC connection string / Spark wallet
-// id). Safe for storage keys and records — unlike the raw NWC string,
-// which is a live payment authorization.
-export function fingerprintWalletData(data: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < data.length; i++) {
-    h ^= data.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(16);
-}
+export { fingerprintWalletData };
 
 // Last envelope seen per wallet id — lets a save whose re-encrypt fails
 // (signer denied) keep the prior envelope instead of dropping to
@@ -236,6 +227,8 @@ function loadWallets(): Wallet[] {
       const ready: Wallet[] = [];
       const envelopes: PendingEncryptedWallet[] = [];
       for (const w of parsed) {
+        // The browser wallet used to be listed here. It has a place of its own: ./webln.
+        if (w.kind === 1) continue;
         if (isEncryptedData(w.data)) {
           lastEnvelopeById.set(w.id, w.data);
           envelopes.push({ ...w, data: w.data });
@@ -243,13 +236,13 @@ function loadWallets(): Wallet[] {
           ready.push({ ...w, data: w.data as string });
         }
       }
-      pendingEncrypted = envelopes;
+      setPending(envelopes);
       return ready;
     }
   } catch (e) {
     console.error('[WalletStore] Failed to load wallets:', e);
   }
-  pendingEncrypted = [];
+  setPending([]);
   return [];
 }
 
@@ -262,7 +255,8 @@ export function hasPersistedWallets(): boolean {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
     if (!stored) return false;
-    return (JSON.parse(stored) as StoredWallet[]).length > 0;
+    // Not the browser wallet an older version listed (see loadWallets).
+    return (JSON.parse(stored) as StoredWallet[]).some((w) => w.kind !== 1);
   } catch {
     return false;
   }
@@ -295,7 +289,7 @@ function scheduleEnvelopeDecrypt(): void {
 
 async function decryptPendingEnvelopes(pubkey: string): Promise<void> {
   const generation = accountGeneration;
-  const stillPending: PendingEncryptedWallet[] = [];
+  const opened = new Set<number>();
   let merged = false;
   for (const pending of pendingEncrypted) {
     if (generation !== accountGeneration) return;
@@ -318,11 +312,16 @@ async function decryptPendingEnvelopes(pubkey: string): Promise<void> {
         // This session can open it, so it needn't be encrypted again.
         sealedDataById.set(pending.id, plaintext);
       }
-      mergeDecryptedWallet({ ...pending, data: plaintext });
+      // A slow signer is asked again meanwhile: an earlier answer opened it already, or it
+      // was removed.
+      const waiting = pendingEncrypted.find((w) => w.id === pending.id);
+      if (!waiting) continue;
+      // Another may have been picked to pay while the signer was asked.
+      mergeDecryptedWallet({ ...pending, active: waiting.active, data: plaintext });
+      opened.add(pending.id);
       merged = true;
     } catch (e) {
       // Signer denied or not ready — keep the envelope for a later retry.
-      stillPending.push(pending);
       console.warn(
         '[WalletStore] Wallet decryption unavailable, will retry:',
         e instanceof Error ? e.message : e
@@ -330,13 +329,22 @@ async function decryptPendingEnvelopes(pubkey: string): Promise<void> {
     }
   }
   if (generation !== accountGeneration) return;
-  pendingEncrypted = stillPending;
+  setPending(pendingEncrypted.filter((w) => !opened.has(w.id)));
   if (merged) walletsDecrypted.update((n) => n + 1);
+}
+
+/** A saved wallet is still encrypted, waiting for the signer. */
+export const hasUnopenedWallets = writable(false);
+function setPending(list: PendingEncryptedWallet[]): void {
+  pendingEncrypted = list;
+  hasUnopenedWallets.set(list.length > 0);
 }
 
 function mergeDecryptedWallet(wallet: Wallet): void {
   wallets.update((current) => {
     const idx = current.findIndex((w) => w.id === wallet.id);
+    // Only one is active: a choice made while this one was locked stands.
+    if (current.some((w) => w.active && w.id !== wallet.id)) wallet = { ...wallet, active: false };
     if (idx === -1) return [...current, wallet];
     const next = [...current];
     next[idx] = wallet;
@@ -392,7 +400,8 @@ export const activeWallet = derived(wallets, ($wallets) => $wallets.find((w) => 
 // Cached balance storage key
 const CACHED_BALANCE_KEY = 'zapcooking_cached_balance';
 
-function getCachedBalance(walletId: number): number | null {
+/** The balance last seen in it, if any. */
+export function getCachedBalance(walletId: number): number | null {
   if (!browser) return null;
   try {
     const stored = localStorage.getItem(`${CACHED_BALANCE_KEY}_${walletId}`);
@@ -432,7 +441,8 @@ if (browser) {
     const active = get(wallets).find((w) => w.active);
     if (active) {
       const cached = getCachedBalance(active.id);
-      if (cached !== null) {
+      // A saved 0 may only mean the wallet hadn't synced: wait for its answer.
+      if (cached) {
         walletBalance.set(cached);
       }
     }
@@ -567,10 +577,10 @@ export function addWallet(kind: WalletKind, name: string, data: string): Wallet 
  */
 export function removeWallet(id: number): void {
   wallets.update((current) => {
+    const wasActive = current.some((w) => w.id === id && w.active);
     const filtered = current.filter((w) => w.id !== id);
-    if (!filtered.some((w) => w.active) && filtered.length > 0) {
-      filtered[0].active = true;
-    }
+    // Not when none was active: a wallet outside the app is paying (see ./payer).
+    if (wasActive && filtered.length > 0) filtered[0] = { ...filtered[0], active: true };
     return filtered;
   });
   walletBalance.set(null);
@@ -580,11 +590,16 @@ export function removeWallet(id: number): void {
 /**
  * Set the active wallet
  */
-export function setActiveWallet(id: number): void {
+export function setActiveWallet(id: number | null): void {
+  // The ones still encrypted are saved with their own flag.
+  pendingEncrypted = pendingEncrypted.map((w) => ({ ...w, active: w.id === id }));
   wallets.update((current) => current.map((w) => ({ ...w, active: w.id === id })));
   walletBalance.set(null);
   walletLastSync.set(null);
 }
+
+/** None of the wallets here pays: one outside the app does. */
+export const clearActiveWallet = (): void => setActiveWallet(null);
 
 /**
  * Update wallet name
@@ -714,7 +729,7 @@ function resetWalletsForUserChange(): void {
   // One still waiting on the signer writes nothing now, and mustn't hold up
   // the new account's saves.
   persistChain = Promise.resolve();
-  pendingEncrypted = [];
+  setPending([]);
   lastEnvelopeById.clear();
   sealedDataById.clear();
   declinedDataById.clear();

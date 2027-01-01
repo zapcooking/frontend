@@ -23,7 +23,8 @@
   } from '$lib/wallet/walletManager';
   import { NO_WALLET_MESSAGE, PENDING_MESSAGE } from '$lib/wallet/paymentOutcome';
   import { runInAppZap, type ZapStep } from '$lib/wallet/inAppZap';
-  import { weblnConnected } from '$lib/wallet/webln';
+  import { payer, paysInApp } from '$lib/wallet/payer';
+  import { WEBLN_PAYMENT_MS, weblnWalletName } from '$lib/wallet/webln';
   import { defaultZapMessage } from '$lib/autoZapSettings';
   import { addPendingOp, removePendingOp } from '$lib/stores/pendingOps';
   import { showToast } from '$lib/toast';
@@ -36,17 +37,9 @@
     offerWalletSetup
   } from '$lib/wallet/zapWalletPrompt';
 
-  // True when we can pay an invoice directly without launching the
-  // Bitcoin Connect payment modal:
-  //   - an in-app wallet (NWC kind=3, Spark kind=4) is the active one, OR
-  //   - WebLN is connected. WebLN wallets are deliberately not registered
-  //     in the $wallets store (see WalletPanel.svelte — kind=1 entries are
-  //     removed on mount), so $activeWallet is null even when WebLN is
-  //     active. We have to check $weblnConnected separately to route
-  //     through walletManager.sendPayment instead of the BC modal.
-  $: hasInAppWallet =
-    $weblnConnected ||
-    ($activeWallet && ($activeWallet.kind === 3 || $activeWallet.kind === 4));
+  // Pays from here, without the Bitcoin Connect payment window: a wallet in the
+  // app, or the browser's.
+  $: hasInAppWallet = $paysInApp;
 
   const defaultZapSatsAmounts = [
     { amount: 21, emoji: '☕', label: '21' },
@@ -244,7 +237,8 @@
         );
         open = false;
       }
-    }, PENDING_TIMEOUT_MS);
+      // A browser wallet asks first, and gives them minutes to answer.
+    }, $payer === 'webln' ? WEBLN_PAYMENT_MS + 15_000 : PENDING_TIMEOUT_MS);
   }
 
   onMount(() => {
@@ -324,6 +318,7 @@
     sendingOpId = addPendingOp('Sending zap ⚡');
     startPendingTimeout();
     const requestTags = zapRequestTags();
+    const pressedBy = $userPublickey;
 
     const outcome = await runInAppZap({
       availability: walletAvailability,
@@ -333,6 +328,7 @@
         const zap = await zapManager.createZap(recipientPubkey, amount * 1000, message, eventId, requestTags, {
           addressTag
         });
+        if ($userPublickey !== pressedBy) throw new Error('Your account changed, so nothing was sent.');
         return zap.invoice;
       },
       // The user-typed message becomes both `comment` (rendered in italics in
@@ -513,15 +509,15 @@
         </div>
       {:else}
       <div class="flex flex-col gap-3">
-        {#if hasInAppWallet && $activeWallet}
+        {#if hasInAppWallet}
           <!-- User has an in-app wallet - use it automatically -->
           <div class="p-3 bg-input rounded-xl">
             <div class="flex items-center gap-2">
               <span class="text-sm text-caption">Paying with:</span>
               <span class="font-semibold" style="color: var(--color-text-primary)"
-                >{$activeWallet.name}</span
+                >{$activeWallet?.name ?? $weblnWalletName}</span
               >
-              <span class="text-xs text-caption">({getWalletKindName($activeWallet.kind)})</span>
+              <span class="text-xs text-caption">({$activeWallet ? getWalletKindName($activeWallet.kind) : 'Browser wallet'})</span>
             </div>
           </div>
         {:else}

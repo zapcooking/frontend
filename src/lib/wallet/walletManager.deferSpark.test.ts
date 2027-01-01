@@ -68,13 +68,18 @@ vi.mock('./nwc', () => ({
 }));
 
 vi.mock('./webln', () => ({
+  canUseWebln: () => false,
   connectWebln: vi.fn(),
-  disconnectWebln: vi.fn(),
-  getWeblnBalance: vi.fn(async () => 0),
   payWeblnInvoice: vi.fn(),
-  isWeblnAvailable: () => false,
   isWeblnConnected: () => false,
-  getWeblnDisplayName: () => 'webln'
+  forgetWeblnBalance: vi.fn()
+}));
+vi.mock('./payer', () => ({
+  payer: { subscribe: (f: (v: string | null) => void) => (f(null), () => {}) },
+  payWithWallet: vi.fn(),
+  keepPick: vi.fn(),
+  settlePayer: vi.fn(),
+  startPayer: vi.fn()
 }));
 
 vi.mock('$lib/spark', async () => {
@@ -142,6 +147,15 @@ describe('initializeWalletManager deferSpark option', () => {
     expect(m.connectSpark).toHaveBeenCalledTimes(1);
     expect(m.refreshSparkBalance).toHaveBeenCalledTimes(1);
     expect(get(walletBalance)).toBe(12345);
+  });
+
+  it('keeps the balance on screen while Spark has not synced', async () => {
+    m.refreshSparkBalance.mockResolvedValueOnce(null as never);
+    const { initializeWalletManager } = await import('./walletManager');
+    const { walletBalance } = await import('./walletStore');
+    walletBalance.set(500);
+    await initializeWalletManager({ deferSpark: false });
+    expect(get(walletBalance)).toBe(500);
   });
 
   it('leaves Spark off when both startup calls defer it', async () => {

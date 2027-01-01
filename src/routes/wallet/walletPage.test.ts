@@ -18,11 +18,8 @@ vi.mock('$app/navigation', () => ({
   goto: m.goto,
   afterNavigate: (then: () => void) => m.arrived.push(then)
 }));
-vi.mock('$lib/wallet/webln', async () => ({
-  weblnConnected: (await import('svelte/store')).writable(false)
-}));
-vi.mock('$lib/wallet/bitcoinConnect', async () => ({
-  bitcoinConnectEnabled: (await import('svelte/store')).writable(false)
+vi.mock('$lib/wallet/payer', async () => ({
+  payer: (await import('svelte/store')).writable(null)
 }));
 vi.mock(
   '../../components/wallet/WalletPanel.svelte',

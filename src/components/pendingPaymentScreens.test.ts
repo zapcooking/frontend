@@ -7,7 +7,7 @@
  * a made-up wallet; nothing here opens a connection.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { get } from 'svelte/store';
+import { get, type Writable } from 'svelte/store';
 import type { SvelteComponent } from 'svelte';
 import {
   PENDING_MESSAGE,
@@ -20,6 +20,7 @@ import {
 const m = vi.hoisted(() => ({
   sendPayment: vi.fn(),
   launchPayment: vi.fn(),
+  notice: null as string | null,
   product: null as unknown
 }));
 const COOK = 'b'.repeat(64);
@@ -39,6 +40,10 @@ vi.mock('$lib/nostr', async () => {
   };
 });
 vi.mock('$lib/wallet/walletManager', () => ({ sendPayment: m.sendPayment }));
+vi.mock('$lib/wallet/payer', async () => {
+  const { writable } = await import('svelte/store');
+  return { payer: writable('nwc'), paysInApp: writable(true), standInNotice: () => m.notice };
+});
 vi.mock('$lib/wallet', async () => {
   const { writable } = await import('svelte/store');
   return {
@@ -80,6 +85,8 @@ import MessageSellerModal from './marketplace/MessageSellerModal.svelte';
 import CheffyPage from '../routes/cheffy/+page.svelte';
 import { PRESS_WAIT_MS } from '$lib/deliberatePress';
 import { ZAP_THANKS_TITLES } from '$lib/cheffy';
+import { toasts } from '$lib/toast';
+import { payer as madeUpPayer } from '$lib/wallet/payer';
 import { createProductPaymentController } from '$lib/marketplace/productPayment';
 
 const product = {
@@ -95,6 +102,7 @@ const product = {
   paymentMethods: ['lightning']
 } as never;
 
+const payer = madeUpPayer as unknown as Writable<string>;
 let open: SvelteComponent[] = [];
 const text = () => document.body.textContent?.replace(/\s+/g, ' ') ?? '';
 const button = (name: string | RegExp) =>
@@ -128,6 +136,8 @@ beforeEach(() => {
   m.sendPayment.mockReset();
   m.launchPayment.mockReset();
   m.product = product;
+  m.notice = null;
+  toasts.set([]);
   Element.prototype.scrollIntoView = () => {}; // jsdom has none
   vi.stubGlobal('fetch', async (url: unknown) =>
     String(url) === '/api/zappy'
@@ -212,6 +222,21 @@ const payButtons = () =>
   [...document.querySelectorAll('[role="dialog"] button, dialog button')].filter((b) =>
     /pay|zap|send .*sats|try again/i.test(b.textContent ?? '')
   ) as HTMLButtonElement[];
+
+it("the Cheffy page's zap from a browser wallet: the address goes along, so an account change is noticed", async () => {
+  payer.set('webln');
+  try {
+    answers(completed('made-up'));
+    const { start, pay } = screens["the Cheffy page's zap"];
+    await start();
+    for (const b of pay) await press(b);
+    expect(m.sendPayment).toHaveBeenCalledTimes(1);
+    expect(m.sendPayment.mock.calls[0][0]).toBe('ZapCooking@getalby.com');
+    expect(m.sendPayment.mock.calls[0][1].amount).toBeGreaterThan(0);
+  } finally {
+    payer.set('nwc');
+  }
+});
 
 for (const [name, screen] of Object.entries(screens)) {
   describe(name, () => {
@@ -380,6 +405,25 @@ describe('a Marketplace purchase', () => {
     await payment.handlePayment(product, { onSuccess });
     expect(onSuccess).toHaveBeenCalledTimes(1);
     expect(m.sendPayment).toHaveBeenCalledTimes(1);
+  });
+
+  it('says so before another wallet pays than the one they picked', async () => {
+    m.notice = "Sidecar isn't available, so your Spark wallet is paying.";
+    let before: string[] = [];
+    m.sendPayment.mockImplementationOnce(async () => {
+      before = get(toasts).map((t) => t.message);
+      return completed('made-up');
+    });
+    const payment = createProductPaymentController();
+    payment.sync(product, true);
+    await settle();
+    await payment.handlePayment(product);
+    expect(before).toEqual([m.notice]);
+  });
+
+  it('says nothing when the one they picked pays', async () => {
+    await buy(completed('made-up'));
+    expect(get(toasts)).toEqual([]);
   });
 
   it('starts fresh once its window has closed', async () => {

@@ -278,3 +278,31 @@ function startSearch(pubkey: string): BackupSearch {
 
   return { soFar, done, soon };
 }
+
+/** When this app's own backups were made (unix seconds), as far as the relays said. */
+export interface SavedBackups {
+  /** Every relay answered: what isn't here doesn't exist. */
+  complete: boolean;
+  /** Their relay list was read, and a relay answered: looked for, if not everywhere. */
+  answered: boolean;
+  nwc?: number;
+  /** By wallet id. */
+  spark: Record<string, number>;
+  /** From before a Spark backup said which wallet it is of. */
+  olderSpark?: number;
+}
+
+export async function savedBackups(pubkey: string): Promise<SavedBackups> {
+  const { events, complete, answered } = await searchWalletBackups(pubkey).done;
+  const saved: SavedBackups = { complete, answered, spark: {} };
+  for (const { dTag, event } of newestBackups(
+    events,
+    pubkey,
+    (d) => d === NWC_BACKUP_D_TAG || isSparkBackupTag(d)
+  )) {
+    if (dTag === NWC_BACKUP_D_TAG) saved.nwc = event.created_at;
+    else if (dTag === SPARK_BACKUP_D_TAG) saved.olderSpark = event.created_at;
+    else saved.spark[dTag.slice(SPARK_BACKUP_D_TAG_PREFIX.length)] = event.created_at;
+  }
+  return saved;
+}

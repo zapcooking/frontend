@@ -131,6 +131,8 @@ export interface StableBalanceState {
   label: string;
   balance: bigint;
   decimals: number;
+  /** Nothing in it so far, but it hasn't synced yet: not a balance to show. */
+  unsure?: boolean;
 }
 export const stableBalance = writable<StableBalanceState>({
   active: false,
@@ -147,6 +149,9 @@ export const sparkSyncing = writable<boolean>(false); // True while explicit syn
 export const recentSparkPayments = writable<any[]>([]);
 
 // --- Internal State (simplified from jumble-spark) ---
+
+/** The connected wallet has synced. Until then it can report 0 with money in it. */
+let _synced = false;
 let _sdkInstance: BreezSdk | null = null;
 let _wasmInitialized = false;
 // The wallet that finished connecting. The phrase is kept only as a hash.
@@ -269,6 +274,7 @@ async function setupEventListener(): Promise<void> {
       }
 
       if (event.type === 'synced') {
+        _synced = true;
         sparkSyncing.set(false);
         refreshBalanceInternal();
       }
@@ -316,8 +322,9 @@ async function refreshBalanceInternal(): Promise<void> {
     const info = await sdk.getInfo({ ensureSynced: false });
     // Closed or replaced while waiting: this balance is another session's.
     if (_sdkInstance !== sdk) return;
+    const synced = _synced;
     const balanceValue = info.balanceSats ?? 0;
-    walletBalance.set(BigInt(balanceValue));
+    if (balanceValue || synced) walletBalance.set(BigInt(balanceValue));
     const usdb = usdbOf(info);
     let active = false;
     try {
@@ -329,7 +336,8 @@ async function refreshBalanceInternal(): Promise<void> {
       active,
       label: usdb?.tokenMetadata?.ticker || 'USDB',
       balance: BigInt(usdb?.balance ?? 0),
-      decimals: Number(usdb?.tokenMetadata?.decimals ?? 6)
+      decimals: Number(usdb?.tokenMetadata?.decimals ?? 6),
+      unsure: !synced && !Number(usdb?.balance ?? 0)
     });
   } catch {}
 }
@@ -624,6 +632,7 @@ async function connectSdk(attempt: ConnectAttempt, apiKey: string): Promise<bool
       .syncWallet({})
       .then(() => {
         if (_sdkInstance !== connected) return;
+        _synced = true;
         logger.info('[Spark] Background sync completed');
         refreshBalanceInternal();
         // Notify listeners that sync completed (triggers transaction refresh)
@@ -780,6 +789,7 @@ async function closeSdk(): Promise<void> {
   const sdk = _sdkInstance;
   const listenerId = _eventListenerId;
   _sdkInstance = null;
+  _synced = false;
   _connected = null;
   _eventListenerId = null;
   breezSdk.set(null);
@@ -1629,9 +1639,11 @@ export async function getSparkWalletInfo(pubkey: string): Promise<SparkWalletInf
 }
 
 export async function refreshBalance(sync = false): Promise<bigint | null> {
-  if (sync && _sdkInstance) {
+  const sdk = _sdkInstance;
+  if (sync && sdk) {
     try {
-      await _sdkInstance.syncWallet({});
+      await sdk.syncWallet({});
+      if (_sdkInstance === sdk) _synced = true;
     } catch {}
   }
   await refreshBalanceInternal();
