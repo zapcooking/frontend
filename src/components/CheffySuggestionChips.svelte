@@ -220,7 +220,7 @@
   }
   .compact .chip {
     min-height: 44px;
-    padding: 0 9px;
+    padding: 0 8px;
     font-size: 0.8125rem;
   }
 
