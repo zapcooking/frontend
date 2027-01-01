@@ -10,6 +10,8 @@
   const root = document.documentElement;
   if (root.hasAttribute('data-explore-theme-enhanced')) return;
   root.setAttribute('data-explore-theme-enhanced', '');
+  // Amethyst's browser hangs its menu tab over the top of the page (see app.css).
+  if ('__amethystBrowserExtras' in window) root.classList.add('in-amethyst');
 
   const styleKey = 'zapcooking_explore_theme';
   const modeKey = 'nostrcooking_theme';

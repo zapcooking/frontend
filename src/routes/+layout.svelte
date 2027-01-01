@@ -1077,6 +1077,6 @@
      keeps the baseline 0.75rem (matching the wrapper's `py-3`) and grows for
      devices with a real notch inset. */
   .header-blur {
-    padding-top: max(env(safe-area-inset-top, 0px), 0.75rem);
+    padding-top: max(env(safe-area-inset-top, 0px), var(--header-gap));
   }
 </style>

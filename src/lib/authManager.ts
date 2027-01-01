@@ -200,6 +200,12 @@ export class AuthManager {
   // passkey instead — the saved one too, if it still exists.
   private unlockCancelledThisLoad = false;
   private nip46ResponseSub: NDKSubscription | null = null;
+  // The approved pairing (its local pubkey) now being signed in with, so that
+  // the same approval, sent again, doesn't start a second sign-in beside it.
+  private completingPairing: string | null = null;
+  // Asked for again meanwhile: done once that sign-in has failed.
+  private askForApprovalLater = false;
+  private stopWatchingPairing: (() => void) | null = null;
   // While postAnonymously has a throwaway signer on ndk.signer: the
   // session's own signer (see getSignerSwap).
   private signerSwap: { signer: unknown; depth: number } | null = null;
@@ -1194,8 +1200,54 @@ export class AuthManager {
     }
   }
 
+  /**
+   * Ask the relays for the approval again. Someone approves in another app, and
+   * a phone may close this page's connections meanwhile; NDK connects again but
+   * doesn't repeat the request.
+   */
+  private askForApproval(): void {
+    const pending = this.getPendingNip46Info();
+    if (!pending || this.authState.isAuthenticated) {
+      this.stopWatchingPairing?.();
+      return;
+    }
+    if (this.completingPairing === pending.localPubkey) {
+      this.askForApprovalLater = true;
+      return;
+    }
+    this.startNip46ResponseListener(pending.localPubkey);
+  }
+
+  /** While a pairing waits: ask again when the page is shown, and when a relay is back. */
+  private watchPairing(): void {
+    if (this.stopWatchingPairing || typeof document === 'undefined') return;
+    const pool = this.ndk.pool;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onShown = () => {
+      if (document.hidden) return;
+      if (!this.hasPendingNip46Pairing()) return this.stopWatchingPairing?.();
+      this.restartNip46ListenerIfPending().catch((e) => {
+        console.warn('[NIP-46] Asking for the approval again failed:', e);
+      });
+    };
+    // Several relays come back at about the same time: one request for all.
+    const onRelay = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => this.askForApproval(), 300);
+    };
+    document.addEventListener('visibilitychange', onShown);
+    pool?.on?.('relay:connect', onRelay);
+    this.stopWatchingPairing = () => {
+      this.stopWatchingPairing = null;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onShown);
+      pool?.off?.('relay:connect', onRelay);
+    };
+  }
+
   // Start listening for NIP-46 responses (used by both initial pairing and resume)
   private startNip46ResponseListener(localPubkey: string): void {
+    this.watchPairing();
     // Ensure only one active listener exists at a time.
     if (this.nip46ResponseSub) {
       this.nip46ResponseSub.stop();
@@ -1217,14 +1269,11 @@ export class AuthManager {
     });
     this.nip46ResponseSub = sub;
 
-    // Track if we're already processing a pairing to prevent duplicates
-    let isProcessingPairing = false;
-
     sub.on('event', async (event: any) => {
       console.log('[NIP-46] Received NIP-46 event from:', event.pubkey);
 
       // Prevent duplicate processing
-      if (isProcessingPairing) {
+      if (this.completingPairing === localPubkey) {
         console.log('[NIP-46] Already processing a pairing, ignoring duplicate event');
         return;
       }
@@ -1289,11 +1338,14 @@ export class AuthManager {
       }
       console.log('[NIP-46] Secret validated successfully');
 
+      // Several stored answers can arrive together and all pass the check above. Only
+      // one may sign in.
+      if (this.completingPairing === localPubkey) return;
       // Decrypting took a moment: the pairing may have ended meanwhile.
       if (!this.isPendingPairing(localPubkey)) return;
 
       try {
-        isProcessingPairing = true;
+        this.completingPairing = localPubkey;
         await this.completeNip46PairingWithSignerPubkey(signerPubkey);
         console.log('[NIP-46] Pairing completed successfully, stopping listener');
         sub.stop();
@@ -1313,7 +1365,11 @@ export class AuthManager {
           console.error('[NIP-46] Failed to complete pairing from event:', e);
         }
       } finally {
-        isProcessingPairing = false;
+        if (this.completingPairing === localPubkey) this.completingPairing = null;
+        if (this.askForApprovalLater) {
+          this.askForApprovalLater = false;
+          this.askForApproval();
+        }
       }
     });
 
@@ -1561,12 +1617,8 @@ export class AuthManager {
 
     await this.ndk.connect();
 
-    if (!this.isPendingPairing(pendingInfo.localPubkey)) return;
-
-    // Start listening for NIP-46 responses using shared listener method
-    this.startNip46ResponseListener(pendingInfo.localPubkey);
-
-    console.log('[NIP-46] Listener restarted, waiting for signer response...');
+    // The pairing may have been replaced or finished meanwhile.
+    this.askForApproval();
   }
 
   /**

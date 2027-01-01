@@ -32,6 +32,11 @@ describe('naming the signing extension', () => {
     expect(detectExtensionName({ nostr: horse })).toBe('horse');
   });
 
+  it("knows Amethyst's own browser, once its signer is there", () => {
+    expect(detectExtensionName({ __amethystBrowserExtras: true, nostr: signer() })).toBe('Amethyst');
+    expect(detectExtensionName({ __amethystBrowserExtras: true })).toBeNull();
+  });
+
   it('names the one that signs, not another that is installed too', () => {
     expect(detectExtensionName({ alby: {}, nostr: signer() })).toBeNull();
     expect(detectExtensionName({ alby: {}, nostr: signer({ isSidecar: true }) })).toBe('Sidecar');

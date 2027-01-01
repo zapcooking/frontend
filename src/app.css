@@ -79,11 +79,21 @@ body {
    *   row height + bottom padding (0.75rem) + top padding.
    * Top padding mirrors .header-blur exactly: max(env(safe-area-inset-top),
    * 0.75rem) — 0.75rem on desktop/non-notched, growing with the notch inset.
+   * --header-gap is that 0.75rem; Amethyst's browser needs more (below).
    * Because the header is pinned to these same tokens, the reserved space and
    * the sticky tab-bar top are always equal on the first frame.
    */
   --header-row-h: 38px;
-  --header-h: calc(var(--header-row-h) + 0.75rem + max(env(safe-area-inset-top, 0px), 0.75rem));
+  --header-gap: 0.75rem;
+  --header-h: calc(
+    var(--header-row-h) + 0.75rem + max(env(safe-area-inset-top, 0px), var(--header-gap))
+  );
+}
+
+/* Amethyst's own menu tab hangs about 25px over the top of the page, on the
+   header's buttons: the header starts below it. Set in appearance.js. */
+:root.in-amethyst {
+  --header-gap: 1.875rem;
 }
 
 @media (min-width: 640px) {
