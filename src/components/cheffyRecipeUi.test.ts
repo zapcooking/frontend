@@ -230,7 +230,9 @@ function makeRecipeEvent(opts: {
   return ev;
 }
 
-function setViewport(width: number, height: number) {
+const mediaListeners = new Map<string, Set<(e: MediaQueryListEvent) => void>>();
+
+function setViewport(width: number, height: number, opts: { notify?: boolean } = {}) {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
   Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
   Object.defineProperty(window, 'visualViewport', {
@@ -243,13 +245,28 @@ function setViewport(width: number, height: number) {
       removeEventListener: vi.fn()
     }
   });
+  const matchesFor = (query: string) =>
+    (query.includes('1024px') && width >= 1024) || (query.includes('1280px') && width >= 1280);
+  if (opts.notify) {
+    for (const [query, listeners] of mediaListeners.entries()) {
+      const ev = { matches: matchesFor(query), media: query } as MediaQueryListEvent;
+      for (const fn of listeners) fn(ev);
+    }
+    window.dispatchEvent(new Event('resize'));
+    return;
+  }
+  mediaListeners.clear();
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches:
-      (query.includes('1024px') && width >= 1024) || (query.includes('1280px') && width >= 1280),
+    matches: matchesFor(query),
     media: query,
     onchange: null,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
+    addEventListener: vi.fn((_ev: string, cb: (e: MediaQueryListEvent) => void) => {
+      if (!mediaListeners.has(query)) mediaListeners.set(query, new Set());
+      mediaListeners.get(query)!.add(cb);
+    }),
+    removeEventListener: vi.fn((_ev: string, cb: (e: MediaQueryListEvent) => void) => {
+      mediaListeners.get(query)?.delete(cb);
+    }),
     addListener: vi.fn(),
     removeListener: vi.fn(),
     dispatchEvent: vi.fn()
@@ -577,8 +594,94 @@ describe('/souschef/cook/+page.svelte: swaps (Sous #5), tap-time Pantry (#6), li
     expect(get(cheffyAttachedRecipe)?.servings).toBe(6);
     expect(document.querySelector('[data-testid="cheffy-recipe-chip"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="cook-step-count"]')?.textContent).toBe('Step 2 of 3');
-    expect(document.querySelector('[data-testid="cook-servings"]')?.textContent?.trim()).toBe('6');
+    // Case 3: Tap Ask Cheffy while signed out at 1440px, then sign in via the
+    // page's own Sign in button (not Cheffy's button) -> Cheffy stays open WITH
+    // the recipe attached on the same step and servings, and sends nothing.
+    setViewport(1440, 900);
+    userPublickey.set('');
+    closeCheffy();
+    await tick();
+    document.querySelector<HTMLButtonElement>('[data-testid="cook-ask-cheffy"]')!.click();
+    await tick();
+    expect(get(cheffyPendingSignInRecipe)?.a).toBe(PASTA_COORD);
+    expect(get(cheffyAttachedRecipe)).toBeNull();
+    // Simulate page's own Sign in completing on the same page.
+    userPublickey.set(MEMBER_PK);
+    await tick();
+    expect(get(cheffyOpen)).toBe(true);
+    expect(get(cheffyAttachedRecipe)?.ownerAccount).toBe(MEMBER_PK);
+    expect(get(cheffyAttachedRecipe)?.activeStep).toBe(2);
+    expect(get(cheffyAttachedRecipe)?.servings).toBe(6);
+    expect(document.querySelector('[data-testid="cheffy-recipe-chip"]')).not.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps focus inside Cheffy during and after sending so ArrowRight keeps the step and Escape closes Cheffy (Check 17)', async () => {
+    for (const [w, hPx] of [
+      [390, 844],
+      [1440, 900]
+    ] as const) {
+      document.body.innerHTML = '';
+      for (const c of mounted) c.$destroy();
+      mounted = [];
+      sessionStorage.clear();
+      setViewport(w, hPx);
+      cheffyLoading.set(false);
+      startOverCheffy();
+      closeCheffy();
+      await mountCookPage({ signedIn: true });
+
+      expect(document.querySelector('[data-testid="cook-step-count"]')?.textContent).toBe('Step 2 of 3');
+      document.querySelector<HTMLButtonElement>('[data-testid="cook-ask-cheffy"]')!.click();
+      await tick();
+
+      let resolveReply!: () => void;
+      fetchMock.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveReply = () =>
+              resolve({
+                ok: true,
+                json: async () => ({ ok: true, output: 'Simmer gently until glossy.' })
+              });
+          })
+      );
+
+      const box = document.querySelector<HTMLTextAreaElement>('#cheffy-composer-input')!;
+      box.focus();
+      cheffyDraft.set('How do I know when it is ready?');
+      await tick();
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await tick();
+
+      // While loading: textarea is disabled, focus stays on .cheffy-dialog (NOT body),
+      // and ArrowRight does NOT change the step.
+      expect(box.disabled).toBe(true);
+      expect(document.activeElement).toBe(document.querySelector('.cheffy-dialog'));
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
+      );
+      await tick();
+      expect(document.querySelector('[data-testid="cook-step-count"]')?.textContent).toBe('Step 2 of 3');
+
+      // After reply lands: focus is STILL inside .cheffy-dialog, ArrowRight keeps step 2,
+      // and Escape closes Cheffy cleanly.
+      resolveReply();
+      await new Promise((r) => setTimeout(r, 15));
+      await tick();
+      expect(document.activeElement).toBe(document.querySelector('.cheffy-dialog'));
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
+      );
+      await tick();
+      expect(document.querySelector('[data-testid="cook-step-count"]')?.textContent).toBe('Step 2 of 3');
+
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      );
+      await tick();
+      expect(get(cheffyOpen)).toBe(false);
+    }
   });
 });
 
@@ -706,7 +809,8 @@ describe('CheffyMessenger & CheffyProfileControl: Checks 3, 8, 10, 12, 13, 14, 1
     await tick();
     expect(document.querySelector('[data-testid="cheffy-profile-drawer"]')).not.toBeNull();
 
-    // Check 18: attach photo -> chip shrinks to "Not sent with photos.", privacy sentence hidden.
+    // Check 18: attach photo -> chip shrinks to "Not sent with photos.", privacy sentence hidden,
+    // and title & notice are separate flex children so the title truncates instead of the notice.
     const uploadInput = document.querySelectorAll<HTMLInputElement>('input[type="file"]')[1];
     const file = new File(['abc'], 'IMG_2041.jpg', { type: 'image/jpeg' });
     Object.defineProperty(uploadInput, 'files', { configurable: true, value: [file] });
@@ -714,6 +818,12 @@ describe('CheffyMessenger & CheffyProfileControl: Checks 3, 8, 10, 12, 13, 14, 1
     await new Promise((r) => setTimeout(r, 10));
     await tick();
     expect(document.querySelector('[data-testid="cheffy-recipe-chip"]')?.textContent).toContain(
+      'Not sent with photos.'
+    );
+    expect(document.querySelector('.recipe-chip-title-inline')?.textContent?.trim()).toBe(
+      'Creamy tomato pasta with basil'
+    );
+    expect(document.querySelector('.recipe-chip-photo-notice')?.textContent?.trim()).toBe(
       'Not sent with photos.'
     );
     expect(document.querySelector('[data-testid="cheffy-recipe-disclosure"]')).toBeNull();
@@ -773,5 +883,98 @@ describe('CheffyMessenger & CheffyProfileControl: Checks 3, 8, 10, 12, 13, 14, 1
     const divider = document.querySelector('[data-testid="cheffy-recipe-divider"]');
     expect(divider?.textContent?.trim()).toBe('Creamy tomato pasta with basil');
     expect(document.querySelector('[data-testid="cheffy-recipe-starters"]')).not.toBeNull();
+  });
+
+  it('restores #app-scroll overflow cleanly on close from menu, recipe, cancelled sign-in, and resizing across 1280px', async () => {
+    const appScroll = document.createElement('div');
+    appScroll.id = 'app-scroll';
+    appScroll.style.overflow = 'auto';
+    document.body.appendChild(appScroll);
+
+    setViewport(390, 844);
+    userPublickey.set(MEMBER_PK);
+    track(new CheffyMessenger({ target: document.body }));
+    await tick();
+
+    // 1. Open and close from the menu at 390px: locks to hidden, restores 'auto' (not 'hidden').
+    openCheffy();
+    await tick();
+    expect(appScroll.style.overflow).toBe('hidden');
+    closeCheffy();
+    await tick();
+    expect(appScroll.style.overflow).toBe('auto');
+
+    // 2. Open and close from a recipe at 390px with empty default overflow: restores ''.
+    appScroll.style.overflow = '';
+    attachCheffyRecipe(
+      {
+        a: PASTA_COORD,
+        title: 'Creamy tomato pasta with basil',
+        servings: 6,
+        ingredients: ['600 g pasta'],
+        directions: ['Boil.'],
+        activeStep: 1
+      },
+      { surface: 'cook' }
+    );
+    await tick();
+    expect(appScroll.style.overflow).toBe('hidden');
+    closeCheffy();
+    await tick();
+    expect(appScroll.style.overflow).toBe('');
+
+    // 3. Resize across 1280px while recipe Cheffy is open (1024 -> 1280 -> 1024 -> close).
+    appScroll.style.overflow = 'auto';
+    setViewport(1024, 768, { notify: true });
+    attachCheffyRecipe(
+      {
+        a: PASTA_COORD,
+        title: 'Creamy tomato pasta with basil',
+        servings: 6,
+        ingredients: ['600 g pasta'],
+        directions: ['Boil.'],
+        activeStep: 1
+      },
+      { surface: 'cook' }
+    );
+    await tick();
+    expect(appScroll.style.overflow).toBe('hidden');
+
+    // Cross >=1280px: switches to docked desktop and unlocks page scroll immediately.
+    setViewport(1280, 800, { notify: true });
+    await tick();
+    expect(appScroll.style.overflow).toBe('auto');
+
+    // Cross back below 1280px: re-locks scroll without clobbering saved 'auto'.
+    setViewport(1024, 768, { notify: true });
+    await tick();
+    expect(appScroll.style.overflow).toBe('hidden');
+
+    closeCheffy();
+    await tick();
+    expect(appScroll.style.overflow).toBe('auto');
+
+    // 4. Signed-out recipe gate cancelled at 390px: restores overflow on cancel.
+    userPublickey.set('');
+    setViewport(390, 844, { notify: true });
+    attachCheffyRecipe(
+      {
+        a: PASTA_COORD,
+        title: 'Creamy tomato pasta with basil',
+        servings: 6,
+        ingredients: ['600 g pasta'],
+        directions: ['Boil.'],
+        activeStep: 1
+      },
+      { surface: 'cook' }
+    );
+    await tick();
+    expect(appScroll.style.overflow).toBe('hidden');
+    h.requireAuthMock.mockResolvedValueOnce(false);
+    document.querySelector<HTMLButtonElement>('[data-testid="cheffy-recipe-signin-btn"]')!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    await tick();
+    expect(get(cheffyOpen)).toBe(false);
+    expect(appScroll.style.overflow).toBe('auto');
   });
 });

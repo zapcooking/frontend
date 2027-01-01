@@ -123,7 +123,7 @@ afterEach(() => {
 });
 
 describe('Sous correction #1: account binding across passkey unlock, cancel, switch, and sign-out', () => {
-  it('A -> cancelled unlock -> A keeps the attached recipe', () => {
+  it('A -> cancelled unlock -> A keeps the attached recipe in both store-update orders', async () => {
     userPublickey.set(ACCOUNT_A);
     chat.attachCheffyRecipe(makePastaInput(), { surface: 'cook' });
     expect(get(chat.cheffyAttachedRecipe)?.ownerAccount).toBe(ACCOUNT_A);
@@ -134,14 +134,32 @@ describe('Sous correction #1: account binding across passkey unlock, cancel, swi
     expect(get(chat.cheffyAttachedRecipe)?.a).toBe(PASTA_COORD);
     expect(get(chat.cheffyAttachedRecipe)?.ownerAccount).toBe(ACCOUNT_A);
 
-    // Account A unlocks: recipe stays attached.
+    // Order 1: account set first, then vault cleared (updated +layout.svelte order).
     userPublickey.set(ACCOUNT_A);
     lockedVaultPubkey.set(null);
+    await Promise.resolve();
     expect(get(chat.cheffyAttachedRecipe)?.a).toBe(PASTA_COORD);
     expect(get(chat.cheffyAttachedRecipe)?.ownerAccount).toBe(ACCOUNT_A);
+
+    // Order 2: vault cleared first, then account set synchronously in the same tick.
+    lockedVaultPubkey.set(ACCOUNT_A);
+    userPublickey.set('');
+    expect(get(chat.cheffyAttachedRecipe)?.a).toBe(PASTA_COORD);
+    lockedVaultPubkey.set(null);
+    userPublickey.set(ACCOUNT_A);
+    await Promise.resolve();
+    expect(get(chat.cheffyAttachedRecipe)?.a).toBe(PASTA_COORD);
+    expect(get(chat.cheffyAttachedRecipe)?.ownerAccount).toBe(ACCOUNT_A);
+
+    // Forgetting the locked vault without signing in clears the recipe before paint.
+    lockedVaultPubkey.set(ACCOUNT_A);
+    userPublickey.set('');
+    lockedVaultPubkey.set(null);
+    await Promise.resolve();
+    expect(get(chat.cheffyAttachedRecipe)).toBeNull();
   });
 
-  it('A -> cancelled unlock -> B clears A’s recipe immediately so B never sees or sends it', async () => {
+  it('A -> cancelled unlock -> B clears A’s recipe immediately in either order so B never sees or sends it', async () => {
     userPublickey.set(ACCOUNT_A);
     chat.attachCheffyRecipe(makePastaInput(), { surface: 'cook' });
     expect(get(chat.cheffyAttachedRecipe)?.ownerAccount).toBe(ACCOUNT_A);
@@ -151,10 +169,9 @@ describe('Sous correction #1: account binding across passkey unlock, cancel, swi
     userPublickey.set('');
     expect(get(chat.cheffyAttachedRecipe)?.ownerAccount).toBe(ACCOUNT_A);
 
-    // Account B signs in: our owner check runs outside the trialAccount guard
-    // and clears A's recipe immediately.
-    userPublickey.set(ACCOUNT_B);
+    // Account B signs in (vault cleared first, then B set): clears synchronously before B can send.
     lockedVaultPubkey.set(null);
+    userPublickey.set(ACCOUNT_B);
     expect(get(chat.cheffyAttachedRecipe)).toBeNull();
 
     await chat.sendCheffy('Can I use yogurt here?');
@@ -183,9 +200,10 @@ describe('Sous correction #1: account binding across passkey unlock, cancel, swi
     expect(chat.completePendingRecipeSignIn('')).toBe(false);
     expect(get(chat.cheffyAttachedRecipe)).toBeNull();
 
-    // Real account signs in: promotes pending recipe to that account, zero requests sent.
+    // Signing in via ANY Sign in button (including the page's own Sign in button)
+    // while the signed-out recipe gate is open automatically promotes the pending
+    // recipe to that account with zero AI requests sent.
     userPublickey.set(ACCOUNT_A);
-    expect(chat.completePendingRecipeSignIn(ACCOUNT_A)).toBe(true);
     const attached = get(chat.cheffyAttachedRecipe);
     expect(attached?.ownerAccount).toBe(ACCOUNT_A);
     expect(attached?.activeStep).toBe(4);
@@ -293,6 +311,50 @@ describe('Sous correction #6: sessionReadyFor timing and Try again behavior', ()
     });
     await chat.retryCheffy();
 
+    expect(postedBody(1).recipeContext).toBeUndefined();
+  });
+
+  it('first try fails during sessionReadyFor wait: Try again keeps original step with current servings, never sends a switched recipe, and general retry never picks up a later recipe', async () => {
+    userPublickey.set(ACCOUNT_A);
+
+    // 1. Fails during session wait on step 2 -> step moves to 3 and servings to 8 ->
+    // Try again keeps step 2 while using 8 servings.
+    chat.attachCheffyRecipe(makePastaInput({ activeStep: 2, servings: 4 }), { surface: 'cook' });
+    autoSettleSession = 'signed-out';
+    await chat.sendCheffy('Is it done?');
+    expect(get(chat.cheffyThread).at(-1)?.kind).toBe('error');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    chat.syncCheffyRecipe(makePastaInput({ activeStep: 3, servings: 8 }), { surface: 'cook' });
+    autoSettleSession = 'ready';
+    await chat.retryCheffy();
+    expect(postedBody(0).recipeContext?.a).toBe(PASTA_COORD);
+    expect(postedBody(0).recipeContext?.activeStep).toBe(2);
+    expect(postedBody(0).recipeContext?.servings).toBe(8);
+
+    // 2. Fails during session wait on pasta -> soup is opened -> Try again does NOT send soup.
+    chat.startOverCheffy();
+    fetchMock.mockClear();
+    chat.attachCheffyRecipe(makePastaInput({ activeStep: 2 }), { surface: 'cook' });
+    autoSettleSession = 'signed-out';
+    await chat.sendCheffy('Is it done?');
+    chat.attachCheffyRecipe(makePastaInput({ a: SOUP_COORD, title: 'Weeknight Soup' }), {
+      surface: 'cook'
+    });
+    autoSettleSession = 'ready';
+    await chat.retryCheffy();
+    expect(postedBody(0).recipeContext).toBeUndefined();
+
+    // 3. General question fails -> pasta is attached -> Try again sends NO recipe.
+    chat.startOverCheffy();
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ ok: false, error: 'Temporary failure' })
+    });
+    await chat.sendCheffy('What is for dinner?');
+    chat.attachCheffyRecipe(makePastaInput(), { surface: 'cook' });
+    await chat.retryCheffy();
     expect(postedBody(1).recipeContext).toBeUndefined();
   });
 });

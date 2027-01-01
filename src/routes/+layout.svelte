@@ -523,12 +523,14 @@
         authState = state;
         landingAuthState.set({ state, initial: false });
         syncSignedIn(state);
-        if (state.isAuthenticated) lockedVaultPubkey.set(null);
 
-        // Sync with legacy userPublickey store for compatibility
+        // Sync with legacy userPublickey store BEFORE clearing lockedVaultPubkey
+        // so store subscribers never observe a transient state where both are
+        // empty during passkey unlock.
         const isAuthenticatedNow = Boolean(state.isAuthenticated && state.publicKey);
         if (isAuthenticatedNow) {
           userPublickey.set(state.publicKey);
+          lockedVaultPubkey.set(null);
           // Synchronously answer "does this account obviously have a
           // wallet?" so the sidebar card never flashes "Set up a Wallet"
           // while the deferred restore check / envelope decryption are
@@ -560,6 +562,7 @@
           // prompt NIP-07 users for one decrypt.
           setTimeout(() => void autoRestoreWalletAtLogin(state.publicKey), 2500);
         } else {
+          if (state.isAuthenticated) lockedVaultPubkey.set(null);
           // A settled unauthenticated state must never keep a pubkey around
           // (locked vault, failed NIP-07 restore): clear it before the
           // transition guard below. The isLoading ping while a NIP-07 or

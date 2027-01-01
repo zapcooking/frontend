@@ -295,8 +295,15 @@
     if (e.defaultPrevented) return;
     const target = e.target as HTMLElement | null;
     if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
-    // Check 17: arrow keys anywhere inside Cheffy never change the step behind it.
-    if (target?.closest?.('.cheffy-dialog')) return;
+    // Check 17: arrow keys anywhere inside Cheffy (or while a modal Cheffy
+    // covers the page) never change the step behind it.
+    if (
+      target?.closest?.('.cheffy-dialog') ||
+      document.activeElement?.closest?.('.cheffy-dialog') ||
+      document.querySelector('.cheffy-dialog[aria-modal="true"]')
+    ) {
+      return;
+    }
     if (e.key === 'ArrowRight') go(1);
     else if (e.key === 'ArrowLeft') go(-1);
   }

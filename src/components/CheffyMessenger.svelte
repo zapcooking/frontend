@@ -374,6 +374,11 @@
   function submitComposer() {
     if (!canSend) return;
     lastSeededPrompt = null;
+    // Check 17: disabling the textarea/send button during loading blurs them
+    // back to document.body, which lets page Arrow keys change the step and
+    // breaks Escape. Keep focus on the dialog instead (never popping mobile
+    // keyboards back open when an answer lands).
+    dialogEl?.focus({ preventScroll: true });
     if (attachedPhoto) {
       const file = attachedPhoto;
       const question = $cheffyDraft;
@@ -442,19 +447,24 @@
   let appScroll: HTMLElement | null = null;
   let savedOverflow = '';
   let wasOpen = false;
+  let wasLoading = false;
 
   function lockScroll() {
-    appScroll = document.getElementById('app-scroll');
-    if (appScroll) {
-      savedOverflow = appScroll.style.overflow;
+    if (appScroll) return;
+    const el = document.getElementById('app-scroll');
+    if (el) {
+      appScroll = el;
+      savedOverflow = el.style.overflow;
       // Lock the actual scroll container — scrollTop is retained, so the
       // homepage position is preserved and restored on close.
-      appScroll.style.overflow = 'hidden';
+      el.style.overflow = 'hidden';
     }
   }
   function unlockScroll() {
-    if (appScroll) appScroll.style.overflow = savedOverflow;
+    if (!appScroll) return;
+    appScroll.style.overflow = savedOverflow;
     appScroll = null;
+    savedOverflow = '';
   }
 
   function syncViewport() {
@@ -525,14 +535,44 @@
     else onClose();
   }
 
+  // Keep focus inside Cheffy when loading disables the composer/send controls
+  // (e.g. Enter, Send click, suggestion send, or Try again) so Arrow keys never
+  // fall through to the cooking page and Escape still closes Cheffy (Check 17).
+  $: if (browser && $cheffyOpen && $cheffyLoading !== wasLoading) {
+    const nowLoading = $cheffyLoading;
+    wasLoading = nowLoading;
+    if (nowLoading) {
+      const active = document.activeElement;
+      if (active === document.body || (active && dialogEl?.contains(active))) {
+        dialogEl?.focus({ preventScroll: true });
+      }
+      tick().then(() => {
+        if ($cheffyOpen && document.activeElement === document.body) {
+          dialogEl?.focus({ preventScroll: true });
+        }
+      });
+    }
+  } else if (!$cheffyOpen) {
+    wasLoading = false;
+  }
+
   // ── Focus trap (modal only) + Escape ───────────────────────────
+  function handleEscape(e: KeyboardEvent) {
+    if ($loginOverlayOpen) return;
+    e.preventDefault();
+    if (attachOpen) attachOpen = false;
+    else if (menuOpen) menuOpen = false;
+    else closeCheffy();
+  }
+
+  function onWindowKeydown(e: KeyboardEvent) {
+    if (!$cheffyOpen || !isModal || e.defaultPrevented) return;
+    if (e.key === 'Escape') handleEscape(e);
+  }
+
   function onDialogKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape') {
-      if ($loginOverlayOpen) return;
-      e.preventDefault();
-      if (attachOpen) attachOpen = false;
-      else if (menuOpen) menuOpen = false;
-      else closeCheffy();
+      handleEscape(e);
       return;
     }
     if (e.key !== 'Tab' || !isModal || !dialogEl) return;
@@ -585,6 +625,8 @@
     if (browser && $cheffyOpen) onClose();
   });
 </script>
+
+<svelte:window on:keydown={onWindowKeydown} />
 
 {#if $cheffyOpen}
   <!-- Backdrop: modal only (hidden on desktop so the page stays usable) -->
@@ -1006,8 +1048,9 @@
                 <span id="cheffy-recipe-chip-summary" class="recipe-chip-photo-line">
                   <span class="recipe-chip-title-inline" title={attachedRecipe.title}
                     >{attachedRecipe.title}</span
+                  ><span class="recipe-chip-photo-sep" aria-hidden="true">&nbsp;·&nbsp;</span><span
+                    class="recipe-chip-photo-notice">Not sent with photos.</span
                   >
-                  <span aria-hidden="true"> · </span>Not sent with photos.
                 </span>
                 <button
                   type="button"
@@ -1743,25 +1786,32 @@
   .recipe-chip-line2.has-swaps {
     white-space: normal;
   }
-  .cheffy-dialog.short-vh .recipe-chip-line2.has-swaps {
-    white-space: nowrap;
-  }
   .recipe-chip-swaps {
     color: var(--color-warning);
     font-weight: 500;
+    white-space: nowrap;
   }
   .recipe-chip-photo-line {
     flex: 1;
     min-width: 0;
+    display: flex;
+    align-items: center;
     font-size: 0.75rem;
     line-height: 1.25;
+  }
+  .recipe-chip-title-inline {
+    flex: 0 1 auto;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .recipe-chip-title-inline {
     color: var(--color-text-primary);
     font-weight: 500;
+  }
+  .recipe-chip-photo-sep,
+  .recipe-chip-photo-notice {
+    flex-shrink: 0;
+    white-space: nowrap;
   }
   .recipe-chip-warning-body {
     flex: 1;
@@ -1817,6 +1867,14 @@
   .cheffy-dialog.short-vh .recipe-chip {
     margin-bottom: 3px;
     padding: 1px 2px 1px 8px;
+  }
+  .cheffy-dialog.short-vh .recipe-chip-line1 {
+    font-size: 0.74rem;
+    line-height: 1.2;
+  }
+  .cheffy-dialog.short-vh .recipe-chip-line2 {
+    font-size: 0.68rem;
+    line-height: 1.15;
   }
   .cheffy-dialog.short-vh .recipe-disclosure {
     margin: 0 2px 4px;
