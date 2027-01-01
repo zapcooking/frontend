@@ -147,7 +147,7 @@ describe('clearAccountData', () => {
     publishQueue.clearQueue.mockRejectedValue(new Error('db locked'));
 
     // Logout must never be blocked by a storage failure.
-    await expect(clearAccountData()).resolves.toBeUndefined();
+    await expect(clearAccountData('aaaa')).resolves.toBeUndefined();
 
     expect(store.has('spark_wallet_aaaa')).toBe(false);
     expect(groupCache.clearAll).toHaveBeenCalledTimes(1);
@@ -306,5 +306,26 @@ describe('unsent My Kitchen changes kept in this browser', () => {
     deleteKept.mockRejectedValue(new Error('locked'));
     await clearAccountData('anna');
     expect(publishQueue.clearQueue).toHaveBeenCalled();
+  });
+});
+
+describe('Spark recovery phrases kept in this browser', () => {
+  it('signing out deletes only the one of the account that signs out', async () => {
+    seedAccountData();
+    store.set('spark_wallet_legacy_aaaa', 'older-a');
+    store.set('spark_wallet_legacy_bbbb', 'older-b');
+    await clearAccountData('aaaa');
+    expect([...store.keys()].filter((key) => key.startsWith('spark_wallet_'))).toEqual([
+      'spark_wallet_bbbb',
+      'spark_wallet_legacy_bbbb'
+    ]);
+    expect(store.has('zapcooking_wallets')).toBe(false);
+  });
+
+  it('signing out without knowing who it is deletes none', async () => {
+    seedAccountData();
+    await clearAccountData('');
+    expect(store.has('spark_wallet_aaaa')).toBe(true);
+    expect(store.has('spark_wallet_bbbb')).toBe(true);
   });
 });

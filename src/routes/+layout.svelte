@@ -57,7 +57,6 @@
   import {
     initializeWalletManager,
     watchForSparkBackgroundStart,
-    clearAllWallets,
     activeWallet,
     rememberActiveWallet,
     autoRestoreWalletAtLogin,
@@ -66,11 +65,7 @@
     walletModalOpen,
     closeWallet
   } from '$lib/wallet';
-  import {
-    disconnectWallet as disconnectSparkWallet,
-    clearAllSparkWallets,
-    sweepLegacyMnemonic
-  } from '$lib/spark';
+  import { disconnectWallet as disconnectSparkWallet, sweepLegacyMnemonic } from '$lib/spark';
   import { loadOneTapZapSettings } from '$lib/autoZapSettings';
   import {
     startSectionTarget,
@@ -593,9 +588,10 @@
           // not inherit any of it.
           clearAllEngagementCaches();
           disconnectSparkWallet().catch(() => {});
-          clearAllWallets();
           walletSetupCheckPending.set(false);
-          clearAllSparkWallets();
+          // Not the wallet list or the Spark recovery phrase: a sign-in that fails ends
+          // the session too, and nobody was asked. Signing out deletes them, after asking
+          // (okToSignOut), and so does another account signing in (sessionCleanup).
         }
 
         if (browser && state.isAuthenticated && state.publicKey) {

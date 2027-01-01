@@ -7,18 +7,24 @@
 
   $: question = $signOutWarning;
   $: saveLabel = question && saveButton(question);
+  $: leaveLabel = question && signOutButton(question);
   $: step = question?.step;
   const stay = () => question?.answer(false);
 
   // The buttons move when the question changes. For a moment after that, the one that
   // signs out takes no taps, so a second tap meant for "Save" can't delete anything.
+  // Nor does a press that began before that: a finger can rest on "Stay signed in" while
+  // the question changes, and lift off where the other button is now.
   const SETTLE_MS = 600;
   let settled = false;
+  let pressedLeave = false;
+  let leaveButton: HTMLButtonElement;
   let settling: ReturnType<typeof setTimeout>;
   $: settle(step);
   function settle(_step: typeof step) {
     clearTimeout(settling);
     settled = false;
+    pressedLeave = false;
     settling = setTimeout(() => (settled = true), SETTLE_MS);
   }
   onDestroy(() => clearTimeout(settling));
@@ -30,7 +36,19 @@
     await tick();
     stayButton?.focus();
   }
+  const pressed = (e: PointerEvent) =>
+    (pressedLeave = settled && !!leaveButton?.contains(e.target as Node));
+  async function leave(e: MouseEvent) {
+    // `detail` is 0 for the keyboard and screen readers, which press nothing.
+    if (e.detail && !pressedLeave) return;
+    question?.answer(true);
+    // There may be one more question, about the wallet.
+    await tick();
+    stayButton?.focus();
+  }
 </script>
+
+<svelte:window on:pointerdown|capture={pressed} />
 
 <Modal open={!!question} cleanup={stay} compact={true}>
   <h1 slot="title">Sign out?</h1>
@@ -39,23 +57,30 @@
     <div class="buttons" class:three={step !== 'posts' && step !== 'saved'}>
       {#if saveLabel}
         <button type="button" class="filled" on:click={save}>{saveLabel}</button>
+      {:else if step === 'wallet'}
+        <button type="button" class="filled" on:click={() => question?.backUp()}>
+          Back up first
+        </button>
       {/if}
       <button
         type="button"
-        class={saveLabel || step === 'saving' ? 'plain' : 'filled'}
+        class={saveLabel || step === 'saving' || step === 'wallet' ? 'plain' : 'filled'}
         bind:this={stayButton}
         on:click={stay}
       >
         Stay signed in
       </button>
-      <button
-        type="button"
-        class="leave"
-        disabled={!settled}
-        on:click={() => question?.answer(true)}
-      >
-        {signOutButton(question)}
-      </button>
+      {#if leaveLabel}
+        <button
+          type="button"
+          class="leave"
+          disabled={!settled}
+          bind:this={leaveButton}
+          on:click={leave}
+        >
+          {leaveLabel}
+        </button>
+      {/if}
     </div>
   {/if}
 </Modal>

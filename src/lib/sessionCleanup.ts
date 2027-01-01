@@ -66,8 +66,28 @@ export const ACCOUNT_DATA_PREFIXES = [
  */
 const LAST_USER_KEY = 'nostrcooking_lastUserPubkey';
 
+/** An account's own Spark keys: its recovery phrase, and the older copy beside it. */
+const sparkKeys = (pubkey: string) => [`spark_wallet_${pubkey}`, `spark_wallet_legacy_${pubkey}`];
+
+/**
+ * For an account that signs out. Only its own recovery phrase goes: it was asked about
+ * that one. Another's can be here too, when they signed in from a different tab.
+ */
+function clearSignedOutLocalStorage(pubkey?: string): void {
+  for (const key of pubkey ? sparkKeys(pubkey) : []) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+  }
+  clearAccountLocalStorage(ACCOUNT_DATA_PREFIXES.filter((p) => p !== 'spark_wallet_'));
+}
+
 /** Remove every localStorage key that is exactly one of, or prefixed by, the lists above. */
-export function clearAccountLocalStorage(): void {
+export function clearAccountLocalStorage(
+  prefixes: readonly string[] = ACCOUNT_DATA_PREFIXES
+): void {
   if (!browser) return;
 
   for (const key of ACCOUNT_DATA_KEYS) {
@@ -83,7 +103,7 @@ export function clearAccountLocalStorage(): void {
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (key && ACCOUNT_DATA_PREFIXES.some((p) => key.startsWith(p))) {
+      if (key && prefixes.some((p) => key.startsWith(p))) {
         prefixed.push(key);
       }
     }
@@ -216,7 +236,7 @@ async function clearAccountDatabases(newAccount?: string, signedOut?: string): P
 export async function clearAccountData(pubkey?: string): Promise<void> {
   if (!browser) return;
 
-  clearAccountLocalStorage();
+  clearSignedOutLocalStorage(pubkey);
   clearStartSectionCookie();
 
   await clearAccountDatabases(undefined, pubkey);

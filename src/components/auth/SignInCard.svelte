@@ -48,6 +48,7 @@
   import { nip19 } from 'nostr-tools';
   import { forgetText } from '$lib/signOutCopy';
   import { kitchenLeft } from '$lib/signOutWarning';
+  import { hasSavedPhrase } from '$lib/savedPhrase';
   import { canSignIn, watchExtensionName } from '$lib/auth/extensionName';
   import SignerApps from './SignerApps.svelte';
 
@@ -252,7 +253,11 @@
     }
   }
 
-  const unsentLines = async () => forgetText(await kitchenLeft(vaultRecord?.pubkey));
+  const unsentLines = async () =>
+    forgetText({
+      ...(await kitchenLeft(vaultRecord?.pubkey)),
+      wallet: !!vaultRecord && hasSavedPhrase(vaultRecord.pubkey)
+    });
 
   async function askForgetLogin() {
     forgetWarning = await unsentLines();
