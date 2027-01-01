@@ -1,8 +1,8 @@
 <script lang="ts">
   import { page } from '$app/stores';
-  import { goto } from '$app/navigation';
+  import { afterNavigate, goto } from '$app/navigation';
   import { browser } from '$app/environment';
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { nip19 } from 'nostr-tools';
   import { ndk } from '$lib/nostr';
   import { mutedPubkeys } from '$lib/muteListStore';
@@ -12,7 +12,9 @@
   import { isHiddenRecipeEvent } from '$lib/consts';
   import { isBlockedFromReads } from '$lib/reads/moderationClient';
   import { createRecipeSearch, type RecipeSearchResult } from '$lib/recipeSearch';
-  import { searchProfiles, getDisplayName, type SearchProfile } from '$lib/profileSearchService';
+  import { searchProfiles, type SearchProfile } from '$lib/profileSearchService';
+  import { hiddenListChanges, isBlockedPubkey } from '$lib/blockedAccounts';
+  import { openSearch, openTag } from '$lib/searchNav';
   import { isHumanReadablePostContent } from '$lib/postContentReadability';
   import { parseNip19Input, isSecretKeyInput } from '$lib/nip19Input';
   import { eventPath } from '$lib/utils/eventUrl';
@@ -21,16 +23,21 @@
   import CustomName from '../../components/CustomName.svelte';
   import NoteContent from '../../components/NoteContent.svelte';
   import PollDisplay from '../../components/PollDisplay.svelte';
-  import PanLoader from '../../components/PanLoader.svelte';
-  import RailCard from '../../components/RailCard.svelte';
+  import CookName from '../../components/CookName.svelte';
+  import PersonSummary from '../../components/PersonSummary.svelte';
+  import RecipePhoto from '../../components/RecipePhoto.svelte';
+  import TagsSearchAutocomplete from '../../components/TagsSearchAutocomplete.svelte';
 
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
+  import WarningIcon from 'phosphor-svelte/lib/Warning';
 
   // NIP-50 full-text search relays (same pair the header dropdown uses;
   // both verified answering {kinds:[1], search} REQs).
   const SEARCH_RELAYS = [SEARCH_RELAY];
   const RESULT_LIMIT = 100;
-  const RECIPE_LIMIT = 25;
+  const RECIPE_LIMIT = 100;
+  const PEOPLE_LIMIT = 20;
+  const RECIPE_PAGE = 12;
   const SEARCH_TIMEOUT_MS = 6000;
 
   $: query = ($page.url.searchParams.get('q') || '').trim();
@@ -38,6 +45,7 @@
   // ── Posts (NIP-50 kind 1/1068) ─────────────────────────────────────
   let results: NDKEvent[] = [];
   let loading = false;
+  let postsFailed = false;
   let searchedFor = '';
   let subs: NDKSubscription[] = [];
   let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
@@ -99,6 +107,7 @@
     pending = [];
     searchedFor = q;
     loading = false;
+    postsFailed = false;
     if (!q || !$ndk) return;
 
     loading = true;
@@ -115,14 +124,21 @@
       return;
     }
     try {
-      const finish = () => {
-        if (searchedFor !== q) return;
+      // Relays that haven't finished. One that never does is a failure, not an
+      // empty answer; what it did send stays.
+      let waiting = SEARCH_RELAYS.length;
+      const finish = (timedOut = false) => {
+        if (searchedFor !== q || !loading) return;
+        if (!timedOut && --waiting > 0) return;
+        postsFailed = timedOut;
         if (flushTimer) {
           clearTimeout(flushTimer);
           flushTimer = null;
         }
         flushPending();
         loading = false;
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+        timeoutHandle = null;
       };
       for (const url of SEARCH_RELAYS) {
         const relaySet = NDKRelaySet.fromRelayUrls([url], $ndk, false);
@@ -137,7 +153,7 @@
         s.on('event', (event: NDKEvent) => {
           if (searchedFor !== q) return;
           if (!event.id || seen.has(event.id)) return;
-          if (isHiddenRecipeEvent(event)) return;
+          if (isHiddenRecipeEvent(event) || isBlockedFromReads(event)) return;
           // Polls carry their question in content; everything else must
           // read as prose — search relays index JSON payloads and data
           // walls that render as garbage otherwise.
@@ -149,12 +165,13 @@
           }
         });
 
-        s.on('eose', finish);
+        s.on('eose', () => finish());
       }
 
-      timeoutHandle = setTimeout(finish, SEARCH_TIMEOUT_MS);
+      timeoutHandle = setTimeout(() => finish(true), SEARCH_TIMEOUT_MS);
     } catch {
       loading = false;
+      postsFailed = true;
     }
   }
 
@@ -162,26 +179,34 @@
   let userResults: SearchProfile[] = [];
   let usersLoading = false;
 
-  async function runUserSearch(q: string) {
-    if (!q) {
-      userResults = [];
-      return;
-    }
-    usersLoading = true;
+  let usersFailed = false;
+  let userSearch = 0;
+
+  async function runUserSearch(q: string, retry = false) {
+    const current = ++userSearch;
+    userResults = [];
+    usersFailed = false;
+    usersLoading = !!q;
+    if (!q) return;
+    let failed = false;
+    let found: SearchProfile[] = [];
     try {
-      userResults = await searchProfiles(q, 20);
+      found = await searchProfiles(q, PEOPLE_LIMIT, { retry, onFailed: () => (failed = true) });
     } catch {
-      userResults = [];
-    } finally {
-      usersLoading = false;
+      failed = true;
     }
+    if (current !== userSearch) return; // superseded by a newer query
+    userResults = found;
+    usersFailed = failed;
+    usersLoading = false;
   }
 
   // ── Recipes: tagged recipe events only, never general long-form articles ──
   let recipeResults: RecipeSearchResult[] = [];
   let recipesLoading = false;
-  let showAllRecipes = false;
-  $: if (query) showAllRecipes = false;
+  let recipesFailed = false;
+  let recipesShown = RECIPE_PAGE;
+  $: if (query) recipesShown = RECIPE_PAGE;
   const recipeSearch = createRecipeSearch<NDKEvent>({
     connect: preconnectRelays,
     subscribe: (filters, onEvent, onComplete) => {
@@ -196,42 +221,51 @@
     isBlocked: isBlockedFromReads,
     onResults: (results) => { recipeResults = results; },
     onLoading: (loading) => { recipesLoading = loading; },
+    onFailed: (failed) => { recipesFailed = failed; },
     limit: RECIPE_LIMIT,
     timeoutMs: SEARCH_TIMEOUT_MS
   });
 
-  // An identifier that reached this page — pasted into the results page's
-  // own box, or arriving in a shared link — names one thing, so searching
-  // for its text would be answering a question nobody asked. It is sent
-  // where it points instead, replacing the history entry so Back goes to
-  // where the reader came from rather than to a search that never ran.
-  $: identifier = browser ? parseNip19Input(query) : null;
+  // All three searches run again when the words change, also through Back and
+  // Forward. In a function, so a tab switch (only `type` changes) doesn't.
+  $: if (browser) search(query);
 
-  // Re-run all three searches when the query changes (URL-driven —
-  // back/forward works). Tab switches don't re-fetch.
-  $: if (browser && query !== undefined) {
-    if (identifier) {
-      goto(identifier.path, { replaceState: true });
-    } else if (isSecretKeyInput(query)) {
+  function search(q: string) {
+    // An identifier that reached this page — pasted into the results page's
+    // own box, or arriving in a shared link — names one thing, so searching
+    // for its text would be answering a question nobody asked. It is sent
+    // where it points instead, replacing the history entry so Back goes to
+    // where the reader came from rather than to a search that never ran.
+    const target = parseNip19Input(q);
+    if (target) {
+      goto(target.path, { replaceState: true });
+    } else if (isSecretKeyInput(q)) {
       // Never hand a secret key to the relays: NIP-50 sends the term
       // verbatim, so running this search would publish it. Also scrub it
       // from the address bar and this history entry, keeping the other
       // params (e.g. `type`) so the page is otherwise unchanged.
+      searchedFor = '';
       stopSearch();
+      runUserSearch('');
       recipeSearch.stop();
       const params = new URLSearchParams($page.url.searchParams);
       params.delete('q');
       const rest = params.toString();
-      goto(`/search${rest ? `?${rest}` : ''}`, { replaceState: true, keepFocus: true, noScroll: true });
+      goto(`/search${rest ? `?${rest}` : ''}`, {
+        replaceState: true,
+        keepFocus: true,
+        noScroll: true
+      });
     } else {
-      runSearch(query);
-      runUserSearch(query);
-      recipeSearch.run(cleanQuery(query)); // an empty query asks nothing
+      runSearch(q);
+      runUserSearch(q);
+      recipeSearch.run(cleanQuery(q)); // an empty query asks nothing
     }
   }
 
   onDestroy(() => {
     searchedFor = ''; // a search still connecting must not subscribe
+    userSearch++;
     stopSearch();
     recipeSearch.stop();
   });
@@ -249,10 +283,120 @@
     return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   }
 
+  // ── What is shown ──────────────────────────────────────────────────
   $: visibleResults = results.filter(
     (e) => !$mutedPubkeys.has(e.author?.hexpubkey || e.pubkey) && !$hiddenPosts.has(e.id)
   );
+  const notHidden = (pubkey: string, muted: Set<string>, _changes: number) =>
+    !muted.has(pubkey) && !isBlockedPubkey(pubkey);
+  $: visibleRecipes = recipeResults.filter((r) =>
+    notHidden(r.author, $mutedPubkeys, $hiddenListChanges)
+  );
+  $: visiblePeople = userResults.filter((p) =>
+    notHidden(p.pubkey, $mutedPubkeys, $hiddenListChanges)
+  );
 
+  const TABS = ['recipes', 'people', 'posts'] as const;
+  type Tab = (typeof TABS)[number];
+  const TITLES: Record<Tab, string> = { recipes: 'Recipes', people: 'People', posts: 'Posts' };
+
+  interface Group {
+    count: number;
+    /** The count as shown: with a plus when there may be more than we asked for. */
+    label: string;
+    loading: boolean;
+    failed: boolean;
+  }
+  const group = (count: number, asked: boolean, loading: boolean, failed: boolean): Group => ({
+    count,
+    label: loading ? '…' : failed && !count ? '' : `${count}${asked && count ? '+' : ''}`,
+    loading,
+    failed
+  });
+  let groups: Record<Tab, Group>;
+  $: groups = {
+    recipes: group(
+      visibleRecipes.length,
+      recipeResults.length >= RECIPE_LIMIT,
+      recipesLoading,
+      recipesFailed
+    ),
+    people: group(
+      visiblePeople.length,
+      userResults.length >= PEOPLE_LIMIT,
+      usersLoading,
+      usersFailed
+    ),
+    posts: group(visibleResults.length, results.length >= RESULT_LIMIT, loading, postsFailed)
+  };
+
+  // `notes` is the older name for posts, still in shared links.
+  const tabOf = (type: string | null): Tab =>
+    type === 'notes' ? 'posts' : (TABS.find((t) => t === type) ?? 'recipes');
+  $: tab = tabOf($page.url.searchParams.get('type'));
+  $: shown = groups[tab];
+
+  function statusText(t: Tab, g: Group): string {
+    if (g.failed) return `We couldn't load ${t}. Check your connection and try again.`;
+    if (g.count) return '';
+    if (g.loading) return `Looking for ${t}…`;
+    const hint = t === 'recipes' ? ' Check the spelling or try one ingredient.' : '';
+    return `No ${t} found for “${query}”.${hint}`;
+  }
+  $: isEmpty = !shown.loading && !shown.failed && shown.count === 0;
+  // Other groups with matches, offered when there are no recipes.
+  $: others =
+    tab === 'recipes' && isEmpty ? TABS.filter((t) => t !== 'recipes' && groups[t].count > 0) : [];
+
+  let heading: HTMLElement;
+  let status: HTMLElement;
+  let panel: HTMLElement;
+  const tabEls: Partial<Record<Tab, HTMLButtonElement>> = {};
+  let switchingTab = false;
+
+  // Changes the address only, so nothing is searched again. It replaces the
+  // history entry: Back leaves the search instead of walking through the tabs.
+  async function showTab(next: Tab) {
+    if (next !== tab) {
+      const params = new URLSearchParams($page.url.searchParams);
+      if (next === 'recipes') params.delete('type');
+      else params.set('type', next);
+      switchingTab = true;
+      try {
+        await goto(`/search?${params}`, { replaceState: true, keepFocus: true, noScroll: true });
+      } finally {
+        switchingTab = false;
+      }
+      await tick();
+    }
+    tabEls[next]?.focus();
+  }
+
+  function handleTabKey(event: KeyboardEvent) {
+    const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    showTab(TABS[(TABS.indexOf(tab) + step + TABS.length) % TABS.length]);
+  }
+
+  async function showMoreRecipes() {
+    const first = recipesShown;
+    recipesShown += RECIPE_PAGE;
+    await tick();
+    panel.querySelectorAll<HTMLElement>('.card')[first]?.focus({ preventScroll: true });
+  }
+
+  function tryAgain() {
+    if (tab === 'recipes') recipeSearch.run(cleanQuery(query));
+    else if (tab === 'people') runUserSearch(query, true);
+    else runSearch(query);
+    status.focus();
+  }
+
+  // A new search starts reading at its title. Back and a fresh page load don't.
+  afterNavigate(({ type }) => {
+    if (type === 'goto' && !switchingTab && query) heading?.focus({ preventScroll: true });
+  });
 </script>
 
 <svelte:head>
@@ -260,51 +404,144 @@
   <meta name="robots" content="noindex" />
 </svelte:head>
 
-<div class="max-w-2xl w-full mx-auto sm:mx-0 px-4 lg:px-0">
+<div class="max-w-5xl w-full">
+  <!-- On phones the header has no search box, so the words live here. -->
+  <div class="flex items-center gap-1 mb-4 sm:hidden">
+    <a href="/" class="back-arrow" aria-label="Back"><ArrowLeftIcon size={20} weight="bold" /></a>
+    <TagsSearchAutocomplete
+      placeholderString="Search recipes, tags, or people"
+      action={openTag}
+      onSubmitQuery={openSearch}
+    />
+  </div>
   <a
     href="/"
-    class="inline-flex items-center gap-1.5 text-sm font-medium mt-4 mb-2 hover:opacity-80"
+    class="hidden sm:inline-flex items-center gap-1.5 text-sm font-medium mt-4 mb-2 hover:opacity-80"
     style="color: var(--color-text-secondary);"
   >
     <ArrowLeftIcon size={16} weight="bold" />
     <span>Back</span>
   </a>
 
-  <div class="flex items-center justify-between mb-3">
-    <h1 class="text-xl font-bold" style="color: var(--color-text-primary);">
-      Results{query ? ` for “${query}”` : ''}
+  <div class="flex items-baseline justify-between gap-3 mb-3">
+    <h1
+      bind:this={heading}
+      tabindex="-1"
+      class="min-w-0 text-xl font-bold break-words focus:outline-none"
+      style="color: var(--color-text-primary);"
+    >
+      {query ? `Results for “${query}”` : 'Search'}
     </h1>
     <a
       href="/search/advanced{query ? `?q=${encodeURIComponent(query)}` : ''}"
-      class="text-sm font-medium hover:underline"
+      class="flex-shrink-0 py-2 text-sm font-medium hover:underline"
       style="color: var(--color-text-caption);"
     >
       Advanced
     </a>
   </div>
 
-  <div class="flex flex-col lg:flex-row lg:gap-8 lg:items-start">
-    <!-- Notes: the main results column, read like the feed. -->
-    <div class="min-w-0 flex-1">
-      <h2 class="section-title mb-3 pb-2 border-b flex items-center justify-between" style="color: var(--color-text-caption); border-color: var(--color-input-border);">
-        Notes
-        <span class="normal-case tracking-normal">{#if loading}…{:else}{visibleResults.length}{/if}</span>
-      </h2>
-      {#if loading && visibleResults.length === 0}
-        <div class="flex justify-center items-center page-loader">
-          <PanLoader />
-        </div>
-      {:else if visibleResults.length === 0}
-        <div class="flex flex-col items-center py-12 gap-2">
-          <p class="text-sm font-medium" style="color: var(--color-text-primary);">
-            No notes found{query ? ` for “${query}”` : ''}
+  {#if query}
+    <div class="tabs" role="tablist" aria-label="Search results">
+      {#each TABS as t (t)}
+        <button
+          bind:this={tabEls[t]}
+          type="button"
+          role="tab"
+          id="search-tab-{t}"
+          aria-selected={tab === t}
+          aria-controls="search-panel"
+          tabindex={tab === t ? 0 : -1}
+          class="tab"
+          on:click={() => showTab(t)}
+          on:keydown={handleTabKey}
+        >
+          {TITLES[t]}
+          {#if groups[t].label}<span class="count">{groups[t].label}</span>{/if}
+        </button>
+      {/each}
+    </div>
+
+    <div
+      bind:this={panel}
+      id="search-panel"
+      role="tabpanel"
+      aria-labelledby="search-tab-{tab}"
+      class="flex flex-col"
+    >
+      <!-- One box for loading, empty and failed, so screen readers hear each
+           change. Below results that did arrive, above everything else. -->
+      <div class:warning={shown.failed} class:order-last={shown.count > 0} class="notice">
+        <div class="flex items-start gap-2">
+          {#if shown.failed}
+            <span class="flex-shrink-0 mt-0.5" style="color: var(--color-warning);">
+              <WarningIcon size={18} weight="bold" />
+            </span>
+          {/if}
+          <p bind:this={status} role="status" tabindex="-1" class="status">
+            {statusText(tab, shown)}
           </p>
-          <p class="text-xs" style="color: var(--color-text-caption);">
-            Try a different keyword, or the People and Recipes panels.
-          </p>
         </div>
-      {:else}
-        <div class="flex flex-col gap-4">
+        {#if shown.failed}
+          <button type="button" class="outlined mt-3" on:click={tryAgain}>Try again</button>
+        {:else if others.length > 0}
+          <div class="flex flex-wrap gap-2 mt-3">
+            {#each others as t (t)}
+              <button type="button" class="outlined" on:click={() => showTab(t)}>
+                See {t} ({groups[t].count}{groups[t].label.endsWith('+') ? '+' : ''})
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+
+      {#if tab === 'recipes'}
+        {#if shown.count > 0}
+          <div class="cards">
+            {#each visibleRecipes.slice(0, recipesShown) as recipe (recipe.naddr)}
+              <a href="/recipe/{recipe.naddr}" class="card">
+                <RecipePhoto src={recipe.image} width={320} className="w-full aspect-[4/3] text-3xl block" />
+                <span class="block px-3 py-2.5">
+                  <span class="card-title">{recipe.title}</span>
+                  <CookName pubkey={recipe.author} />
+                </span>
+              </a>
+            {/each}
+          </div>
+          {#if visibleRecipes.length > recipesShown}
+            <button type="button" class="outlined more" on:click={showMoreRecipes}>
+              Show more recipes
+            </button>
+          {/if}
+        {:else if shown.loading}
+          <div class="cards" aria-hidden="true">
+            {#each Array(6) as _}
+              <div class="card">
+                <div class="w-full aspect-[4/3] bone"></div>
+                <div class="px-3 py-2.5"><div class="card-title bone rounded"></div></div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {:else if tab === 'people'}
+        {#if shown.count > 0}
+          <ul class="people">
+            {#each visiblePeople as person (person.pubkey)}
+              <li><a href="/user/{person.npub}" class="person"><PersonSummary {person} /></a></li>
+            {/each}
+          </ul>
+        {:else if shown.loading}
+          <div class="people" aria-hidden="true">
+            {#each Array(6) as _}
+              <div class="person">
+                <span class="w-10 h-10 rounded-full bone"></span>
+                <span class="h-4 w-1/3 rounded bone"></span>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {:else if shown.count > 0}
+        <div class="flex flex-col gap-4 max-w-2xl">
           {#each visibleResults as post (post.id)}
             <article
               class="rounded-2xl border p-4 transition-colors"
@@ -351,111 +588,208 @@
             </article>
           {/each}
         </div>
+      {:else if shown.loading}
+        <div class="flex flex-col gap-4 max-w-2xl" aria-hidden="true">
+          {#each Array(3) as _}<div class="h-32 rounded-2xl bone"></div>{/each}
+        </div>
       {/if}
     </div>
-
-    <!-- People and Recipes: the discovery-style rail. -->
-    <aside class="flex flex-col gap-6 mt-10 lg:mt-0 lg:w-72 lg:flex-shrink-0">
-      <RailCard panel title="People">
-        {#if usersLoading && userResults.length === 0}
-          <p class="text-sm text-caption text-center py-2">…</p>
-        {:else if userResults.length === 0}
-          <p class="text-sm text-caption">No people matched.</p>
-        {:else}
-          <ul class="search-list">
-            {#each userResults as user (user.npub)}
-              <li>
-                <a href="/user/{user.npub}" class="search-row">
-                  {#if user.picture}
-                    <img
-                      src={user.picture}
-                      alt=""
-                      class="w-10 h-10 rounded-full object-cover flex-shrink-0"
-                      loading="lazy"
-                    />
-                  {:else}
-                    <span class="flex-shrink-0"><Avatar pubkey={user.pubkey} size={40} interactive={false} /></span>
-                  {/if}
-                  <span class="min-w-0">
-                    <span class="block truncate search-row-name">
-                      {getDisplayName(user)}
-                    </span>
-                    {#if user.nip05}
-                      <span class="block truncate search-row-sub">{user.nip05}</span>
-                    {:else}
-                      <span class="block truncate search-row-sub font-mono">{user.npub.slice(0, 16)}…</span>
-                    {/if}
-                  </span>
-                </a>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </RailCard>
-
-      <RailCard panel title="Recipes ({recipeResults.length})">
-        {#if recipesLoading && recipeResults.length === 0}
-          <p class="text-sm text-caption text-center py-2">…</p>
-        {:else if recipeResults.length === 0}
-          <p class="text-sm text-caption">No recipes matched.</p>
-        {:else}
-          <div class="flex flex-col gap-4">
-            {#each (showAllRecipes ? recipeResults : recipeResults.slice(0, 4)) as recipe (recipe.naddr)}
-              <a
-                href="/recipe/{recipe.naddr}"
-                class="block rounded-xl overflow-hidden border transition-colors hover:opacity-90"
-                style="border-color: var(--color-input-border); background-color: var(--color-bg-secondary);"
-              >
-                {#if recipe.image}
-                  <img
-                    src={recipe.image}
-                    alt=""
-                    class="w-full aspect-[4/3] object-cover block"
-                    loading="lazy"
-                  />
-                {:else}
-                  <span
-                    class="w-full aspect-[4/3] flex items-center justify-center text-3xl block"
-                    style="background-color: var(--color-input-bg);"
-                    aria-hidden="true">🍳</span>
-                {/if}
-                <span class="block px-3 py-2.5 text-sm font-medium leading-snug" style="color: var(--color-text-primary);">
-                  {recipe.title}
-                </span>
-              </a>
-            {/each}
-          </div>
-          {#if recipeResults.length > 4}
-            <button
-              type="button"
-              class="mt-3 text-sm text-caption hover:text-primary transition-colors cursor-pointer"
-              on:click={() => (showAllRecipes = !showAllRecipes)}
-            >
-              {showAllRecipes ? 'Show fewer' : `Show all ${recipeResults.length} recipes`}
-            </button>
-          {/if}
-        {/if}
-      </RailCard>
-
-      <a
-        href="/search/advanced{query ? `?q=${encodeURIComponent(query)}` : ''}"
-        class="text-sm font-medium hover:underline"
-        style="color: var(--color-text-caption);"
-      >
-        Advanced search
-      </a>
-    </aside>
-  </div>
+  {/if}
 </div>
 
 <style>
-  /* Match the RailCard title exactly — a global h2 rule otherwise wins
-     over the utility classes. */
-  .section-title {
-    font-size: 0.75rem;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+  .back-arrow {
+    display: flex;
+    width: 44px;
+    height: 44px;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    margin-left: -0.75rem;
+    color: var(--color-text-primary);
+  }
+
+  .tabs {
+    display: flex;
+    margin-bottom: 1rem;
+    border-bottom: 1px solid var(--color-input-border);
+  }
+
+  .tab {
+    display: flex;
+    min-height: 44px;
+    flex: 1 1 0;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    margin-bottom: -1px;
+    padding: 0 0.5rem;
+    border-bottom: 2px solid transparent;
     color: var(--color-caption);
+    font-size: 0.9375rem;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .tab[aria-selected='true'] {
+    border-bottom-color: var(--color-primary);
+    color: var(--color-text-primary);
+    font-weight: 600;
+  }
+
+  .count {
+    padding: 0 0.5rem;
+    border-radius: 9999px;
+    background-color: var(--color-input-bg);
+    color: var(--color-text-primary);
+    font-size: 0.75rem;
+    line-height: 1.25rem;
+  }
+
+  /* Three tabs with "100+" each still fit at 320px. */
+  @media (max-width: 379.98px) {
+    .tab {
+      gap: 0.25rem;
+      padding: 0 0.25rem;
+      font-size: 0.875rem;
+    }
+
+    .count {
+      padding: 0 0.375rem;
+    }
+  }
+
+  @media (min-width: 640px) {
+    .tab {
+      flex: none;
+      padding: 0 1rem;
+    }
+  }
+
+  .status {
+    color: var(--color-text-primary);
+    font-size: 0.9375rem;
+    line-height: 1.375rem;
+  }
+
+  .status:focus {
+    outline: none;
+  }
+
+  .notice:has(.status:not(:empty)) {
+    margin-bottom: 1rem;
+  }
+
+  .warning {
+    padding: 1rem;
+    border: 1px solid color-mix(in srgb, var(--color-warning) 35%, var(--color-input-border));
+    border-radius: 0.75rem;
+    background-color: color-mix(in srgb, var(--color-warning) 8%, var(--color-bg-primary));
+  }
+
+  .warning.order-last {
+    margin-top: 1rem;
+  }
+
+  .outlined {
+    min-height: 44px;
+    padding: 0 1.25rem;
+    border: 1px solid var(--color-caption);
+    border-radius: 9999px;
+    background-color: var(--color-bg-primary);
+    color: var(--color-text-primary);
+    font-size: 0.9375rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .outlined:hover {
+    background-color: var(--color-hover-bg);
+  }
+
+  .more {
+    margin: 1.25rem auto 0;
+    width: 100%;
+  }
+
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+  }
+
+  @media (min-width: 640px) {
+    .cards {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1rem;
+    }
+
+    .more {
+      width: auto;
+    }
+  }
+
+  .card {
+    display: block;
+    overflow: hidden;
+    border: 1px solid var(--color-input-border);
+    border-radius: 0.75rem;
+    background-color: var(--color-bg-secondary);
+  }
+
+  /* Two lines always, so cards in a row are the same height. */
+  .card-title {
+    display: -webkit-box;
+    min-height: 2.5rem;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    margin-bottom: 0.25rem;
+    color: var(--color-text-primary);
+    font-size: 0.875rem;
+    font-weight: 600;
+    line-height: 1.25rem;
+  }
+
+  .people {
+    display: flex;
+    max-width: 42rem;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .person {
+    display: flex;
+    min-height: 56px;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--color-input-border);
+    border-radius: 0.75rem;
+    background-color: var(--color-bg-secondary);
+    color: var(--color-text-primary);
+  }
+
+  a.card:hover,
+  a.person:hover {
+    border-color: var(--color-caption);
+  }
+
+  a.card:focus-visible,
+  a.person:focus-visible,
+  .tab:focus-visible,
+  .outlined:focus-visible,
+  .back-arrow:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+
+  .tab:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .bone {
+    background-color: var(--color-input-bg);
   }
 </style>

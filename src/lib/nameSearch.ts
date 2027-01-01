@@ -105,12 +105,26 @@ export function toResults(events: Array<Record<string, any>>, limit = 8): NameRe
 	});
 }
 
+export interface SearchNamesOptions {
+	/** Called when the relay didn't answer, so an empty list isn't read as "nobody". */
+	onFailed?: () => void;
+	/** Ask even during the pause after a failure: someone pressed "Try again". */
+	retry?: boolean;
+}
+
 /** People search. Returns [] on any failure, and backs off for 30 s after one. */
-export async function searchNames(rawQuery: string, limit = 8): Promise<NameResult[]> {
+export async function searchNames(
+	rawQuery: string,
+	limit = 8,
+	{ onFailed, retry = false }: SearchNamesOptions = {}
+): Promise<NameResult[]> {
 	const q = cleanQuery(rawQuery);
-	if (!browser || q.length < 2 || Date.now() < downUntil) return [];
+	if (!browser || q.length < 2) return [];
 	const instance = get(ndk);
-	if (!instance) return [];
+	if (!instance || (!retry && Date.now() < downUntil)) {
+		onFailed?.();
+		return [];
+	}
 	try {
 		const relaySet = NDKRelaySet.fromRelayUrls([SEARCH_RELAY], instance, false);
 		const { events, answered } = await new Promise<{ events: NDKEvent[]; answered: boolean }>((resolve) => {
@@ -133,10 +147,12 @@ export async function searchNames(rawQuery: string, limit = 8): Promise<NameResu
 			sub.on('event', (e: NDKEvent) => got.push(e));
 			sub.on('eose', () => { answered = true; finish(); });
 		});
-		if (!answered) downUntil = Date.now() + DOWN_MS;
+		downUntil = answered ? 0 : Date.now() + DOWN_MS;
+		if (!answered) onFailed?.();
 		return toResults(events.map((e) => e.rawEvent()), limit);
 	} catch {
 		downUntil = Date.now() + DOWN_MS;
+		onFailed?.();
 		return [];
 	}
 }

@@ -10,6 +10,8 @@
   export let imageUrl: string | null = null; // Optional override for profile picture
   export let interactive: boolean = true;
   export let ariaLabel: string = 'Avatar';
+  /** Shown instead of the grey figure when there is no picture. */
+  export let initials: string = '';
   
   const dispatch = createEventDispatcher();
   
@@ -354,6 +356,8 @@
         dispatch('fallback');
       }}
     />
+  {:else if initials}
+    <span class="initials" aria-hidden="true">{initials}</span>
   {:else}
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -371,6 +375,16 @@
 </div>
 
 <style>
+  .initials {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    align-items: center;
+    justify-content: center;
+    background-color: var(--color-input-border);
+    color: var(--color-text-primary);
+  }
+
   .avatar {
     transition: transform 0.2s ease;
   }
