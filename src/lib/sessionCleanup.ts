@@ -13,7 +13,10 @@
  * every account-scoped key above still belongs to the PREVIOUS account.
  * clearAccountDataForUserChange() detects that via a last-user record
  * and runs the same wipe, so the new session starts with none of the
- * old account's wallets, balances or lightning address. In-memory
+ * old account's wallets, balances or lightning address. Only the sealed
+ * Spark recovery phrase stays, for its owner to come back to: there was no
+ * chance to ask, and it can be the only copy. Signing out deletes it, and
+ * only the one of the account that signs out (see signOutWarning.ts). In-memory
  * account state registers itself via onAccountDataReset, so the stores
  * reset with the storage they were loaded from.
  *
@@ -54,7 +57,6 @@ export const ACCOUNT_DATA_KEYS = [
 /** Key prefixes removed on logout (per-wallet / per-pubkey suffixes). */
 export const ACCOUNT_DATA_PREFIXES = [
   'zapcooking_cached_balance',
-  'spark_wallet_',
   'zapcooking_lightning_term:'
 ] as const;
 
@@ -67,27 +69,16 @@ export const ACCOUNT_DATA_PREFIXES = [
 const LAST_USER_KEY = 'nostrcooking_lastUserPubkey';
 
 /** An account's own Spark keys: its recovery phrase, and the older copy beside it. */
-const sparkKeys = (pubkey: string) => [`spark_wallet_${pubkey}`, `spark_wallet_legacy_${pubkey}`];
-
-/**
- * For an account that signs out. Only its own recovery phrase goes: it was asked about
- * that one. Another's can be here too, when they signed in from a different tab.
- */
-function clearSignedOutLocalStorage(pubkey?: string): void {
-  for (const key of pubkey ? sparkKeys(pubkey) : []) {
-    try {
-      localStorage.removeItem(key);
-    } catch {
-      // ignore
-    }
-  }
-  clearAccountLocalStorage(ACCOUNT_DATA_PREFIXES.filter((p) => p !== 'spark_wallet_'));
-}
+const phraseKey = (pubkey: string) => `spark_wallet_${pubkey}`;
+const keptWalletKey = (pubkey: string) => `zapcooking_kept_wallet_${pubkey}`;
+const sparkKeys = (pubkey: string) => [
+  phraseKey(pubkey),
+  `spark_wallet_legacy_${pubkey}`,
+  keptWalletKey(pubkey)
+];
 
 /** Remove every localStorage key that is exactly one of, or prefixed by, the lists above. */
-export function clearAccountLocalStorage(
-  prefixes: readonly string[] = ACCOUNT_DATA_PREFIXES
-): void {
+export function clearAccountLocalStorage(): void {
   if (!browser) return;
 
   for (const key of ACCOUNT_DATA_KEYS) {
@@ -103,7 +94,7 @@ export function clearAccountLocalStorage(
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (key && prefixes.some((p) => key.startsWith(p))) {
+      if (key && ACCOUNT_DATA_PREFIXES.some((p) => key.startsWith(p))) {
         prefixed.push(key);
       }
     }
@@ -167,6 +158,55 @@ export function clearStartSectionCookie(): void {
     document.cookie = `${START_SECTION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`;
   } catch {
     // Cookies disabled — nothing was written to clear.
+  }
+}
+
+/** The Spark wallet an account had in its list when someone else signed in. */
+export interface KeptWallet {
+  name: string;
+  /** The wallet id. */
+  data: string;
+  active: boolean;
+}
+
+/** From the saved wallet list, which only ever holds one account's wallets. */
+export function listedSparkWallet(): KeptWallet | null {
+  try {
+    const list = JSON.parse(localStorage.getItem('zapcooking_wallets') ?? '[]');
+    // The newest: adding another one replaces the phrase.
+    const spark = list.filter((w: { kind: number }) => w.kind === 4).pop();
+    return spark ? { name: spark.name, data: spark.data, active: !!spark.active } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Clears the list, and keeps its Spark wallet for `owner`, whose list it was. */
+function clearListOf(owner: string | null): void {
+  const wallet = listedSparkWallet();
+  clearAccountLocalStorage();
+  // After the wipe, so there's room. An earlier one stays when the list has none now:
+  // it may not have been offered yet.
+  if (owner && wallet) keepWallet(owner, wallet);
+}
+
+/** What was kept for this account. Null without a phrase: there's nothing to open then. */
+export function getKeptWallet(pubkey: string): KeptWallet | null {
+  try {
+    const kept = JSON.parse(localStorage.getItem(keptWalletKey(pubkey)) ?? 'null');
+    return kept && localStorage.getItem(phraseKey(pubkey)) ? kept : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Without a wallet: it's back in the list, so nothing needs keeping. */
+export function keepWallet(pubkey: string, wallet: KeptWallet | null): void {
+  try {
+    if (wallet) localStorage.setItem(keptWalletKey(pubkey), JSON.stringify(wallet));
+    else localStorage.removeItem(keptWalletKey(pubkey));
+  } catch {
+    // Storage disabled/full: the phrase itself is still there.
   }
 }
 
@@ -236,10 +276,27 @@ async function clearAccountDatabases(newAccount?: string, signedOut?: string): P
 export async function clearAccountData(pubkey?: string): Promise<void> {
   if (!browser) return;
 
-  clearSignedOutLocalStorage(pubkey);
+  // Signed out in a tab left open from before someone else signed in: the list is theirs.
+  const owner = lastUserPubkey();
+  clearListOf(pubkey && owner !== pubkey ? owner : null);
+  for (const key of pubkey ? sparkKeys(pubkey) : []) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+  }
   clearStartSectionCookie();
 
   await clearAccountDatabases(undefined, pubkey);
+}
+
+function lastUserPubkey(): string | null {
+  try {
+    return localStorage.getItem(LAST_USER_KEY);
+  } catch {
+    return null;
+  }
 }
 
 function rememberLastUser(pubkey: string): void {
@@ -286,7 +343,7 @@ export function clearAccountDataForUserChange(pubkey: string): boolean {
     return false;
   }
 
-  clearAccountLocalStorage();
+  clearListOf(lastUser ?? storedSession);
   clearStartSectionCookie();
   rememberLastUser(pubkey);
   void clearAccountDatabases(pubkey);
