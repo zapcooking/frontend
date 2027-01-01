@@ -23,6 +23,17 @@ const h = vi.hoisted(() => {
   const authState = { publicKey: '', isAuthenticated: false };
   let urlSeq = 0;
 
+  // Child components (e.g. Recipe counts) connect to relays on load — never open real sockets in tests.
+  globalThis.WebSocket = class extends EventTarget {
+    static readonly CONNECTING = 0;
+    static readonly OPEN = 1;
+    static readonly CLOSING = 2;
+    static readonly CLOSED = 3;
+    readyState = 0;
+    close() {}
+    send() {}
+  } as unknown as typeof WebSocket;
+
   if (typeof globalThis.URL.createObjectURL !== 'function') {
     (globalThis.URL as unknown as Record<string, unknown>).createObjectURL = () =>
       `blob:test-${++urlSeq}`;
