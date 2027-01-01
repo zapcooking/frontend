@@ -65,6 +65,7 @@
     walletModalOpen,
     closeWallet
   } from '$lib/wallet';
+  import { offerKeptWallet } from '$lib/offerKeptWallet';
   import { disconnectWallet as disconnectSparkWallet, sweepLegacyMnemonic } from '$lib/spark';
   import { loadOneTapZapSettings } from '$lib/autoZapSettings';
   import {
@@ -531,6 +532,8 @@
           // while the deferred restore check / envelope decryption are
           // still ahead. autoRestoreWalletAtLogin holds the flag through
           // an actual restore and clears it on every outcome.
+          // First, so this doesn't answer "no wallet" for someone who is coming back.
+          offerKeptWallet(state.publicKey);
           evaluateWalletSetupState(state.publicKey);
           // A new account's first profile that no relay accepted yet keeps
           // retrying in the background across reloads ($lib/pendingKind0).
@@ -555,7 +558,13 @@
           // back from the user's Nostr backups. Deferred so first paint
           // and the feed win the relay/signer bandwidth — the restore can
           // prompt NIP-07 users for one decrypt.
-          setTimeout(() => void autoRestoreWalletAtLogin(state.publicKey), 2500);
+          setTimeout(
+            () =>
+              void autoRestoreWalletAtLogin(state.publicKey).finally(() =>
+                offerKeptWallet(state.publicKey, { restored: true })
+              ),
+            2500
+          );
         } else {
           if (state.isAuthenticated) lockedVaultPubkey.set(null);
           // A settled unauthenticated state must never keep a pubkey around
@@ -591,7 +600,7 @@
           walletSetupCheckPending.set(false);
           // Not the wallet list or the Spark recovery phrase: a sign-in that fails ends
           // the session too, and nobody was asked. Signing out deletes them, after asking
-          // (okToSignOut), and so does another account signing in (sessionCleanup).
+          // (okToSignOut). Another account signing in clears the list (sessionCleanup).
         }
 
         if (browser && state.isAuthenticated && state.publicKey) {

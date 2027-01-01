@@ -13,7 +13,10 @@
  * every account-scoped key above still belongs to the PREVIOUS account.
  * clearAccountDataForUserChange() detects that via a last-user record
  * and runs the same wipe, so the new session starts with none of the
- * old account's wallets, balances or lightning address. In-memory
+ * old account's wallets, balances or lightning address. Only the sealed
+ * Spark recovery phrase stays, for its owner to come back to: there was no
+ * chance to ask, and it can be the only copy. Signing out deletes it, and
+ * only the one of the account that signs out (see signOutWarning.ts). In-memory
  * account state registers itself via onAccountDataReset, so the stores
  * reset with the storage they were loaded from.
  *
@@ -54,7 +57,6 @@ export const ACCOUNT_DATA_KEYS = [
 /** Key prefixes removed on logout (per-wallet / per-pubkey suffixes). */
 export const ACCOUNT_DATA_PREFIXES = [
   'zapcooking_cached_balance',
-  'spark_wallet_',
   'zapcooking_lightning_term:'
 ] as const;
 
@@ -65,6 +67,15 @@ export const ACCOUNT_DATA_PREFIXES = [
  * must still name that user when a different one signs in next.
  */
 const LAST_USER_KEY = 'nostrcooking_lastUserPubkey';
+
+/** An account's own Spark keys: its recovery phrase, and the older copy beside it. */
+const phraseKey = (pubkey: string) => `spark_wallet_${pubkey}`;
+const keptWalletKey = (pubkey: string) => `zapcooking_kept_wallet_${pubkey}`;
+const sparkKeys = (pubkey: string) => [
+  phraseKey(pubkey),
+  `spark_wallet_legacy_${pubkey}`,
+  keptWalletKey(pubkey)
+];
 
 /** Remove every localStorage key that is exactly one of, or prefixed by, the lists above. */
 export function clearAccountLocalStorage(): void {
@@ -150,6 +161,46 @@ export function clearStartSectionCookie(): void {
   }
 }
 
+/** The Spark wallet an account had in its list when someone else signed in. */
+export interface KeptWallet {
+  name: string;
+  /** The wallet id. */
+  data: string;
+  active: boolean;
+}
+
+/** From the saved wallet list, which only ever holds one account's wallets. */
+function listedSparkWallet(): KeptWallet | null {
+  try {
+    const list = JSON.parse(localStorage.getItem('zapcooking_wallets') ?? '[]');
+    // The newest: adding another one replaces the phrase.
+    const spark = list.filter((w: { kind: number }) => w.kind === 4).pop();
+    return spark ? { name: spark.name, data: spark.data, active: !!spark.active } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What was kept for this account. Null without a phrase: there's nothing to open then. */
+export function getKeptWallet(pubkey: string): KeptWallet | null {
+  try {
+    const kept = JSON.parse(localStorage.getItem(keptWalletKey(pubkey)) ?? 'null');
+    return kept && localStorage.getItem(phraseKey(pubkey)) ? kept : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Without a wallet: it's back in the list, so nothing needs keeping. */
+export function keepWallet(pubkey: string, wallet: KeptWallet | null): void {
+  try {
+    if (wallet) localStorage.setItem(keptWalletKey(pubkey), JSON.stringify(wallet));
+    else localStorage.removeItem(keptWalletKey(pubkey));
+  } catch {
+    // Storage disabled/full: the phrase itself is still there.
+  }
+}
+
 /**
  * Cached group messages, queued outgoing events and the offline recipe
  * cache (IndexedDB). Modules are imported dynamically to keep this off
@@ -217,6 +268,13 @@ export async function clearAccountData(pubkey?: string): Promise<void> {
   if (!browser) return;
 
   clearAccountLocalStorage();
+  for (const key of pubkey ? sparkKeys(pubkey) : []) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+  }
   clearStartSectionCookie();
 
   await clearAccountDatabases(undefined, pubkey);
@@ -266,7 +324,12 @@ export function clearAccountDataForUserChange(pubkey: string): boolean {
     return false;
   }
 
+  const previous = lastUser ?? storedSession;
+  const wallet = listedSparkWallet();
   clearAccountLocalStorage();
+  // After the wipe, so there's room. An earlier one stays when the list has none now:
+  // it may not have been offered yet.
+  if (previous && wallet) keepWallet(previous, wallet);
   clearStartSectionCookie();
   rememberLastUser(pubkey);
   void clearAccountDatabases(pubkey);

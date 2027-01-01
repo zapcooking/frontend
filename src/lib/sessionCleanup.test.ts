@@ -81,6 +81,7 @@ function seedAccountData() {
   store.set('zapcooking_cached_balance_1', '5000');
   store.set('zapcooking_cached_balance_2', '9000');
   store.set('spark_wallet_aaaa', 'ciphertext-a');
+  store.set('spark_wallet_legacy_aaaa', 'older-a');
   store.set('spark_wallet_bbbb', 'ciphertext-b');
   store.set('spark_lightning_address', 'old@zap.cooking');
   // Must survive: the vault is removed by an explicit settings action.
@@ -89,7 +90,7 @@ function seedAccountData() {
 }
 
 describe('clearAccountLocalStorage', () => {
-  it('removes wallet, balance, transaction and Spark keys', () => {
+  it('removes wallet, balance and transaction keys, and nobody’s recovery phrase', () => {
     seedAccountData();
 
     clearAccountLocalStorage();
@@ -100,8 +101,8 @@ describe('clearAccountLocalStorage', () => {
     expect(store.has('zapcooking_tx_metadata')).toBe(false);
     expect(store.has('zapcooking_cached_balance_1')).toBe(false);
     expect(store.has('zapcooking_cached_balance_2')).toBe(false);
-    expect(store.has('spark_wallet_aaaa')).toBe(false);
-    expect(store.has('spark_wallet_bbbb')).toBe(false);
+    expect(store.get('spark_wallet_aaaa')).toBe('ciphertext-a');
+    expect(store.get('spark_wallet_bbbb')).toBe('ciphertext-b');
     expect(store.has('spark_lightning_address')).toBe(false);
   });
 
@@ -147,7 +148,7 @@ describe('clearAccountData', () => {
     publishQueue.clearQueue.mockRejectedValue(new Error('db locked'));
 
     // Logout must never be blocked by a storage failure.
-    await expect(clearAccountData()).resolves.toBeUndefined();
+    await expect(clearAccountData('aaaa')).resolves.toBeUndefined();
 
     expect(store.has('spark_wallet_aaaa')).toBe(false);
     expect(groupCache.clearAll).toHaveBeenCalledTimes(1);
@@ -211,7 +212,7 @@ describe('clearAccountDataForUserChange', () => {
     expect(clearAccountDataForUserChange(NEW)).toBe(true);
 
     expect(store.has('zapcooking_wallets')).toBe(false);
-    expect(store.has('spark_wallet_aaaa')).toBe(false);
+    expect(store.get('spark_wallet_aaaa')).toBe('ciphertext-a');
     expect(store.has('spark_lightning_address')).toBe(false);
     expect(store.get('nostrcooking_lastUserPubkey')).toBe(NEW);
     // The wipe is the same one logout runs — databases included.
@@ -306,5 +307,25 @@ describe('unsent My Kitchen changes kept in this browser', () => {
     deleteKept.mockRejectedValue(new Error('locked'));
     await clearAccountData('anna');
     expect(publishQueue.clearQueue).toHaveBeenCalled();
+  });
+});
+
+describe('Spark recovery phrases kept in this browser', () => {
+  it('signing out deletes only the one of the account that signs out', async () => {
+    seedAccountData();
+    store.set('zapcooking_kept_wallet_aaaa', '{}');
+    store.set('zapcooking_kept_wallet_bbbb', '{}');
+    await clearAccountData('aaaa');
+    expect([...store.keys()].filter((key) => /^spark_wallet|_kept_/.test(key))).toEqual([
+      'spark_wallet_bbbb',
+      'zapcooking_kept_wallet_bbbb'
+    ]);
+  });
+
+  it('signing out without knowing who it is deletes none', async () => {
+    seedAccountData();
+    await clearAccountData('');
+    expect(store.has('spark_wallet_aaaa')).toBe(true);
+    expect(store.has('spark_wallet_bbbb')).toBe(true);
   });
 });
