@@ -57,3 +57,12 @@ it('both plans take cards only', async () => {
     expect(session.wallet_options).toEqual({ link: { display: 'never' } });
   }
 });
+
+it('both plans charge in dollars, the price the box names', async () => {
+  for (const period of ['annual', 'monthly'] as const) {
+    create.mockClear();
+    const session = await sent(period);
+    expect(session.line_items[0].price_data.currency).toBe('usd');
+    expect(session.adaptive_pricing).toEqual({ enabled: false });
+  }
+});

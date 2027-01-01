@@ -85,6 +85,8 @@ export async function createCheckoutSession(params: {
     payment_method_types: ['card'],
     // Link adds a bank option even when we ask for cards only, and the agreement below is about a card.
     wallet_options: { link: { display: 'never' } },
+    // Otherwise Stripe may charge buyers abroad in their own currency, and the agreement names dollars.
+    adaptive_pricing: { enabled: false },
     line_items: [
       {
         price_data: {
