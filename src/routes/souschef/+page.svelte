@@ -366,6 +366,8 @@
       'That page is too big for us to read. Try the recipe’s print-friendly page, or paste the recipe text here instead.',
     TOO_MANY_REDIRECTS:
       'That link kept redirecting without landing on a recipe. Copy the address directly from the recipe page and try again.',
+    NO_RECIPE_FOUND:
+      'We couldn’t find a recipe on that page. Check the link, or paste the recipe text here instead.',
     AI_UNAVAILABLE: 'Our recipe assistant is temporarily unavailable — try again in a minute.',
     INTERNAL: 'Something went wrong on our end. Try again in a bit.'
   };

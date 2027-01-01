@@ -33,6 +33,7 @@ export type ExtractErrorCode =
   | 'SOURCE_UNAVAILABLE' // target unreachable: 5xx, network/DNS, broken redirect, upstream 429
   | 'SOURCE_TOO_LARGE' // response over the fetch size cap
   | 'TOO_MANY_REDIRECTS' // redirect chain exceeded the hop limit
+  | 'NO_RECIPE_FOUND' // page loaded, but contained no complete recipe
   | 'AI_UNAVAILABLE' // extraction model failed or returned unusable output
   | 'INTERNAL'; // unexpected server error
 
@@ -51,6 +52,7 @@ export const EXTRACT_ERROR_FALLBACK: Record<ExtractErrorCode, string> = {
   SOURCE_UNAVAILABLE: 'That site could not be reached. Try again in a few minutes.',
   SOURCE_TOO_LARGE: 'That page is too large to import.',
   TOO_MANY_REDIRECTS: 'That link redirected too many times.',
+  NO_RECIPE_FOUND: 'No recipe was found on that page.',
   AI_UNAVAILABLE: 'Recipe extraction is temporarily unavailable. Try again shortly.',
   INTERNAL: 'Something went wrong. Please try again.'
 };
