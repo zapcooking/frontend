@@ -174,6 +174,8 @@ export function cheffyProfileApplicability(
     earlierMessages?: readonly string[];
     /** The separate opt-in for the dietary goal. Off unless the cook turned it on. */
     shareDietaryGoal?: boolean;
+    /** True when an attached recipe carries servings on screen; those servings win over saved householdServings. */
+    hasRecipeServings?: boolean;
   }
 ): CheffyProfileApplicability {
   const relevant: KitchenProfileField[] = [];
@@ -183,7 +185,9 @@ export function cheffyProfileApplicability(
     // "I have: eggs, rice" is the ingredient-list request Cheffy already treats as a recipe ask.
     const ingredientList = /\bi have:?\s/i.test(prompt);
     const recipeish = hungry || ingredientList || isRecipeRequest(prompt);
-    if (recipeish && profile.householdServings !== undefined) relevant.push('householdServings');
+    if (recipeish && profile.householdServings !== undefined && input.hasRecipeServings !== true) {
+      relevant.push('householdServings');
+    }
     if (
       !hungry &&
       recipeish &&

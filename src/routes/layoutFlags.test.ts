@@ -177,3 +177,22 @@ describe('PUBLIC_COOKING_SYNC_ENABLED', () => {
     expect(found.map((m) => m[1])).toEqual(['false', 'false']);
   });
 });
+
+describe('PUBLIC_ASK_CHEFFY_RECIPE_ENABLED', () => {
+  it('on only for "true"', async () => {
+    for (const v of ['true', undefined, '', 'false', 'TRUE', '1', ' true']) {
+      env.PUBLIC_ASK_CHEFFY_RECIPE_ENABLED = v;
+      const data = await (load as unknown as () => Promise<Record<string, string>>)();
+      expect(data.askCheffyRecipeEnabled === 'true', String(v)).toBe(v === 'true');
+    }
+  });
+
+  it('wrangler.jsonc: false in production, true for previews', () => {
+    const src = readFileSync('wrangler.jsonc', 'utf8');
+    const preview = src.indexOf('"preview"');
+    const found = [...src.matchAll(/"PUBLIC_ASK_CHEFFY_RECIPE_ENABLED":\s*"(\w+)"/g)];
+    expect(found.map((m) => m[1])).toEqual(['false', 'true']);
+    expect(found[0].index).toBeLessThan(preview);
+    expect(found[1].index).toBeGreaterThan(preview);
+  });
+});

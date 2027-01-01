@@ -27,6 +27,7 @@ import { parseKetoDinnerRequest, type KetoDinnerAsk } from '$lib/mealplan/ketoDr
 import {
   pickLine,
   looksLikeStructuredRecipe,
+  trimCheffyHistory,
   THINKING_LINES,
   COOKING_LINES,
   ERROR_LINES,
@@ -271,7 +272,7 @@ async function dispatchTurn(
     const bodyString = JSON.stringify({
       prompt: promptForApi,
       mode,
-      messages: apiHistory,
+      messages: trimCheffyHistory(apiHistory, { isExperience }),
       ...(isExperience ? { experience: true, trialRequestId } : {}),
       ...(kitchenProfile ? { kitchenProfile } : {})
     });

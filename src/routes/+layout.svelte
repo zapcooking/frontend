@@ -109,6 +109,7 @@
   import { keepersFlag } from '$lib/stores/keepers';
   import { cookingSyncFlag } from '$lib/cookingSync/flag';
   import { tasteTestFlag } from '$lib/tasteTest/state';
+  import { askCheffyRecipeFlag } from '$lib/cheffyRecipeFlag';
   import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
   import { kitchenPagesFlag } from '$lib/stores/kitchenPages';
   import { blockedEventIds } from '$lib/blockedAccounts';
@@ -340,6 +341,8 @@
   $: dinnerChangesFlag.set(data?.dinnerChangesEnabled === 'true');
   // Taste Test: off unless PUBLIC_TASTE_TEST_ENABLED is 'true'.
   $: tasteTestFlag.set(data?.tasteTestEnabled === 'true');
+  // Ask Cheffy about this recipe: off unless PUBLIC_ASK_CHEFFY_RECIPE_ENABLED is 'true'.
+  $: askCheffyRecipeFlag.set(data?.askCheffyRecipeEnabled === 'true');
   // Cooks' public pages: off unless KITCHEN_PAGES_ENABLED is 'true'.
   $: kitchenPagesFlag.set(data?.kitchenPagesEnabled === true);
 

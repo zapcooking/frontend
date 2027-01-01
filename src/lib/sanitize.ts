@@ -22,6 +22,24 @@ const SANITIZE_CONFIG = {
   ADD_ATTR: ['target']
 };
 
+const RECIPE_ANSWER_SANITIZE_CONFIG = {
+  FORBID_TAGS: [
+    'a',
+    'img',
+    'picture',
+    'source',
+    'iframe',
+    'video',
+    'audio',
+    'object',
+    'embed',
+    'svg',
+    'math',
+    'form'
+  ],
+  FORBID_ATTR: ['href', 'src', 'srcset', 'xlink:href', 'style']
+};
+
 const isBrowser = typeof window !== 'undefined';
 
 if (isBrowser) {
@@ -35,4 +53,14 @@ if (isBrowser) {
 export function sanitizeHTML(html: string): string {
   if (!isBrowser) return '';
   return DOMPurify.sanitize(html, SANITIZE_CONFIG);
+}
+
+/**
+ * Strict HTML sanitizer for Cheffy answers grounded in an attached recipe:
+ * forbids all clickable links, images, media, embeds, forms, and style/URL
+ * attributes so a recipe-steered reply can never render a link or load an image.
+ */
+export function sanitizeRecipeAnswerHTML(html: string): string {
+  if (!isBrowser) return '';
+  return DOMPurify.sanitize(html, RECIPE_ANSWER_SANITIZE_CONFIG);
 }
