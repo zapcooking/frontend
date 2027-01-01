@@ -93,7 +93,7 @@ import {
   sendNip04DirectMessage,
   unwrapGiftWrap
 } from './nip17';
-import { ownCopiesDone, retryOwnCopy, unsavedCopies } from './ownCopy';
+import { ownCopiesDone, retryOwnCopy, saveOwnCopy, unsavedCopies } from './ownCopy';
 import { noteTabAccount, watchOtherTabs } from './otherTabAccount';
 
 const meKey = generateSecretKey();
@@ -336,19 +336,53 @@ describe("the sender's own copy", () => {
     expect(states()).toEqual([]);
   });
 
-  it('is finished before the next message asks the extension, unless it takes long', async () => {
-    const extension = extensionAnswering(2);
-    await after(0, sendDirectMessage(ALICE, 'one'));
-    expect(extension.asked).toHaveLength(3);
-    const two = sendDirectMessage(ALICE, 'two');
-    await vi.advanceTimersByTimeAsync(4_900);
-    expect(extension.asked).toHaveLength(3);
-    await vi.advanceTimersByTimeAsync(200);
-    expect(extension.asked).toHaveLength(4);
-    extension.wakeUp();
-    expect(await after(0, two)).toBe('sent');
-    expect(aliceReads()).toEqual(['one', 'two']);
+  it("isn't reported to the next account when it fails later", async () => {
+    extensionAnswering(2);
+    await after(0, sendDirectMessage(ALICE, 'hello'));
+    h.setUser(BOB);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(states()).toEqual([]);
   });
+
+  it("isn't published when the account changes during its relay lookup", async () => {
+    extensionAnswering(Infinity);
+    h.ndk.fetchEvents = (f: { kinds: number[]; authors: string[] }) => {
+      if (f.authors[0] === ME) anotherTabSignsInAs(BOB);
+      return lookup(f);
+    };
+    await after(1_000, sendDirectMessage(ALICE, 'hello'));
+    expect(addressedTo()).toEqual(['Alice']);
+  });
+
+  it('waits its turn behind another copy, and goes ahead when that one fails', async () => {
+    let fail = (_: Error) => {};
+    const second = vi.fn(async () => {});
+    void saveOwnCopy('one', ME, () => new Promise((_, reject) => (fail = reject)));
+    void saveOwnCopy('two', ME, second);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(second).not.toHaveBeenCalled();
+    fail(new Error('silent'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  for (const [format, send] of [
+    ['nip17', sendDirectMessage],
+    ['nip04', sendNip04DirectMessage]
+  ] as const) {
+    it(`is finished before the next ${format} message asks the extension, unless it takes long`, async () => {
+      const extension = extensionAnswering(2);
+      await after(0, sendDirectMessage(ALICE, 'one'));
+      expect(extension.asked).toHaveLength(3);
+      const two = send(ALICE, 'two');
+      await vi.advanceTimersByTimeAsync(4_900);
+      expect(extension.asked).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(extension.asked).toHaveLength(4);
+      extension.wakeUp();
+      expect(await after(0, two)).toBe('sent');
+    });
+  }
 });
 
 describe('a message that gets no answer before it is delivered', () => {

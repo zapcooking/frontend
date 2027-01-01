@@ -83,3 +83,22 @@ it('shows the message as sent, and saves the copy again without sending it again
   await vi.waitFor(() => expect(notice()).toBeNull());
   expect(send).toHaveBeenCalledTimes(1);
 });
+
+for (const [where, scrolledTo, endsAt] of [
+  ['scrolls the notice into view for someone at the end of the chat', 1500, 2070],
+  ['leaves someone who scrolled up to read where they are', 300, 300]
+] as const) {
+  it(where, async () => {
+    const chat = document.querySelector<HTMLElement>('.overflow-y-auto')!;
+    let height = 2000;
+    Object.defineProperty(chat, 'scrollHeight', { get: () => height });
+    Object.defineProperty(chat, 'clientHeight', { value: 500 });
+    chat.scrollTop = scrolledTo;
+    chat.dispatchEvent(new Event('scroll'));
+
+    height = 2070; // with the notice
+    await saveOwnCopy('id2', ME, () => Promise.reject(new Error('silent')));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(chat.scrollTop).toBe(endsAt);
+  });
+}
