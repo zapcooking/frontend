@@ -21,6 +21,9 @@ const h = vi.hoisted(() => ({
     clear: vi.fn(),
     saveStatus: null as any
   },
+  hasPhrase: vi.fn(),
+  backedUp: vi.fn(),
+  openWallet: vi.fn(),
   account: null as any
 }));
 vi.mock('$app/environment', () => ({ browser: true }));
@@ -32,6 +35,11 @@ vi.mock('$lib/publishQueue', () => ({ publishQueue: h.publishQueue }));
 vi.mock('$lib/stores/plannerStore', () => ({ plannerStore: h.planner }));
 vi.mock('$lib/stores/groceryStore', () => ({ groceryStore: h.grocery }));
 vi.mock('$lib/stores/pantryStore', () => ({ pantryStore: h.pantry }));
+vi.mock('$lib/savedPhrase', () => ({
+  hasSavedPhrase: h.hasPhrase,
+  isPhraseBackedUp: h.backedUp
+}));
+vi.mock('$lib/wallet/walletModalStore', () => ({ openWallet: h.openWallet }));
 import { kitchenLeft, okToSignOut, signOutWarning } from './signOutWarning';
 
 const { publishQueue, planner, grocery, pantry } = h;
@@ -66,6 +74,10 @@ beforeEach(() => {
     store.clear.mockReset();
     store.saveStatus = writable(IDLE);
   }
+  h.hasPhrase.mockReset().mockReturnValue(false);
+  h.backedUp.mockReset().mockResolvedValue(false);
+  h.openWallet.mockReset();
+  vi.stubGlobal('localStorage', { getItem: () => null });
   h.account.set('anna');
   signOutWarning.set(null);
 });
@@ -270,4 +282,118 @@ it('another account than the one shown: this page has nothing of its own to add'
   planner.unsent.mockResolvedValue(UNSAVED);
   expect(await kitchenLeft('anna')).toEqual({ unsaved: ['planner'], unopened: 0 });
   expect(await kitchenLeft('bea')).toEqual({ unsaved: [], unopened: 0 });
+});
+
+describe('a Spark recovery phrase saved here', () => {
+  beforeEach(() => void h.hasPhrase.mockReturnValue(true));
+  const question = () => get(signOutWarning)!;
+  const settle = () => new Promise((r) => setTimeout(r, 10));
+
+  it('no backup found: asks, and does what was picked', async () => {
+    for (const picked of [false, true]) {
+      const asked = signOut();
+      await reaches('wallet');
+      expect(h.backedUp).toHaveBeenLastCalledWith('anna');
+      expect(asked.result).toBeUndefined();
+      question().answer(picked);
+      await vi.waitFor(() => expect(asked.result).toBe(picked));
+      expect(get(signOutWarning)).toBe(null);
+    }
+    expect(h.openWallet).not.toHaveBeenCalled();
+  });
+
+  it('"Back up first" stays signed in and opens the wallet', async () => {
+    const asked = signOut();
+    await reaches('wallet');
+    question().backUp();
+    await vi.waitFor(() => expect(asked.result).toBe(false));
+    expect(h.openWallet).toHaveBeenCalledTimes(1);
+    expect(get(signOutWarning)).toBe(null);
+  });
+
+  it('a backup of it is found: no question', async () => {
+    h.backedUp.mockResolvedValue(true);
+    expect(await okToSignOut()).toBe(true);
+    expect(get(signOutWarning)).toBe(null);
+  });
+
+  it('staying signed in during the check: a late answer signs nobody out', async () => {
+    let found = (_yes: boolean) => {};
+    h.backedUp.mockReturnValue(new Promise((r) => (found = r)));
+    const asked = signOut();
+    await reaches('checking');
+    question().answer(false);
+    await vi.waitFor(() => expect(asked.result).toBe(false));
+    found(true);
+    await settle();
+    expect([asked.result, get(signOutWarning)]).toEqual([false, null]);
+  });
+
+  it('unsent posts: the wallet question comes after that one', async () => {
+    publishQueue.countUnsent.mockResolvedValue(2);
+    const asked = signOut();
+    await reaches('posts');
+    question().answer(true);
+    await reaches('wallet');
+    expect(asked.result).toBeUndefined();
+    question().answer(true);
+    await vi.waitFor(() => expect(asked.result).toBe(true));
+  });
+
+  it('"Save and sign out" still asks about the wallet', async () => {
+    planner.unsent.mockResolvedValue(UNSAVED);
+    const asked = signOut();
+    await reaches('ask');
+    planner.unsent.mockResolvedValue(NOTHING);
+    question().save();
+    await reaches('wallet');
+    expect(asked.result).toBeUndefined();
+  });
+
+  it('"Delete and sign out" deletes nothing before the wallet question is answered', async () => {
+    planner.unsent.mockResolvedValue(UNSAVED);
+    const asked = signOut();
+    await reaches('ask');
+    question().answer(true);
+    await reaches('wallet');
+    expect(planner.clear).not.toHaveBeenCalled();
+    question().answer(true);
+    await vi.waitFor(() => expect(asked.result).toBe(true));
+    expect(planner.clear).toHaveBeenCalledWith(true);
+  });
+
+  it('a save that ends behind the wallet question leaves it standing', async () => {
+    for (const left of [NOTHING, UNSAVED]) {
+      planner.unsent.mockResolvedValue(UNSAVED);
+      const asked = signOut();
+      await reaches('ask');
+      const finish = slowSave();
+      question().save();
+      question().answer(true);
+      await reaches('wallet');
+      finish(left);
+      await settle();
+      expect([asked.result, step()]).toEqual([undefined, 'wallet']);
+      question().answer(false);
+      await vi.waitFor(() => expect(asked.result).toBe(false));
+    }
+  });
+
+  it('a session that never came back: asks about the phrase of its account', async () => {
+    h.account.set('');
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => (key === 'nostrcooking_loggedInPublicKey' ? 'anna' : null)
+    });
+    signOut();
+    await reaches('wallet');
+    expect(h.hasPhrase).toHaveBeenLastCalledWith('anna');
+    expect(h.backedUp).toHaveBeenLastCalledWith('anna');
+  });
+
+  it('the account changes behind the question: it goes away', async () => {
+    const asked = signOut();
+    await reaches('wallet');
+    h.account.set('ben');
+    await vi.waitFor(() => expect(asked.result).toBe(false));
+  });
 });

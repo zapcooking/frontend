@@ -7,6 +7,7 @@
 
   $: question = $signOutWarning;
   $: saveLabel = question && saveButton(question);
+  $: leaveLabel = question && signOutButton(question);
   $: step = question?.step;
   const stay = () => question?.answer(false);
 
@@ -30,6 +31,12 @@
     await tick();
     stayButton?.focus();
   }
+  async function leave() {
+    question?.answer(true);
+    // There may be one more question, about the wallet.
+    await tick();
+    stayButton?.focus();
+  }
 </script>
 
 <Modal open={!!question} cleanup={stay} compact={true}>
@@ -39,23 +46,24 @@
     <div class="buttons" class:three={step !== 'posts' && step !== 'saved'}>
       {#if saveLabel}
         <button type="button" class="filled" on:click={save}>{saveLabel}</button>
+      {:else if step === 'wallet'}
+        <button type="button" class="filled" on:click={() => question?.backUp()}>
+          Back up first
+        </button>
       {/if}
       <button
         type="button"
-        class={saveLabel || step === 'saving' ? 'plain' : 'filled'}
+        class={saveLabel || step === 'saving' || step === 'wallet' ? 'plain' : 'filled'}
         bind:this={stayButton}
         on:click={stay}
       >
         Stay signed in
       </button>
-      <button
-        type="button"
-        class="leave"
-        disabled={!settled}
-        on:click={() => question?.answer(true)}
-      >
-        {signOutButton(question)}
-      </button>
+      {#if leaveLabel}
+        <button type="button" class="leave" disabled={!settled} on:click={leave}>
+          {leaveLabel}
+        </button>
+      {/if}
     </div>
   {/if}
 </Modal>

@@ -25,7 +25,11 @@ export type SignOutStep =
   /** Every change is saved now. */
   | 'saved'
   /** The only changes left are copies that can't be opened. */
-  | 'unopened';
+  | 'unopened'
+  /** Looking for a backup of the Spark wallet. */
+  | 'checking'
+  /** No backup of it was found. */
+  | 'wallet';
 
 export interface SignOutState {
   step: SignOutStep;
@@ -63,11 +67,20 @@ export function signOutText({ step, posts, unsaved }: SignOutState): string {
       return posts
         ? `${items}, and some unsaved changes on this device couldn't be opened. Signing out now deletes all of these from this device.`
         : "Some unsaved changes on this device couldn't be opened. Signing out deletes them.";
+    case 'checking':
+      return 'Checking for a backup of your Spark wallet…';
+    case 'wallet':
+      return 'Your Spark wallet may not be backed up. Signing out deletes its recovery phrase from this browser. Without a backup, the money in it is lost for good.';
   }
 }
 
 /** Added to the "Forget this login" confirmation. Nothing unsent: nothing added. */
-export function forgetText(left: { unsaved: readonly KitchenKind[]; unopened: number }): string[] {
+export function forgetText(left: {
+  unsaved: readonly KitchenKind[];
+  unopened: number;
+  /** A Spark recovery phrase is saved here. It stays, but only this login opens it. */
+  wallet?: boolean;
+}): string[] {
   const lines: string[] = [];
   if (left.unsaved.length) {
     lines.push(
@@ -77,6 +90,11 @@ export function forgetText(left: { unsaved: readonly KitchenKind[]; unopened: nu
   if (left.unopened) {
     lines.push(
       "Some unsaved changes on this device couldn't be opened. Forgetting this login deletes them."
+    );
+  }
+  if (left.wallet) {
+    lines.push(
+      'This browser also has a Spark wallet for this login. Only this login can open its recovery phrase. If you lose both the login and any backup of the wallet, the money in it is lost for good.'
     );
   }
   return lines;
@@ -89,6 +107,9 @@ export function saveButton({ step, posts, unopened }: SignOutState): string | nu
   return posts || unopened ? 'Save changes' : 'Save and sign out';
 }
 
-/** The button that signs out, whatever is left. */
-export const signOutButton = ({ step }: SignOutState): string =>
-  step === 'posts' || step === 'saved' ? 'Sign out' : 'Delete and sign out';
+/** The button that signs out, whatever is left. Null while there's nothing to decide yet. */
+export function signOutButton({ step }: SignOutState): string | null {
+  if (step === 'checking') return null;
+  if (step === 'wallet') return 'Sign out anyway';
+  return step === 'posts' || step === 'saved' ? 'Sign out' : 'Delete and sign out';
+}

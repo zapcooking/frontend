@@ -108,3 +108,24 @@ it('forgetting a login: adds only what it would delete', () => {
     "Some changes to your meal plan and grocery lists aren't saved yet. Forgetting this login deletes them from this device. To save them, cancel and sign in first."
   ]);
 });
+
+it('the wallet: nothing to decide during the check, then a clear warning', () => {
+  expect(all(state('checking'))).toEqual([
+    'Checking for a backup of your Spark wallet…',
+    null,
+    null
+  ]);
+  expect(all(state('wallet'))).toEqual([
+    'Your Spark wallet may not be backed up. Signing out deletes its recovery phrase from this browser. Without a backup, the money in it is lost for good.',
+    null,
+    'Sign out anyway'
+  ]);
+});
+
+it('forgetting a login with a Spark wallet says what opens it', () => {
+  const wallet =
+    'This browser also has a Spark wallet for this login. Only this login can open its recovery phrase. If you lose both the login and any backup of the wallet, the money in it is lost for good.';
+  expect(forgetText({ unsaved: [], unopened: 0, wallet: true })).toEqual([wallet]);
+  expect(forgetText({ unsaved: ['planner'], unopened: 0, wallet: true })).toHaveLength(2);
+  expect(forgetText({ unsaved: [], unopened: 0, wallet: false })).toEqual([]);
+});

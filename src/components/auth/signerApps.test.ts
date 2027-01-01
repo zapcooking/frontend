@@ -17,7 +17,8 @@ vi.mock('$env/dynamic/public', () => ({ env: {} }));
 vi.mock('$lib/nostr', () => ({ ndk: writable({}), userPublickey: writable('') }));
 vi.mock('$lib/profileStore', () => ({ profileFor: () => writable({ status: 'loading' }) }));
 vi.mock('$lib/authManager', () => ({ VaultConflictError: class extends Error {} }));
-vi.mock('$lib/signOutWarning', () => ({ kitchenLeft: async () => [] }));
+vi.mock('$lib/signOutWarning', () => ({ kitchenLeft: async () => ({ unsaved: [], unopened: 0 }) }));
+vi.mock('$lib/savedPhrase', () => ({ hasSavedPhrase: () => false }));
 vi.mock('$lib/passkeyVault', () => ({
   detectSupport: async () => 'none',
   getVaultRecord: () => h.vault,

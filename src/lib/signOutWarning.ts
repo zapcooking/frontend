@@ -1,20 +1,25 @@
 /**
  * Signing out deletes what hasn't been sent yet, so every sign-out button asks
  * here first. Nothing unsent: no question. Unsaved My Kitchen changes can be saved
- * from the question. Drawn by SignOutWarning.svelte.
+ * from the question. Last, and whatever the answer so far: a Spark wallet without a
+ * backup, whose recovery phrase goes too. Drawn by SignOutWarning.svelte.
  */
 import { get, writable, type Readable } from 'svelte/store';
 import { readKept, type Copies } from '$lib/keptChanges';
 import { KITCHEN_KINDS, type KitchenKind } from '$lib/kitchenSaveStatus';
 import { userPublickey } from '$lib/nostr';
 import { publishQueue } from '$lib/publishQueue';
+import { hasSavedPhrase, isPhraseBackedUp } from '$lib/savedPhrase';
 import type { SignOutState, SignOutStep } from '$lib/signOutCopy';
 import type { SaveStatus } from '$lib/stores/unsentChanges';
+import { openWallet } from '$lib/wallet/walletModalStore';
 
 export interface SignOutQuestion extends SignOutState {
   answer: (signOut: boolean) => void;
   /** Save the changes, then sign out if nothing unsent is left. */
   save: () => void;
+  /** Stay signed in, and open the wallet. */
+  backUp: () => void;
 }
 
 export const signOutWarning = writable<SignOutQuestion | null>(null);
@@ -97,9 +102,16 @@ export async function kitchenLeft(pubkey = get(userPublickey)): Promise<KitchenL
   };
 }
 
+/** Whose phrase signing out deletes: a session that never came back is still theirs. */
+const phraseOwner = () =>
+  get(userPublickey) || localStorage.getItem('nostrcooking_loggedInPublicKey') || '';
+
 export async function okToSignOut(): Promise<boolean> {
+  const owner = phraseOwner();
+  const hasPhrase = !!owner && hasSavedPhrase(owner);
   const [posts, left] = await Promise.all([countPosts(), kitchenLeft()]);
-  if (!posts && !left.unsaved.length && !left.unopened) return true;
+  const nothingUnsent = !posts && !left.unsaved.length && !left.unopened;
+  if (nothingUnsent && !hasPhrase) return true;
   const loaded = left.unsaved.length ? await Promise.all(KITCHEN_KINDS.map(loadStore)) : [];
   const stores = loaded.flatMap((store) => store ?? []);
   const account = get(userPublickey);
@@ -109,6 +121,26 @@ export async function okToSignOut(): Promise<boolean> {
     const stops: (() => void)[] = [];
 
     function answer(signOut: boolean): void {
+      if (signOut && hasPhrase && get(signOutWarning)?.step !== 'wallet') void askAboutWallet();
+      else close(signOut);
+    }
+
+    /** Every way to sign out comes through here first. */
+    async function askAboutWallet(): Promise<void> {
+      const none = { unsaved: [], unopened: 0 };
+      show('checking', 0, none);
+      const backedUp = await isPhraseBackedUp(owner);
+      if (!open) return;
+      if (backedUp) close(true);
+      else show('wallet', 0, none);
+    }
+
+    function backUp(): void {
+      close(false);
+      openWallet();
+    }
+
+    function close(signOut: boolean): void {
       open = false;
       stops.forEach((stop) => stop());
       signOutWarning.set(null);
@@ -118,7 +150,7 @@ export async function okToSignOut(): Promise<boolean> {
     }
 
     function show(step: SignOutStep, posts: number, { unsaved, unopened }: KitchenLeft): void {
-      signOutWarning.set({ step, posts, unsaved, unopened: unopened > 0, answer, save });
+      signOutWarning.set({ step, posts, unsaved, unopened: unopened > 0, answer, save, backUp });
     }
 
     async function save(): Promise<void> {
@@ -134,7 +166,8 @@ export async function okToSignOut(): Promise<boolean> {
       );
       // Staying signed in closes the question. The save carries on, and changes nothing here.
       const [posts, left] = await Promise.all([countPosts(), kitchenLeft()]);
-      if (!open) return;
+      // Nor does it when the question has moved on to the wallet.
+      if (!open || get(signOutWarning)?.step !== 'saving') return;
       if (left.unsaved.length) show('failed', posts, left);
       else if (left.unopened) show('unopened', posts, left);
       else if (posts) show('saved', posts, left);
@@ -151,11 +184,12 @@ export async function okToSignOut(): Promise<boolean> {
       else show(left.unopened ? 'unopened' : 'saved', posts, left);
     }
 
-    if (left.unsaved.length) show('ask', posts, left);
+    if (nothingUnsent) void askAboutWallet();
+    else if (left.unsaved.length) show('ask', posts, left);
     else show(left.unopened ? 'unopened' : 'posts', posts, left);
 
     // The account changed behind the question: it's no longer about this one.
-    stops.push(userPublickey.subscribe((pubkey) => void (pubkey !== account && answer(false))));
+    stops.push(userPublickey.subscribe((pubkey) => void (pubkey !== account && close(false))));
     // A save that was already under way, or tried again by itself, may finish first.
     for (const store of stores) {
       let wasUnsaved = false;
