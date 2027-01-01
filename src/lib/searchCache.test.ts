@@ -5,7 +5,7 @@
  * cache. The cache knows nothing of search words: asked for "pasta", it answers
  * with every recipe it has. So a search may show only what the relay sent.
  */
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Writable } from 'svelte/store';
 import type NDK from '@nostr-dev-kit/ndk';
 import type { NDKFilter } from '@nostr-dev-kit/ndk';
@@ -98,7 +98,7 @@ class Relay {
   }
 }
 
-let ndk: NDK;
+let ndk: NDK | undefined;
 let shown: { $destroy(): void }[] = [];
 const target = () => document.body.appendChild(document.createElement('div'));
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -114,8 +114,8 @@ const titlesOnScreen = () =>
 async function ask(filters: NDKFilter[], options: object) {
   const { NDKRelaySet } = await import('@nostr-dev-kit/ndk');
   const got = new Set<string>();
-  const set = NDKRelaySet.fromRelayUrls([SEARCH_RELAY], ndk, false);
-  const sub = ndk.subscribe(filters, options, set);
+  const set = NDKRelaySet.fromRelayUrls([SEARCH_RELAY], ndk!, false);
+  const sub = ndk!.subscribe(filters, options, set);
   sub.on('event', (e) => got.add(title(e as unknown as Signed)));
   await pause(150);
   sub.stop();
@@ -123,7 +123,9 @@ async function ask(filters: NDKFilter[], options: object) {
 }
 
 describe('search, after recipes were loaded elsewhere', () => {
-  beforeAll(async () => {
+  beforeEach(async () => {
+    visit('/');
+    if (ndk) return; // one cache for all tests, as on a real visit
     vi.stubGlobal('WebSocket', Relay);
     const { default: RealNDK } = await import('@nostr-dev-kit/ndk');
     const { default: Cache } = await import('@nostr-dev-kit/ndk-cache-dexie');
@@ -137,7 +139,6 @@ describe('search, after recipes were loaded elsewhere', () => {
     // As /recipes and the feed do.
     await ask([{ kinds: [30023, 1] }], { closeOnEose: true });
   });
-  beforeEach(() => visit('/'));
   afterEach(() => {
     for (const component of shown) component.$destroy();
     shown = [];
