@@ -9,6 +9,7 @@
   import { profileFor, type ProfileState } from '$lib/profileStore';
   import { lookupOwnName } from '$lib/ownName';
   import { MEMBER_PERKS, perkHref } from '$lib/cookPlusCopy';
+  import { COOK_PLUS_ANNUAL_USD, COOK_PLUS_MONTHLY_USD } from '$lib/cookPlusPricing';
   import { claimNip05, checkUsername, suggestedName, validateUsername } from '$lib/nip05Service';
   import {
     NAME_LOCKED,
@@ -653,6 +654,21 @@
       {/if}
 
       <!-- Below the name step: these links leave the page. -->
+      {#if tierKey === 'cook' && paymentMethod === 'stripe'}
+        <!-- Only Cook+ by card renews. Lightning and Founders are single payments. -->
+        <section class="perks-card" aria-labelledby="renewal-heading">
+          <h2 class="perks-label" id="renewal-heading">Renewal and cancelling</h2>
+          <p class="renewal-text">
+            Cook+ renews automatically at ${COOK_PLUS_ANNUAL_USD} a year or ${COOK_PLUS_MONTHLY_USD} a month,
+            matching the plan you chose, until you cancel. To cancel, go to
+            <a href="/membership">https://zap.cooking/membership</a> and choose "Manage or cancel
+            membership", or email <a href="mailto:support@zap.cooking">support@zap.cooking</a>, before
+            your renewal date. You keep access to the end of the paid period. No refunds for part
+            periods, except where the law requires. We'll tell you before any price change.
+          </p>
+        </section>
+      {/if}
+
       <section class="perks-card" aria-labelledby="perks-heading">
         <h2 class="perks-label" id="perks-heading">What's yours now</h2>
         <ul class="perks-list">
@@ -910,6 +926,21 @@
     text-transform: uppercase;
     letter-spacing: 0.08em;
     margin: 0 0 14px 0;
+  }
+
+  .renewal-text {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.6;
+    color: var(--color-text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .renewal-text a {
+    font-weight: 600;
+    color: var(--color-action);
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 
   .perks-list {
