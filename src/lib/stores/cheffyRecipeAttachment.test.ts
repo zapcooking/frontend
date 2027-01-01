@@ -212,6 +212,32 @@ describe('Sous correction #1: account binding across passkey unlock, cancel, swi
     expect(get(chat.cheffyPendingSignInRecipe)).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('signing in after closing the recipe sign-in screen keeps Cheffy closed and attaches no recipe', () => {
+    // Closing clears pending recipe, so signing in afterwards attaches nothing.
+    chat.attachCheffyRecipe(makePastaInput(), { surface: 'cook' });
+    expect(get(chat.cheffyOpen)).toBe(true);
+    expect(get(chat.cheffyPendingSignInRecipe)?.a).toBe(PASTA_COORD);
+
+    chat.closeCheffy();
+    expect(get(chat.cheffyOpen)).toBe(false);
+    expect(get(chat.cheffyPendingSignInRecipe)).toBeNull();
+
+    userPublickey.set(ACCOUNT_A);
+    expect(get(chat.cheffyOpen)).toBe(false);
+    expect(get(chat.cheffyAttachedRecipe)).toBeNull();
+
+    // Even if a pending recipe exists while Cheffy is closed, signing in does not promote it.
+    userPublickey.set('');
+    chat.attachCheffyRecipe(makePastaInput(), { surface: 'cook', open: false });
+    expect(get(chat.cheffyOpen)).toBe(false);
+    expect(get(chat.cheffyPendingSignInRecipe)?.a).toBe(PASTA_COORD);
+
+    userPublickey.set(ACCOUNT_A);
+    expect(get(chat.cheffyOpen)).toBe(false);
+    expect(get(chat.cheffyAttachedRecipe)).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
 
 describe('Sous correction #4: fromRecipeContext stamping across ✕ and reset on Start over', () => {
@@ -263,6 +289,39 @@ describe('Sous correction #6: sessionReadyFor timing and Try again behavior', ()
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(postedBody(0).recipeContext).toBeUndefined();
+  });
+
+  it('recipe removed during sessionReadyFor wait and re-attached before Try again still sends no recipe on retry', async () => {
+    userPublickey.set(ACCOUNT_A);
+    chat.attachCheffyRecipe(makePastaInput({ activeStep: 2 }), { surface: 'cook' });
+    autoSettleSession = null;
+
+    const inFlight = chat.sendCheffy('Can I use yogurt here?');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Cook taps ✕ during the session wait, then the network request fails.
+    chat.detachCheffyRecipe();
+    fetchMock.mockRejectedValueOnce(new Error('Temporary outage'));
+    pendingSessionResolve?.('ready');
+    await inFlight;
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(postedBody(0).recipeContext).toBeUndefined();
+    expect(get(chat.cheffyThread).at(-1)?.kind).toBe('error');
+
+    // Cook attaches the same recipe again before tapping Try again:
+    // the retried turn had no recipe when it ran, so Try again sends none.
+    chat.attachCheffyRecipe(makePastaInput({ activeStep: 2 }), { surface: 'cook' });
+    autoSettleSession = 'ready';
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ ok: true, output: 'Plain yogurt works well off the heat.' })
+    });
+    await chat.retryCheffy();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(postedBody(1).recipeContext).toBeUndefined();
   });
 
   it('Try again keeps the original step while using the current servings on the chip', async () => {
