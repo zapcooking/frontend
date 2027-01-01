@@ -20,7 +20,7 @@
  */
 import { browser } from '$app/environment';
 import { get } from 'svelte/store';
-import { NDKRelaySet, type NDKEvent } from '@nostr-dev-kit/ndk';
+import { NDKRelaySet, NDKSubscriptionCacheUsage, type NDKEvent } from '@nostr-dev-kit/ndk';
 import { nip19, verifyEvent } from 'nostr-tools';
 import { ndk } from '$lib/nostr';
 
@@ -28,6 +28,17 @@ export const SEARCH_RELAY = 'wss://search.brainstorm.world';
 // The viewpoint the relay ranks through when the query names none. Its
 // own key, so nothing about the person typing is sent.
 export const HOUSE_OBSERVER = 'be7bf5de068c1d842ed34a7c270507ec940f5ea51671cfd062a95e9d09420d0a';
+
+/**
+ * How every search is asked. Never from NDK's cache in the browser: it looks
+ * events up by tag or author and ignores the search words, so it would answer
+ * with whatever was loaded earlier.
+ */
+export const SEARCH_OPTIONS = {
+	closeOnEose: true,
+	groupable: false,
+	cacheUsage: NDKSubscriptionCacheUsage.ONLY_RELAY
+};
 
 export interface NameResult {
 	pubkey: string;
@@ -133,7 +144,7 @@ export async function searchNames(
 			let done = false;
 			const sub = instance.subscribe(
 				{ kinds: [0], search: withObserver(q), limit },
-				{ closeOnEose: true, groupable: false },
+				SEARCH_OPTIONS,
 				relaySet
 			);
 			const finish = () => {

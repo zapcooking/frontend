@@ -272,6 +272,34 @@ describe('suggestions', () => {
     expectRows(rows().map(text).slice(0, 4), ['Pasta 1', 'Pasta', 'First', 'Second']);
   });
 
+  // The links below the list stay where they are while placeholders go away.
+  for (const [recipes, people] of [
+    [0, 0],
+    [1, 0],
+    [0, 1],
+    [3, 2]
+  ]) {
+    it(`keeps its height with ${recipes} recipes and ${people} people`, async () => {
+      net.recipes = [1, 2, 3].slice(0, recipes).map((n) => recipe(n, `Zzq ${n}`));
+      net.profiles = [1, 2].slice(0, people).map((n) => person(n, `Cook ${n}`));
+      net.relayDelay = 300;
+      net.primalDelay = 900;
+      const height = () => {
+        const spare = document.querySelector<HTMLElement>('.spare')!.style;
+        return {
+          rows: all('.row').length + Number(spare.getPropertyValue('--rows')),
+          headings: all('.heading').length + Number(spare.getPropertyValue('--headings'))
+        };
+      };
+      await type('zzq', 1);
+      for (let ms = 0; ms < 8000; ms += 100) {
+        expect(height(), `after ${ms} ms`).toEqual({ rows: 5, headings: 2 });
+        await wait(100);
+      }
+      expect(all('.row')).toHaveLength(recipes + people);
+    });
+  }
+
   it('fills up with looser matches it already has, after the better ones', async () => {
     const loose = recipe(1, 'Orzo soup');
     loose.tags.push(['summary', 'With tiny pasta']);

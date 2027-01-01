@@ -13,7 +13,7 @@
   import { isBlockedFromReads } from '$lib/reads/moderationClient';
   import { isBlockedPubkey } from '$lib/blockedAccounts';
   import { mutedPubkeys } from '$lib/muteListStore';
-  import { cleanQuery, searchFor, SEARCH_RELAY } from '$lib/nameSearch';
+  import { cleanQuery, searchFor, SEARCH_OPTIONS, SEARCH_RELAY } from '$lib/nameSearch';
   import {
     recipeSearchFilters,
     recipeSearchResult,
@@ -193,6 +193,14 @@
     }, DEBOUNCE_MS);
   }
 
+  // A placeholder that goes away leaves its space at the end of the list, so
+  // the links below it stay where they are until the words change.
+  $: emptyRows =
+    (recipesSettled ? MAX_RECIPES - recipes.length : 0) +
+    (peopleSettled ? MAX_PEOPLE - people.length : 0);
+  $: emptyHeadings =
+    Number(recipesSettled && !recipes.length) + Number(peopleSettled && !people.length);
+
   /** Adds below what is already shown; a full group is done. */
   function addRecipes(found: RecipeSearchResult[]) {
     if (recipesSettled) return;
@@ -347,7 +355,7 @@
     const search = searchFor(SEARCH_RELAY, cleaned);
     const sub = ndkInstance.subscribe(
       recipeSearchFilters(cleaned, 20).map((f) => ({ ...f, search })),
-      { closeOnEose: true },
+      SEARCH_OPTIONS,
       NDKRelaySet.fromRelayUrls([SEARCH_RELAY], ndkInstance, false)
     );
     networkSub = sub;
@@ -729,6 +737,14 @@
             </div>
           {/if}
         </div>
+
+        {#if !noteId}
+          <div
+            class="spare"
+            style="--rows: {emptyRows}; --headings: {emptyHeadings};"
+            aria-hidden="true"
+          ></div>
+        {/if}
       </div>
 
       <!-- Below the scrolling rows, so it is always in reach. -->
@@ -810,6 +826,8 @@
   }
 
   .panel {
+    --row: 56px;
+    --heading: calc(1.75rem + 1px);
     position: absolute;
     top: 100%;
     left: 0;
@@ -836,7 +854,12 @@
     visibility: hidden;
   }
 
+  .spare {
+    height: calc(var(--rows) * var(--row) + var(--headings) * var(--heading));
+  }
+
   .heading {
+    height: var(--heading);
     padding: 0.375rem 0.75rem;
     border-bottom: 1px solid var(--color-input-border);
     background-color: var(--color-bg-secondary);
@@ -848,7 +871,7 @@
 
   .row {
     display: flex;
-    height: 56px;
+    height: var(--row);
     align-items: center;
     gap: 0.75rem;
     padding: 0 0.75rem;

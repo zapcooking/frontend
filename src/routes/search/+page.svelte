@@ -8,7 +8,7 @@
   import { mutedPubkeys } from '$lib/muteListStore';
   import { hiddenPosts } from '$lib/deletedPosts';
   import { NDKRelaySet, type NDKEvent, type NDKSubscription } from '@nostr-dev-kit/ndk';
-  import { cleanQuery, searchFor, SEARCH_RELAY } from '$lib/nameSearch';
+  import { cleanQuery, searchFor, SEARCH_OPTIONS, SEARCH_RELAY } from '$lib/nameSearch';
   import { isHiddenRecipeEvent } from '$lib/consts';
   import { isBlockedFromReads } from '$lib/reads/moderationClient';
   import { createRecipeSearch, type RecipeSearchResult } from '$lib/recipeSearch';
@@ -147,7 +147,7 @@
           search: searchFor(url, cleaned),
           limit: RESULT_LIMIT
         };
-        const s = $ndk.subscribe(filter, { closeOnEose: true, groupable: false }, relaySet);
+        const s = $ndk.subscribe(filter, SEARCH_OPTIONS, relaySet);
         subs.push(s);
 
         s.on('event', (event: NDKEvent) => {
@@ -213,7 +213,7 @@
       const relaySet = NDKRelaySet.fromRelayUrls(SEARCH_RELAYS, $ndk, false);
       // The relay refuses a search that names no observer.
       const observed = filters.map((f) => ({ ...f, search: searchFor(SEARCH_RELAY, f.search ?? '') }));
-      const subscription = $ndk.subscribe(observed, { closeOnEose: true, groupable: false }, relaySet);
+      const subscription = $ndk.subscribe(observed, SEARCH_OPTIONS, relaySet);
       subscription.on('event', onEvent);
       subscription.on('eose', onComplete);
       return subscription;
