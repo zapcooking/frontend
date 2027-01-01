@@ -31,7 +31,9 @@ import {
   MAX_STRUCTURED_SECTIONS,
   MAX_STRUCTURED_RECIPE_TEXT_CHARS,
   MAX_STRUCTURED_HTML_TAGS,
-  MAX_STRUCTURED_HTML_TAG_CHARS
+  MAX_STRUCTURED_HTML_TAG_CHARS,
+  MAX_STRUCTURED_PHOTOS,
+  MAX_STRUCTURED_PHOTO_REFS
 } from '$lib/parseRecipe.server';
 import { EXTRACT_ERROR_FALLBACK, type ExtractErrorCode } from '$lib/extractErrors';
 import { createAiClient } from '$lib/server/ai';
@@ -917,6 +919,34 @@ describe('parseRecipe page with several recipes', () => {
     expect(result.recipe.title).toBe('Tacos');
   });
 
+  it('unreadable main recipe with no readable ingredients or steps followed by complete secondary recipe → falls back to AI', async () => {
+    mockTarget(() =>
+      htmlWithJsonLd(
+        [
+          {
+            '@type': 'Recipe',
+            name: 'MAIN Lasagna',
+            recipeIngredient: [{ '@type': 'ItemList', itemListElement: ['1 lb pasta'] }],
+            recipeInstructions: [{ '@type': 'HowToStep', description: 'Bake at 375F.' }]
+          },
+          {
+            '@type': 'Recipe',
+            name: 'SIDE Garlic Bread',
+            recipeIngredient: ['1 baguette'],
+            recipeInstructions: ['Toast with garlic butter.']
+          }
+        ],
+        { body: '<h1>Lasagna</h1><p>Bake at 375F.</p>' }
+      )
+    );
+
+    const result = await parseRecipe(AI, { type: 'url', url: TARGET });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('unreachable');
+    expect(openAiCalls()).toHaveLength(1);
+    expect(result.recipe.title).toBe('Tacos');
+  });
+
   it('incomplete main recipe (missing ingredients) followed by complete secondary recipe → falls back to AI', async () => {
     mockTarget(() =>
       htmlWithJsonLd(
@@ -1147,7 +1177,7 @@ describe('parseRecipe structured-data safety caps and resilience (over cap or er
     expect(openAiCalls()).toHaveLength(1);
   });
 
-  it('JSON nesting depth over MAX_STRUCTURED_JSON_DEPTH (including 20,000 nested lists) → falls back to AI without 500', async () => {
+  it('JSON nesting depth over MAX_STRUCTURED_JSON_DEPTH (both crash-depth and readable recipe) → falls back to AI without 500', async () => {
     const deep = '['.repeat(20_000) + '"Mix."' + ']'.repeat(20_000);
     mockTarget(() =>
       htmlWithJsonLd(
@@ -1160,16 +1190,27 @@ describe('parseRecipe structured-data safety caps and resilience (over cap or er
     expect(result.ok).toBe(true);
     expect(openAiCalls()).toHaveLength(1);
 
-    const justOverDepth = '['.repeat(MAX_STRUCTURED_JSON_DEPTH + 2) + '"a"' + ']'.repeat(MAX_STRUCTURED_JSON_DEPTH + 2);
-    mockTarget(() =>
-      htmlWithJsonLd([justOverDepth], { body: '<p>2 eggs. Mix.</p>' })
-    );
+    // A complete Recipe nested just past MAX_STRUCTURED_JSON_DEPTH (parseable by
+    // JSON.parse without crashing) must still be caught by the depth cap and sent to AI.
+    const nestedRecipe = JSON.stringify({
+      '@type': 'Recipe',
+      name: 'Deeply Nested Cake',
+      recipeIngredient: ['2 eggs'],
+      recipeInstructions: ['Mix.']
+    });
+    const justOverDepth =
+      '['.repeat(MAX_STRUCTURED_JSON_DEPTH + 1) +
+      nestedRecipe +
+      ']'.repeat(MAX_STRUCTURED_JSON_DEPTH + 1);
+    mockTarget(() => htmlWithJsonLd([justOverDepth], { body: '<p>2 eggs. Mix.</p>' }));
     const result2 = await parseRecipe(AI, { type: 'url', url: TARGET });
     expect(result2.ok).toBe(true);
+    if (!result2.ok) throw new Error('unreachable');
     expect(openAiCalls()).toHaveLength(2);
+    expect(result2.recipe.title).toBe('Tacos');
   });
 
-  it('JSON node count over MAX_STRUCTURED_JSON_NODES → falls back to AI', async () => {
+  it('JSON node count over MAX_STRUCTURED_JSON_NODES (nested objects and flat high-key objects) → falls back to AI', async () => {
     const manyObjects = Array.from({ length: MAX_STRUCTURED_JSON_NODES + 5 }, (_, i) => ({ id: i }));
     mockTarget(() =>
       htmlWithJsonLd(
@@ -1189,6 +1230,25 @@ describe('parseRecipe structured-data safety caps and resilience (over cap or er
     const result = await parseRecipe(AI, { type: 'url', url: TARGET });
     expect(result.ok).toBe(true);
     expect(openAiCalls()).toHaveLength(1);
+
+    const flatStep: Record<string, string> = { '@type': 'HowToStep', text: 'Cook.' };
+    for (let i = 0; i < MAX_STRUCTURED_JSON_NODES + 5; i++) flatStep[`k${i}`] = 'v';
+    mockTarget(() =>
+      htmlWithJsonLd(
+        [
+          {
+            '@type': 'Recipe',
+            name: 'Flat Key Flood',
+            recipeIngredient: ['2 eggs'],
+            recipeInstructions: [flatStep]
+          }
+        ],
+        { body: '<p>2 eggs. Cook.</p>' }
+      )
+    );
+    const result2 = await parseRecipe(AI, { type: 'url', url: TARGET });
+    expect(result2.ok).toBe(true);
+    expect(openAiCalls()).toHaveLength(2);
   });
 
   it('recipe count over MAX_STRUCTURED_RECIPES → falls back to AI', async () => {
@@ -1379,6 +1439,147 @@ describe('parseRecipe structured-data safety caps and resilience (over cap or er
     );
     expect((await parseRecipe(AI, { type: 'url', url: TARGET })).ok).toBe(true);
     expect(openAiCalls()).toHaveLength(3);
+
+    // HTML5 decodes legacy &lt without semicolon in data state (`&ltb ...>` -> `<b ...>`).
+    const noSemiTag = `&ltb ${Array.from({ length: MAX_STRUCTURED_HTML_TAG_CHARS }, (_, i) => `a${i}`).join(' ')}>mix`;
+    mockTarget(() =>
+      htmlWithJsonLd(
+        [
+          {
+            '@type': 'Recipe',
+            name: 'No-Semicolon Entity Tag',
+            recipeIngredient: ['1 egg'],
+            recipeInstructions: [noSemiTag]
+          }
+        ],
+        { body: '<p>1 egg. Mix.</p>' }
+      )
+    );
+    expect((await parseRecipe(AI, { type: 'url', url: TARGET })).ok).toBe(true);
+    expect(openAiCalls()).toHaveLength(4);
+  });
+
+  it('photo count over MAX_STRUCTURED_PHOTOS and cross-referencing photo DAG over MAX_STRUCTURED_PHOTO_REFS → falls back to AI quickly', async () => {
+    const manyPhotos = Array.from(
+      { length: MAX_STRUCTURED_PHOTOS + 1 },
+      (_, i) => `https://example.com/photo-${i}.jpg`
+    );
+    mockTarget(() =>
+      htmlWithJsonLd(
+        [
+          {
+            '@type': 'Recipe',
+            name: 'Many Photos',
+            image: manyPhotos,
+            recipeIngredient: ['2 eggs'],
+            recipeInstructions: ['Mix.']
+          }
+        ],
+        { body: '<p>2 eggs. Mix.</p>' }
+      )
+    );
+    const result1 = await parseRecipe(AI, { type: 'url', url: TARGET });
+    expect(result1.ok).toBe(true);
+    expect(openAiCalls()).toHaveLength(1);
+
+    // 3 lists of 100 cross-referencing image entries would otherwise expand to 1,000,000 photos.
+    const ref = (id: string) => Array.from({ length: 100 }, () => ({ '@id': id }));
+    mockTarget(() =>
+      htmlWithJsonLd(
+        [
+          {
+            '@graph': [
+              {
+                '@type': 'Recipe',
+                name: 'Photo Fan-Out',
+                recipeIngredient: ['2 eggs'],
+                recipeInstructions: ['Mix.'],
+                image: ref('A')
+              },
+              { '@id': 'A', url: ref('B') },
+              { '@id': 'B', url: ref('C') },
+              { '@id': 'C', url: ['https://example.com/a.jpg'] }
+            ]
+          }
+        ],
+        { body: '<p>2 eggs. Mix.</p>' }
+      )
+    );
+    expect(MAX_STRUCTURED_PHOTO_REFS).toBeLessThan(100 * 100);
+    const started = performance.now();
+    const result2 = await parseRecipe(AI, { type: 'url', url: TARGET });
+    const elapsedMs = performance.now() - started;
+
+    expect(result2.ok).toBe(true);
+    expect(openAiCalls()).toHaveLength(2);
+    expect(elapsedMs).toBeLessThan(500);
+  });
+
+  it('many empty <script> tags followed by a trailing HTML comment stays linear (no quadratic comment rescan)', async () => {
+    const emptyScripts = '<script></script>'.repeat(Math.floor((512 * 1024) / 17));
+    const recipeLd = JSON.stringify({
+      '@type': 'Recipe',
+      name: 'Fast Soup',
+      recipeIngredient: ['2 cups broth'],
+      recipeInstructions: ['Heat broth.']
+    });
+    mockTarget(() =>
+      htmlResponse(
+        `<html><head>${emptyScripts}<script type="application/ld+json">${recipeLd}</script><!-- trailing --></head><body><p>2 cups broth</p></body></html>`
+      )
+    );
+
+    const started = performance.now();
+    const result = await parseRecipe(AI, { type: 'url', url: TARGET });
+    const elapsedMs = performance.now() - started;
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('unreachable');
+    expect(result.recipe.title).toBe('Fast Soup');
+    expect(openAiCalls()).toHaveLength(0);
+    expect(elapsedMs).toBeLessThan(500);
+  });
+
+  it('unquoted <script type=application/ld+json> and unquoted trailing property=og:image are read without AI', async () => {
+    const recipeLd = JSON.stringify({
+      '@type': 'Recipe',
+      name: 'Minified Pasta',
+      recipeIngredient: ['8 oz pasta'],
+      recipeInstructions: ['Boil pasta.']
+    });
+    mockTarget(() =>
+      htmlResponse(
+        `<html><head><meta content=/pasta.jpg property=og:image><script type=application/ld+json>${recipeLd}</script></head><body></body></html>`
+      )
+    );
+
+    const result = await parseRecipe(AI, { type: 'url', url: TARGET });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('unreachable');
+    expect(result.recipe.title).toBe('Minified Pasta');
+    expect(result.recipe.imageUrls).toEqual(['https://example.com/pasta.jpg']);
+    expect(openAiCalls()).toHaveLength(0);
+  });
+
+  it('pages with Turkish "İ" before recipe data and og:image still extract without AI', async () => {
+    const recipeLd = JSON.stringify({
+      '@type': 'Recipe',
+      name: 'İrmik Helvası',
+      recipeIngredient: ['1 cup semolina', '1 cup sugar'],
+      recipeInstructions: ['Toast semolina in butter.', 'Add syrup and cover.']
+    });
+    mockTarget(() =>
+      htmlResponse(
+        `<html><head><title>İrmik Helvası İİ</title><meta property="og:image" content="/helva.jpg"><script type="application/ld+json">${recipeLd}</script></head><body></body></html>`
+      )
+    );
+
+    const result = await parseRecipe(AI, { type: 'url', url: TARGET });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('unreachable');
+    expect(result.recipe.title).toBe('İrmik Helvası');
+    expect(result.recipe.imageUrls).toEqual(['https://example.com/helva.jpg']);
+    expect(openAiCalls()).toHaveLength(0);
   });
 
   it('hostile non-script HTML (huge attribute list or repeated <b> tags) never runs parse5 over page body', async () => {

@@ -116,12 +116,14 @@ export const MAX_STRUCTURED_SECTIONS = 50;
 export const MAX_STRUCTURED_RECIPE_TEXT_CHARS = 64 * 1024;
 export const MAX_STRUCTURED_HTML_TAGS = 500;
 export const MAX_STRUCTURED_HTML_TAG_CHARS = 1024;
+export const MAX_STRUCTURED_PHOTOS = 50;
+export const MAX_STRUCTURED_PHOTO_REFS = 100;
 
 const MAX_TAG_SCAN_CHARS = 4096;
 const LD_JSON_TYPE_ATTR =
-  /(?:^|\s)type\s*=\s*(?:"\s*application\/ld\+json(?:[;\s"][^"]*)?"|'\s*application\/ld\+json(?:[;\s'][^']*)?'|application\/ld\+json(?=[\s/>]))/i;
+  /(?:^|\s)type\s*=\s*(?:"\s*application\/ld\+json(?:[;\s][^"]*)?"|'\s*application\/ld\+json(?:[;\s][^']*)?'|application\/ld\+json(?:;[^\s"'=<>`]*)?(?=[\s/>]|$))/i;
 const META_OG_IMAGE_PROP =
-  /(?:^|\s)property\s*=\s*(?:"\s*og:image\s*"|'\s*og:image\s*'|og:image(?=[\s/>]))/i;
+  /(?:^|\s)property\s*=\s*(?:"\s*og:image\s*"|'\s*og:image\s*'|og:image(?=[\s/>]|$))/i;
 const META_CONTENT_ATTR = /(?:^|\s)content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
 
 // SSRF guard lives in urlGuard.server.ts — shared with link-preview and
@@ -158,38 +160,28 @@ function findTagEnd(html: string, start: number, maxChars = MAX_TAG_SCAN_CHARS):
   return -1;
 }
 
-function isTagNameBoundary(code: number): boolean {
-  return (
-    code === 62 || // >
-    code === 47 || // /
-    code === 32 || // space
-    code === 9 || // \t
-    code === 10 || // \n
-    code === 13 || // \r
-    code === 12 // \f
-  );
-}
-
 /**
  * Extract the first valid http(s) `og:image` URL from `<meta>` tags in strict
- * O(n) time, resolving relative addresses against `baseUrl`.
+ * O(n) time over the original HTML (never `toLowerCase()`, which changes UTF-16
+ * lengths for characters like Turkish "İ" and shifts slice offsets).
  */
 function extractOgImageUrl(html: string, baseUrl: string): string | null {
-  const lower = html.toLowerCase();
-  let pos = 0;
-  while (pos < lower.length) {
-    const metaIdx = lower.indexOf('<meta', pos);
-    if (metaIdx === -1) break;
-    if (!isTagNameBoundary(lower.charCodeAt(metaIdx + 5))) {
-      pos = metaIdx + 5;
+  const metaRe = /<!--|<meta(?=[\s/>])/gi;
+  let match: RegExpExecArray | null;
+  while ((match = metaRe.exec(html)) !== null) {
+    if (match[0] === '<!--') {
+      const commentEnd = html.indexOf('-->', match.index + 4);
+      if (commentEnd === -1) break;
+      metaRe.lastIndex = commentEnd + 3;
       continue;
     }
+    const metaIdx = match.index;
     const tagEnd = findTagEnd(html, metaIdx + 5);
     if (tagEnd === -1) {
-      pos = Math.min(html.length, metaIdx + 5 + MAX_TAG_SCAN_CHARS);
+      metaRe.lastIndex = Math.min(html.length, metaIdx + 5 + MAX_TAG_SCAN_CHARS);
       continue;
     }
-    pos = tagEnd + 1;
+    metaRe.lastIndex = tagEnd + 1;
     const attrEnd = html.charCodeAt(tagEnd - 1) === 47 ? tagEnd - 1 : tagEnd;
     const attrs = html.slice(metaIdx + 5, attrEnd);
     if (!META_OG_IMAGE_PROP.test(attrs)) continue;
@@ -485,58 +477,45 @@ function hasSchemaType(node: Record<string, unknown>, type: string): boolean {
 }
 
 /**
- * Extract `<script type="application/ld+json">` bodies in strict O(n) time
- * without running `parse5` over the full 5 MB HTML document. Returns `null`
- * when block count or total size caps are exceeded so the caller falls back
- * to AI extraction.
+ * Extract `<script type="application/ld+json">` bodies in a single strict O(n)
+ * pass over the original HTML without running `parse5` over the full 5 MB
+ * document (and without `toLowerCase()`, which changes UTF-16 lengths for
+ * characters like Turkish "İ"). Returns `null` when block count or total size
+ * caps are exceeded so the caller falls back to AI extraction.
  */
 function extractJsonLdBlocks(html: string): string[] | null {
-  const lower = html.toLowerCase();
   const blocks: string[] = [];
   let totalChars = 0;
-  let pos = 0;
-  let nextScript = lower.indexOf('<script', 0);
-  let noMoreComments = false;
+  const tokenRe = /<!--|<script(?=[\s/>])/gi;
+  const closeScriptRe = /<\/script(?=[\s/>])/gi;
+  let match: RegExpExecArray | null;
 
-  while (nextScript !== -1) {
-    if (!noMoreComments) {
-      const commentIdx = lower.indexOf('<!--', pos);
-      if (commentIdx === -1) {
-        noMoreComments = true;
-      } else if (commentIdx < nextScript) {
-        const commentEnd = lower.indexOf('-->', commentIdx + 4);
-        if (commentEnd === -1) break;
-        pos = commentEnd + 3;
-        if (nextScript < pos) nextScript = lower.indexOf('<script', pos);
-        continue;
-      }
-    }
-
-    const scriptIdx = nextScript;
-    if (!isTagNameBoundary(lower.charCodeAt(scriptIdx + 7))) {
-      pos = scriptIdx + 7;
-      nextScript = lower.indexOf('<script', pos);
+  while ((match = tokenRe.exec(html)) !== null) {
+    if (match[0] === '<!--') {
+      const commentEnd = html.indexOf('-->', match.index + 4);
+      if (commentEnd === -1) break;
+      tokenRe.lastIndex = commentEnd + 3;
       continue;
     }
 
+    const scriptIdx = match.index;
     const tagEnd = findTagEnd(html, scriptIdx + 7);
     if (tagEnd === -1) {
-      pos = Math.min(html.length, scriptIdx + 7 + MAX_TAG_SCAN_CHARS);
-      nextScript = lower.indexOf('<script', pos);
+      tokenRe.lastIndex = Math.min(html.length, scriptIdx + 7 + MAX_TAG_SCAN_CHARS);
       continue;
     }
 
     if (html.charCodeAt(tagEnd - 1) === 47) {
-      pos = tagEnd + 1;
-      nextScript = lower.indexOf('<script', pos);
+      tokenRe.lastIndex = tagEnd + 1;
       continue;
     }
 
-    const closeIdx = lower.indexOf('</script', tagEnd + 1);
-    if (closeIdx === -1) break;
-    const closeEnd = lower.indexOf('>', closeIdx + 8);
-    pos = closeEnd === -1 ? lower.length : closeEnd + 1;
-    nextScript = lower.indexOf('<script', pos);
+    closeScriptRe.lastIndex = tagEnd + 1;
+    const closeMatch = closeScriptRe.exec(html);
+    if (!closeMatch) break;
+    const closeIdx = closeMatch.index;
+    const closeEnd = html.indexOf('>', closeIdx + 8);
+    tokenRe.lastIndex = closeEnd === -1 ? html.length : closeEnd + 1;
 
     const openTagAttrs = html.slice(scriptIdx + 7, tagEnd);
     if (!LD_JSON_TYPE_ATTR.test(openTagAttrs)) continue;
@@ -626,29 +605,38 @@ function scanEmbeddedHtml(
       const tagLen = close === -1 ? text.length - i : close - i;
       if (tagLen > MAX_STRUCTURED_HTML_TAG_CHARS) return false;
     } else if (ch === 38) {
-      // '&lt;', '&#60;', '&#x3c;' (text.ts runs a second parseFragment pass when entities decode to HTML)
+      // '&lt;', '&lt', '&#60;', '&#60', '&#x3c;', '&#x3c' (text.ts runs a second
+      // parseFragment pass when entities decode to HTML, and HTML5 decodes
+      // legacy &lt and numeric entities even without a trailing ';').
       let afterEntity = -1;
       if (
         (text.charCodeAt(i + 1) === 108 || text.charCodeAt(i + 1) === 76) &&
-        (text.charCodeAt(i + 2) === 116 || text.charCodeAt(i + 2) === 84) &&
-        text.charCodeAt(i + 3) === 59
+        (text.charCodeAt(i + 2) === 116 || text.charCodeAt(i + 2) === 84)
       ) {
-        afterEntity = i + 4;
+        afterEntity = text.charCodeAt(i + 3) === 59 ? i + 4 : i + 3;
       } else if (text.charCodeAt(i + 1) === 35) {
-        const semi = text.indexOf(';', i + 2);
-        if (semi !== -1 && semi - i <= 10) {
-          const num = text.slice(i + 2, semi).toLowerCase();
-          const code = num.startsWith('x') ? parseInt(num.slice(1), 16) : parseInt(num, 10);
-          if (code === 60) afterEntity = semi + 1;
+        const isHex = text.charCodeAt(i + 2) === 120 || text.charCodeAt(i + 2) === 88;
+        const startDigits = isHex ? i + 3 : i + 2;
+        const maxEnd = Math.min(text.length, i + 11);
+        let j = startDigits;
+        while (j < maxEnd) {
+          const c = text.charCodeAt(j);
+          const valid = isHex
+            ? (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+            : c >= 48 && c <= 57;
+          if (!valid) break;
+          j++;
+        }
+        if (j > startDigits) {
+          const code = parseInt(text.slice(startDigits, j), isHex ? 16 : 10);
+          if (code === 60) afterEntity = text.charCodeAt(j) === 59 ? j + 1 : j;
         }
       }
       if (afterEntity === -1 || !isHtmlTagStartChar(text.charCodeAt(afterEntity))) continue;
       state.htmlTags++;
       if (state.htmlTags > MAX_STRUCTURED_HTML_TAGS) return false;
-      const lowerSlice = text
-        .slice(afterEntity, afterEntity + MAX_STRUCTURED_HTML_TAG_CHARS + 10)
-        .toLowerCase();
-      const closeRel = lowerSlice.search(/&(?:gt|#0*62|#x0*3e);/);
+      const slice = text.slice(afterEntity, afterEntity + MAX_STRUCTURED_HTML_TAG_CHARS + 10);
+      const closeRel = slice.search(/>|&(?:gt|#0*62|#x0*3e);?/i);
       const remaining = text.length - afterEntity;
       if (closeRel === -1 && remaining > MAX_STRUCTURED_HTML_TAG_CHARS) return false;
     }
@@ -666,8 +654,8 @@ function countNonEmptyLines(text: string): number {
 
 /**
  * Iteratively verify that extracted JSON-LD blocks stay within strict node,
- * recipe, ingredient, step, section, text, and embedded-HTML budgets before
- * handing them to `readPage` / `importPage`.
+ * recipe, ingredient, step, section, photo/reference, text, and embedded-HTML
+ * budgets before handing them to `readPage` / `importPage`.
  */
 function structuredBlocksWithinLimits(blocks: string[]): boolean {
   const counts = {
@@ -676,9 +664,13 @@ function structuredBlocksWithinLimits(blocks: string[]): boolean {
     ingredients: 0,
     steps: 0,
     sections: 0,
+    photos: 0,
+    photoRefs: 0,
     recipeTextChars: 0,
     htmlTags: 0
   };
+  const byId = new Map<string, Record<string, unknown>>();
+  const recipes: Record<string, unknown>[] = [];
 
   for (const block of blocks) {
     if (exceedsJsonDepth(block, MAX_STRUCTURED_JSON_DEPTH)) return false;
@@ -691,25 +683,30 @@ function structuredBlocksWithinLimits(blocks: string[]): boolean {
       continue;
     }
 
-    // 1. Count total JSON nodes across the whole block so huge non-Recipe
-    //    structures cannot tie up readPage.
+    // 1. Count total JSON values/entries across the whole block so huge
+    //    structures or flat objects with thousands of keys cannot tie up readPage.
     const allStack: unknown[] = [parsed];
     while (allStack.length > 0) {
       const cur = allStack.pop();
       if (Array.isArray(cur)) {
-        counts.nodes++;
+        counts.nodes += 1 + cur.length;
         if (counts.nodes > MAX_STRUCTURED_JSON_NODES) return false;
-        for (let i = cur.length - 1; i >= 0; i--) allStack.push(cur[i]);
+        for (let i = cur.length - 1; i >= 0; i--) {
+          const item = cur[i];
+          if (item !== null && typeof item === 'object') allStack.push(item);
+        }
       } else if (isPlainObject(cur)) {
-        counts.nodes++;
+        const vals = Object.values(cur);
+        counts.nodes += 1 + vals.length;
         if (counts.nodes > MAX_STRUCTURED_JSON_NODES) return false;
-        for (const val of Object.values(cur)) {
+        for (const val of vals) {
           if (val !== null && typeof val === 'object') allStack.push(val);
         }
       }
     }
 
-    // 2. Walk the exact places `readPage` searches for Recipe nodes and budget
+    // 2. Walk the exact places `readPage` searches for Recipe nodes and `@id`
+    //    entries (in identical order: `@graph` before `mainEntity`) and budget
     //    each Recipe's ingredients, steps, sections, text volume, and HTML.
     const lookStack: unknown[] = [parsed];
     while (lookStack.length > 0) {
@@ -720,12 +717,17 @@ function structuredBlocksWithinLimits(blocks: string[]): boolean {
       }
       if (!isPlainObject(cur)) continue;
 
+      if (typeof cur['@id'] === 'string' && Object.keys(cur).length > 1) {
+        byId.set(cur['@id'], cur);
+      }
+
       if (cur.mainEntity !== undefined) lookStack.push(cur.mainEntity);
       if (cur['@graph'] !== undefined) lookStack.push(cur['@graph']);
 
       if (!hasSchemaType(cur, 'Recipe')) continue;
       counts.recipes++;
       if (counts.recipes > MAX_STRUCTURED_RECIPES) return false;
+      recipes.push(cur);
 
       // Ingredients budget (including newline-split single-string lists).
       const rawIngredients = cur.recipeIngredient ?? cur.ingredients;
@@ -794,6 +796,58 @@ function structuredBlocksWithinLimits(blocks: string[]): boolean {
         } else if (isPlainObject(item)) {
           for (const val of Object.values(item)) textStack.push(val);
         }
+      }
+    }
+  }
+
+  // 3. Budget `photoOf` reference expansion across the complete cross-block
+  //    `byId` map so cross-referencing image arrays cannot multiply exponentially.
+  for (const recipe of recipes) {
+    if (recipe.image == null) continue;
+    const photoStack: Array<{ value: unknown; depth: number }> = [
+      { value: recipe.image, depth: 0 }
+    ];
+    while (photoStack.length > 0) {
+      const { value, depth } = photoStack.pop()!;
+      if (value == null) continue;
+      counts.photoRefs++;
+      if (counts.photoRefs > MAX_STRUCTURED_PHOTO_REFS) return false;
+
+      if (Array.isArray(value)) {
+        for (let i = value.length - 1; i >= 0; i--) {
+          photoStack.push({ value: value[i], depth });
+        }
+        continue;
+      }
+
+      if (isPlainObject(value)) {
+        const known = typeof value['@id'] === 'string' ? byId.get(value['@id']) : undefined;
+        const raw = value.url ?? value.contentUrl;
+        if (!raw && known && known !== value && depth < 3) {
+          photoStack.push({ value: known, depth: depth + 1 });
+          continue;
+        }
+        if (Array.isArray(raw)) {
+          photoStack.push({ value: raw, depth });
+          continue;
+        }
+        for (const dim of [value.width, value.height]) {
+          if (typeof dim === 'string') {
+            counts.recipeTextChars += dim.length;
+            if (counts.recipeTextChars > MAX_STRUCTURED_RECIPE_TEXT_CHARS) return false;
+            if (!scanEmbeddedHtml(dim, counts)) return false;
+          }
+        }
+        if (typeof raw === 'string' && raw.trim()) {
+          counts.photos++;
+          if (counts.photos > MAX_STRUCTURED_PHOTOS) return false;
+        }
+        continue;
+      }
+
+      if (typeof value === 'string' && value.trim()) {
+        counts.photos++;
+        if (counts.photos > MAX_STRUCTURED_PHOTOS) return false;
       }
     }
   }
