@@ -148,7 +148,7 @@
   {#if !looking && !found && unsure}
     <!-- Below the rest: most people who see this have never had a wallet here. -->
     <p class="note before">
-      Used a wallet here before?
+      Some relays didn't answer. Used a wallet here before?
       <button type="button" class="link" on:click={() => dispatch('again')}>Check again</button>
     </p>
   {/if}

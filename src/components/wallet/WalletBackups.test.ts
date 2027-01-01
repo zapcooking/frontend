@@ -85,13 +85,14 @@ it('a wallet made just now: no talk of relays, and a way on without a backup', a
   expect(text()).not.toMatch(/relay|No backup found|Delete backup/);
   await press('Back up to Nostr');
   expect(saves).toHaveBeenCalledTimes(1);
+  expect(text().replace(/\s+/g, ' ')).toContain('Without a backup or the recovery phrase, nobody can get your money back');
   await press('Back up later');
   expect(done).toHaveBeenCalledTimes(1);
   // Backed up: the way on is the main button.
   shown.$set({ savedNow: true });
   await settle();
   expect(text()).toContain('Saved to Nostr');
-  expect(text()).not.toContain('Back up later');
+  expect(text()).not.toMatch(/Back up later|nobody can get your money back/);
   await press('Continue');
   expect(done).toHaveBeenCalledTimes(2);
 });

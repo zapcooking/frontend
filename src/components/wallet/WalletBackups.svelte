@@ -174,6 +174,12 @@
 </section>
 
 {#if created}
+  {#if isNew && !written}
+    <p class="risk">
+      Without a backup or the recovery phrase, nobody can get your money back if you lose this device or clear
+      your browser.
+    </p>
+  {/if}
   <button
     type="button"
     class="wallet-big-btn"
@@ -229,6 +235,10 @@
   }
   .keep {
     margin-top: 0.5rem;
+  }
+  .risk {
+    margin: 0.25rem 0.25rem 0.75rem;
+    color: var(--color-text-primary);
   }
   .state.good {
     color: var(--color-success);
