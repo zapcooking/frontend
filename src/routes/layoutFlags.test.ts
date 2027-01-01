@@ -187,11 +187,11 @@ describe('PUBLIC_ASK_CHEFFY_RECIPE_ENABLED', () => {
     }
   });
 
-  it('wrangler.jsonc: false in production, true for previews', () => {
+  it('wrangler.jsonc: true in production and previews', () => {
     const src = readFileSync('wrangler.jsonc', 'utf8');
     const preview = src.indexOf('"preview"');
     const found = [...src.matchAll(/"PUBLIC_ASK_CHEFFY_RECIPE_ENABLED":\s*"(\w+)"/g)];
-    expect(found.map((m) => m[1])).toEqual(['false', 'true']);
+    expect(found.map((m) => m[1])).toEqual(['true', 'true']);
     expect(found[0].index).toBeLessThan(preview);
     expect(found[1].index).toBeGreaterThan(preview);
   });
