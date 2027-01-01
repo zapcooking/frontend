@@ -43,6 +43,7 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { createAiClient, safeErrorSummary } from '$lib/server/ai';
+import { isMembershipFlagEnabled } from '$lib/server/ai/rateLimits.server';
 import { verifyNip98 } from '$lib/nip98.server';
 import { countRequest } from '$lib/rateCounter.server';
 import { CHEFFY_TRY_AGAIN_LINE, SCAN_RATE_LIMIT_LINE } from '$lib/cheffy';
@@ -138,25 +139,46 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
     // Check membership status (any active membership). The "no pubkey"
     // 403 that used to sit here is gone: verifyNip98 above cannot succeed
     // without one, so it was unreachable rather than removed.
-    const MEMBERSHIP_ENABLED = platform?.env?.MEMBERSHIP_ENABLED || env.MEMBERSHIP_ENABLED;
-    if (MEMBERSHIP_ENABLED?.toLowerCase() === 'true') {
+    const membershipOn = isMembershipFlagEnabled(platform);
+    if (!membershipOn) {
+      if (!import.meta.env.DEV) {
+        console.error('[Zappy Scan] MEMBERSHIP_ENABLED is not true');
+        return json(
+          {
+            ok: false,
+            code: 'MEMBERSHIP_UNAVAILABLE',
+            error: "Cheffy can't check your membership right now. Please try again shortly."
+          },
+          { status: 503 }
+        );
+      }
+    } else {
       const API_SECRET = platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET;
-      if (API_SECRET) {
-        try {
-          const { hasActiveMembership } = await import('$lib/membershipApi.server');
-          const isActive = await hasActiveMembership(pubkey, API_SECRET);
-          if (!isActive) {
-            return json(
-              { ok: false, error: 'Cheffy is available to Cook+ members.' },
-              { status: 403 }
-            );
-          }
-        } catch (err) {
-          console.error('[Zappy Scan] Error checking membership:', safeErrorSummary(err));
-          // Fail open ONLY for membership-service outages. An
-          // unauthenticated caller never gets this far — the 401 above
-          // is not subject to this.
+      if (!API_SECRET) {
+        console.error('[Zappy Scan] MEMBERSHIP_ENABLED without RELAY_API_SECRET');
+        return json(
+          {
+            ok: false,
+            code: 'MEMBERSHIP_UNAVAILABLE',
+            error: "Cheffy can't check your membership right now. Please try again shortly."
+          },
+          { status: 503 }
+        );
+      }
+      try {
+        const { hasActiveMembership } = await import('$lib/membershipApi.server');
+        const isActive = await hasActiveMembership(pubkey, API_SECRET);
+        if (!isActive) {
+          return json(
+            { ok: false, error: 'Cheffy is available to Cook+ members.' },
+            { status: 403 }
+          );
         }
+      } catch (err) {
+        console.error('[Zappy Scan] Error checking membership:', safeErrorSummary(err));
+        // Fail open ONLY for membership-service outages. An
+        // unauthenticated caller never gets this far — the 401 above
+        // is not subject to this.
       }
     }
 

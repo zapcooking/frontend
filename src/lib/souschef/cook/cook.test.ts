@@ -587,4 +587,19 @@ describe('servings for the session', () => {
     expect(built.session.factor).toBe(2);
     expect(built.session.ingredients[0].display).toBe('4 lb chicken thighs, cubed');
   });
+
+  it('preserves the loaded event reference so callers can inspect its relays at tap time (Sous correction #6)', async () => {
+    const evt = {
+      ...fixtureRecipeEvent(),
+      id: '1'.repeat(64),
+      onRelays: [{ url: 'wss://pantry.zap.cooking' }]
+    };
+    const loaded = await loadRecipeForCooking(FIXTURE_A, recipeDeps(evt));
+    if (loaded.status !== 'ok') throw new Error(loaded.status);
+    expect(loaded.recipe.event).toBe(evt);
+    expect(loaded.recipe.event?.onRelays).toEqual([{ url: 'wss://pantry.zap.cooking' }]);
+    // Relay updates on the event after load remain visible through loaded.recipe.event.
+    evt.onRelays.push({ url: 'wss://relay.damus.io' });
+    expect(loaded.recipe.event?.onRelays).toHaveLength(2);
+  });
 });

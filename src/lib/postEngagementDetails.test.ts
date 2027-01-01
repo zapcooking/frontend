@@ -29,6 +29,19 @@ describe('aggregatePostEngagementEvents', () => {
     ]);
   });
 
+  it('keeps two pictures under one custom emoji name apart, and drops a muted one with its person', () => {
+    const chef = (id: string, pubkey: string, url: string) =>
+      event(id, 7, pubkey, ':chef:', [['emoji', 'chef', url]]);
+    const details = aggregatePostEngagementEvents([
+      chef('1', 'troll', 'https://i.example/theirs.png'),
+      chef('2', 'friend', 'https://i.example/mine.png')
+    ]);
+    expect(details.reactions).toHaveLength(2);
+    expect(withoutMutedPeople(details, new Set(['troll'])).reactions).toEqual([
+      { emoji: ':chef:', url: 'https://i.example/mine.png', pubkeys: ['friend'] }
+    ]);
+  });
+
   it('deduplicates reposters and relay URLs', () => {
     const details = aggregatePostEngagementEvents(
       [event('1', 6, 'alice'), event('2', 16, 'alice'), event('3', 6, 'bob')],

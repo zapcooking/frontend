@@ -71,7 +71,7 @@
     on:focusin={scrollToTopOnSearch}
   >
     <TagsSearchAutocomplete
-      placeholderString={'Search recipes, tags, or users...'}
+      placeholderString="Search recipes, tags, or people"
       action={openTag}
       onSubmitQuery={openSearch}
     />

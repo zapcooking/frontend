@@ -24,6 +24,7 @@ import {
   FEATURE_CASES,
   MARK,
   MEAL_PLAN_OUTPUT,
+  MockEoseRelaySocket,
   makeEvent,
   memberEnv,
   providerFetch,
@@ -57,6 +58,7 @@ beforeEach(() => {
   }
   fetchSpy.mockReset();
   vi.stubGlobal('fetch', fetchSpy);
+  vi.stubGlobal('WebSocket', MockEoseRelaySocket);
   mocks.verifyNip98.mockReset().mockResolvedValue({ ok: true, pubkey: MARK.pubkey });
   mocks.hasActiveMembership.mockReset().mockResolvedValue(true);
   mocks.checkMembership.mockReset().mockResolvedValue({ state: 'active', found: true });

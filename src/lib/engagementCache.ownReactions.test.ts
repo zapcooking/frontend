@@ -60,6 +60,10 @@ describe('reactionEmoji', () => {
     expect(reactionEmoji('-')).toBe('👎');
     expect(reactionEmoji(' 🔥 ')).toBe('🔥');
     expect(reactionEmoji(':custom:')).toBeNull();
+    // With its picture: another `:custom:` may be a different one.
+    expect(reactionEmoji(':custom:', [['emoji', 'custom', 'https://i.example/c.png']])).toBe(
+      ':custom: https://i.example/c.png'
+    );
   });
 });
 

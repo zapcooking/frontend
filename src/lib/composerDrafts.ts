@@ -74,18 +74,11 @@ export interface DraftMedia {
   [key: string]: unknown;
 }
 
-export interface ZapPollDraftSettings {
-  enabled: boolean;
-  minSats: number;
-  maxSats?: number;
-}
-
 export interface PollDraft {
   options: string[];
   optionImages?: (string | undefined)[];
   multiple: boolean;
   ends?: { kind: string; secs?: number; at?: number };
-  zapPoll?: ZapPollDraftSettings;
 }
 
 /** Where the relay copy is: its d-tag, kind, when it was sent, and what. */
@@ -258,8 +251,7 @@ export function contentSum(d: Pick<ComposerDraft, 'kind' | 'text' | 'media' | 'p
         d.poll.options.map(trimmed),
         !!d.poll.multiple,
         d.poll.ends || null,
-        ...(d.poll.optionImages?.some(Boolean) ? [d.poll.optionImages.map((u) => trimmed(u))] : []),
-        ...(d.poll.zapPoll?.enabled ? [d.poll.zapPoll] : [])
+        ...(d.poll.optionImages?.some(Boolean) ? [d.poll.optionImages.map((u) => trimmed(u))] : [])
       ]
     : null;
   const src = JSON.stringify([

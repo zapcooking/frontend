@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { reactionKey } from '$lib/customEmoji';
+  import EmojiGlyph from './EmojiGlyph.svelte';
   import { slide } from 'svelte/transition';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import AppWindowIcon from 'phosphor-svelte/lib/AppWindow';
@@ -177,10 +179,10 @@
               </span>
             </h3>
             <div class="reaction-list">
-              {#each details.reactions as group (group.emoji)}
+              {#each details.reactions as group (reactionKey(group.emoji, group.url))}
                 <div class="reaction-group">
                   <span class="reaction-emoji" title={`${group.pubkeys.length} reactions`}>
-                    {group.emoji}
+                    <EmojiGlyph emoji={group.emoji} url={group.url} />
                   </span>
                   <div class="people-grid">
                     {#each group.pubkeys as pubkey (pubkey)}

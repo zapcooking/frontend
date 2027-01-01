@@ -11,8 +11,8 @@
  * logs carry the HTTP status and GraphQL messages only, never the request.
  */
 
-import { POW_ORG, START_MS, isExcludedPath, type PowRepo } from './config';
-import type { PrRecord } from './types';
+import { POW_ORG, START_MS, isCountOnlyRepo, isExcludedPath, type PowRepo } from './config';
+import type { CountOnlyPrRecord, PrRecord, PublicPrRecord } from './types';
 
 const GITHUB_GRAPHQL = 'https://api.github.com/graphql';
 const PAGE_SIZE = 50;
@@ -158,14 +158,14 @@ interface FilesConnection {
 export interface PrNode {
   id: string;
   number: number;
-  title: string;
-  url: string;
+  title?: string;
+  url?: string;
   updatedAt: string;
   mergedAt: string | null;
   additions: number;
   deletions: number;
   author: { login: string } | null;
-  labels: { nodes: Array<{ name: string }> };
+  labels?: { nodes: Array<{ name: string }> };
   files: FilesConnection;
 }
 
@@ -173,6 +173,16 @@ const PR_FIELDS = `
   id number title url updatedAt mergedAt additions deletions
   author { login }
   labels(first: 20) { nodes { name } }
+`;
+
+/**
+ * Minimal fields for COUNT_ONLY_REPOS: never asks GitHub for title, url,
+ * labels, or branch refs. `number` is read only to page >100-file PRs via
+ * fetchOne() and is dropped before the record leaves this module.
+ */
+const COUNT_ONLY_PR_FIELDS = `
+  id number updatedAt mergedAt additions deletions
+  author { login }
 `;
 
 const FILES_FIELDS = `pageInfo { hasNextPage endCursor } nodes { path additions deletions }`;
@@ -188,6 +198,17 @@ query PowMergedPrs($owner: String!, $name: String!, $after: String) {
   }
 }`;
 
+const COUNT_ONLY_LIST_QUERY = `
+query PowMergedPrs($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: MERGED, first: ${PAGE_SIZE}, after: $after,
+                 orderBy: { field: UPDATED_AT, direction: DESC }) {
+      pageInfo { hasNextPage endCursor }
+      nodes { ${COUNT_ONLY_PR_FIELDS} files(first: 100) { ${FILES_FIELDS} } }
+    }
+  }
+}`;
+
 const ONE_QUERY = `
 query PowOnePr($owner: String!, $name: String!, $number: Int!, $filesAfter: String) {
   repository(owner: $owner, name: $name) {
@@ -198,7 +219,21 @@ query PowOnePr($owner: String!, $name: String!, $number: Int!, $filesAfter: Stri
   }
 }`;
 
-/** Build the stored record; `files` must be the PR's COMPLETE file list. */
+const COUNT_ONLY_ONE_QUERY = `
+query PowOnePr($owner: String!, $name: String!, $number: Int!, $filesAfter: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      ${COUNT_ONLY_PR_FIELDS}
+      files(first: 100, after: $filesAfter) { ${FILES_FIELDS} }
+    }
+  }
+}`;
+
+/**
+ * Build the stored record; `files` must be the PR's COMPLETE file list.
+ * For COUNT_ONLY_REPOS, title, url, number, labels, branch, and file paths
+ * are dropped here at record creation time.
+ */
 export function toPrRecord(repo: PowRepo, node: PrNode, files: FileNode[]): PrRecord {
   let excludedAdditions = 0;
   let excludedDeletions = 0;
@@ -208,24 +243,40 @@ export function toPrRecord(repo: PowRepo, node: PrNode, files: FileNode[]): PrRe
       excludedDeletions += f.deletions;
     }
   }
-  return {
+  const countedAdditions = Math.max(0, node.additions - excludedAdditions);
+  const countedDeletions = Math.max(0, node.deletions - excludedDeletions);
+  if (isCountOnlyRepo(repo)) {
+    const rec: CountOnlyPrRecord = {
+      id: node.id,
+      repo,
+      author: node.author?.login ?? null,
+      mergedAt: node.mergedAt!,
+      additions: node.additions,
+      deletions: node.deletions,
+      countedAdditions,
+      countedDeletions
+    };
+    return rec;
+  }
+  const rec: PublicPrRecord = {
     id: node.id,
     repo,
     number: node.number,
-    title: node.title,
-    url: node.url,
+    title: node.title ?? '',
+    url: node.url ?? '',
     author: node.author?.login ?? null,
     mergedAt: node.mergedAt!,
-    labels: node.labels.nodes.map((l) => l.name),
+    labels: node.labels?.nodes.map((l) => l.name) ?? [],
     additions: node.additions,
     deletions: node.deletions,
-    countedAdditions: Math.max(0, node.additions - excludedAdditions),
-    countedDeletions: Math.max(0, node.deletions - excludedDeletions)
+    countedAdditions,
+    countedDeletions
   };
+  return rec;
 }
 
 /**
- * One PR with every file page. Returns null if it isn't merged (PR 2's
+ * One PR with every file page. Returns null if it isn't merged (the
  * webhook can hand us a closed-unmerged PR).
  */
 export async function fetchOne(
@@ -233,15 +284,30 @@ export async function fetchOne(
   repo: PowRepo,
   number: number
 ): Promise<PrRecord | null> {
+  const countOnly = isCountOnlyRepo(repo);
+  const query = countOnly ? COUNT_ONLY_ONE_QUERY : ONE_QUERY;
   let node: PrNode | null = null;
   const files: FileNode[] = [];
   let filesAfter: string | null = null;
   do {
-    const data: { repository: { pullRequest: PrNode | null } | null } = await client.query(
-      ONE_QUERY,
-      { owner: POW_ORG, name: repo, number, filesAfter }
-    );
-    const pr = data.repository?.pullRequest;
+    let data: { repository: { pullRequest: PrNode | null } | null };
+    try {
+      data = await client.query(query, { owner: POW_ORG, name: repo, number, filesAfter });
+    } catch (e) {
+      // Never let a GraphQL error message for a private repo echo a PR number into logs.
+      if (countOnly && e instanceof GithubError) {
+        throw new GithubError(`GitHub GraphQL error for ${repo}`, e.refusal);
+      }
+      throw e;
+    }
+    if (!data.repository) {
+      throw new GithubError(`repository ${repo} not visible to token`, {
+        kind: 'auth',
+        label: 'graphql_not_found',
+        retryAtMs: null
+      });
+    }
+    const pr = data.repository.pullRequest;
     if (!pr) return null;
     node ??= pr;
     files.push(...pr.files.nodes);
@@ -339,6 +405,8 @@ export async function syncRepo(
   const stopBeforeMs = state.cursor ? Date.parse(state.cursor) : START_MS;
   let sweepTop = state.pending?.sweepTop ?? null;
 
+  const listQuery = isCountOnlyRepo(repo) ? COUNT_ONLY_LIST_QUERY : LIST_QUERY;
+
   for (let pages = 0; pages < pageBudget; pages++) {
     if (pastDeadline()) return stopped(true);
     const after = current.pending?.after ?? null;
@@ -346,7 +414,7 @@ export async function syncRepo(
       repository: {
         pullRequests: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: PrNode[] };
       } | null;
-    } = await client.query(LIST_QUERY, { owner: POW_ORG, name: repo, after });
+    } = await client.query(listQuery, { owner: POW_ORG, name: repo, after });
     if (!data.repository) {
       throw new GithubError(`repository ${repo} not visible to token`, {
         kind: 'auth',

@@ -60,7 +60,7 @@
     <div class="leading-normal {nested ? 'text-[14px]' : 'text-[15px]'}">
       <SensitiveCover event={{ tags: post.tags }}>
         <!-- Nothing it links to is looked up until it is out: it may still be stopped. -->
-        <NoteContent content={post.content} quiet={post.state !== 'sent'} />
+        <NoteContent content={post.content} emojiTags={post.tags} quiet={post.state !== 'sent'} />
         {#each options(post) as option}
           <div class="sending-option">{option}</div>
         {/each}

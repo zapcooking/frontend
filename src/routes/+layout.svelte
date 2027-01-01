@@ -89,7 +89,7 @@
   import UserSidePanel from '../components/UserSidePanel.svelte';
   import MobileNavDrawer from '../components/MobileNavDrawer.svelte';
   import MobileSearchOverlay from '../components/MobileSearchOverlay.svelte';
-  import { cheffyOpen, closeCheffy } from '$lib/stores/cheffyChat';
+  import { cheffyOpen, closeCheffy, syncCheffyRecipeRoute } from '$lib/stores/cheffyChat';
   // Import platform detection to initialize early
   import { detectPlatform } from '$lib/platform';
   // Startup coordination — defer non-critical services until feed renders
@@ -109,6 +109,7 @@
   import { keepersFlag } from '$lib/stores/keepers';
   import { cookingSyncFlag } from '$lib/cookingSync/flag';
   import { tasteTestFlag } from '$lib/tasteTest/state';
+  import { askCheffyRecipeFlag } from '$lib/cheffyRecipeFlag';
   import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
   import { kitchenPagesFlag } from '$lib/stores/kitchenPages';
   import { blockedEventIds } from '$lib/blockedAccounts';
@@ -340,6 +341,11 @@
   $: dinnerChangesFlag.set(data?.dinnerChangesEnabled === 'true');
   // Taste Test: off unless PUBLIC_TASTE_TEST_ENABLED is 'true'.
   $: tasteTestFlag.set(data?.tasteTestEnabled === 'true');
+  // Ask Cheffy about this recipe: off unless PUBLIC_ASK_CHEFFY_RECIPE_ENABLED is 'true'.
+  $: askCheffyRecipeFlag.set(data?.askCheffyRecipeEnabled === 'true');
+  // Drop an attached recipe as soon as the cook leaves it (keeping it while
+  // moving between a recipe and its own Sous Chef cooking page).
+  $: if (browser && $page?.url) syncCheffyRecipeRoute($page.url);
   // Cooks' public pages: off unless KITCHEN_PAGES_ENABLED is 'true'.
   $: kitchenPagesFlag.set(data?.kitchenPagesEnabled === true);
 
@@ -517,12 +523,14 @@
         authState = state;
         landingAuthState.set({ state, initial: false });
         syncSignedIn(state);
-        if (state.isAuthenticated) lockedVaultPubkey.set(null);
 
-        // Sync with legacy userPublickey store for compatibility
+        // Sync with legacy userPublickey store BEFORE clearing lockedVaultPubkey
+        // so store subscribers never observe a transient state where both are
+        // empty during passkey unlock.
         const isAuthenticatedNow = Boolean(state.isAuthenticated && state.publicKey);
         if (isAuthenticatedNow) {
           userPublickey.set(state.publicKey);
+          lockedVaultPubkey.set(null);
           // Synchronously answer "does this account obviously have a
           // wallet?" so the sidebar card never flashes "Set up a Wallet"
           // while the deferred restore check / envelope decryption are
@@ -554,6 +562,7 @@
           // prompt NIP-07 users for one decrypt.
           setTimeout(() => void autoRestoreWalletAtLogin(state.publicKey), 2500);
         } else {
+          if (state.isAuthenticated) lockedVaultPubkey.set(null);
           // A settled unauthenticated state must never keep a pubkey around
           // (locked vault, failed NIP-07 restore): clear it before the
           // transition guard below. The isLoading ping while a NIP-07 or

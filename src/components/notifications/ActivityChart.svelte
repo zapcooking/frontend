@@ -38,7 +38,7 @@
   const COLORS: Record<ActivitySeriesKey, string> = {
     zaps: '#f59e0b',
     replies: '#3b82f6',
-    mentions: '#a855f7',
+    mentions: '#0d9488',
     reactions: '#ef4444'
   };
   const GLYPHS = {

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { reactionKey, reactionOf } from '$lib/customEmoji';
+  import EmojiGlyph from '../EmojiGlyph.svelte';
   import { onMount } from 'svelte';
   import { ndk, userPublickey } from '$lib/nostr';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
@@ -41,7 +43,7 @@
   });
 
   $: hasUserReacted = $store.reactions.userReactions.size > 0;
-  $: userEmoji = hasUserReacted ? Array.from($store.reactions.userReactions)[0] : null;
+  $: userEmoji = hasUserReacted ? reactionOf(Array.from($store.reactions.userReactions)[0]) : null;
 
   async function handleClick() {
     if (!canPublishReaction($ndk, $userPublickey)) {
@@ -55,7 +57,7 @@
     showPicker = !showPicker;
   }
 
-  async function handleReaction(emoji: string) {
+  async function handleReaction(emoji: string, custom?: { url: string; set?: string }) {
     showPicker = false;
     showFullPicker = false;
 
@@ -66,7 +68,8 @@
       return;
     }
 
-    const wasReacted = $store.reactions.userReactions.has(emoji);
+    const key = reactionKey(emoji, custom?.url);
+    const wasReacted = $store.reactions.userReactions.has(key);
 
     if (!wasReacted) {
       // Register the pending reaction with engagementCache BEFORE the
@@ -77,22 +80,22 @@
       // leaving only the optimistic +1 that happens below. Without this
       // pre-registration the echo double-counts. Matches the pattern
       // already used by ReactionPills.svelte.
-      trackOptimisticReaction(event.id, emoji, $userPublickey);
+      trackOptimisticReaction(event.id, key, $userPublickey);
 
       // Optimistic update
       store.update((s) => {
         const updated = { ...s };
-        updated.reactions.userReactions.add(emoji);
+        updated.reactions.userReactions.add(key);
         updated.reactions.count++;
         updated.reactions.userReacted = true;
 
-        const existingGroup = updated.reactions.groups.find((g) => g.emoji === emoji);
+        const existingGroup = updated.reactions.groups.find((g) => reactionKey(g.emoji, g.url) === key);
         if (existingGroup) {
           existingGroup.count++;
           existingGroup.userReacted = true;
         } else {
           updated.reactions.groups = [
-            { emoji, count: 1, userReacted: true },
+            { emoji, count: 1, userReacted: true, url: custom?.url },
             ...updated.reactions.groups
           ];
         }
@@ -104,6 +107,7 @@
         ndk: $ndk,
         targetEvent: event,
         emoji,
+        custom,
         targetType
       });
 
@@ -116,19 +120,19 @@
       } else {
         // Publish failed — clear the optimistic tracking so a retry can
         // re-register cleanly, and roll back the optimistic store update.
-        clearOptimisticReaction(event.id, emoji, $userPublickey);
+        clearOptimisticReaction(event.id, key, $userPublickey);
 
         store.update((s) => {
           const updated = { ...s };
-          updated.reactions.userReactions.delete(emoji);
+          updated.reactions.userReactions.delete(key);
           updated.reactions.count--;
 
-          const group = updated.reactions.groups.find((g) => g.emoji === emoji);
+          const group = updated.reactions.groups.find((g) => reactionKey(g.emoji, g.url) === key);
           if (group) {
             group.count--;
             group.userReacted = false;
             if (group.count === 0) {
-              updated.reactions.groups = updated.reactions.groups.filter((g) => g.emoji !== emoji);
+              updated.reactions.groups = updated.reactions.groups.filter((g) => reactionKey(g.emoji, g.url) !== key);
             }
           }
 
@@ -148,7 +152,10 @@
   title="Add reaction"
 >
   {#if hasUserReacted && userEmoji}
-    <span class={compact ? 'text-lg' : 'text-xl'}>{userEmoji}</span>
+    <span class={compact ? 'text-lg' : 'text-xl'}><EmojiGlyph
+        emoji={userEmoji.emoji}
+        url={userEmoji.url}
+      /></span>
   {:else}
     <HeartIcon size={20} weight="regular" class="text-caption" />
   {/if}
@@ -162,7 +169,7 @@
   <EmojiReactionPicker
     anchorEl={buttonEl}
     userReactions={$store.reactions.userReactions}
-    on:select={(e) => handleReaction(e.detail.emoji)}
+    on:select={(e) => handleReaction(e.detail.emoji, e.detail.custom)}
     on:openFullPicker={() => {
       showPicker = false;
       showFullPicker = true;
@@ -176,7 +183,7 @@
   <FullEmojiPicker
     open={showFullPicker}
     anchorEl={buttonEl}
-    on:select={(e) => handleReaction(e.detail.emoji)}
+    on:select={(e) => handleReaction(e.detail.emoji, e.detail.custom)}
     on:close={() => (showFullPicker = false)}
   />
 {/if}

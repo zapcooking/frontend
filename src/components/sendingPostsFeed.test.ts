@@ -95,3 +95,10 @@ it('looks nothing up until the post is out, then shows it all', async () => {
   const all = [...document.querySelectorAll<HTMLElement>('article [data-loads]')].map((e) => e.dataset.loads).join(' ');
   for (const part of ['mid.example', 'own.example', 'c.jpg', 'd.mp4', quoted]) expect(all).toContain(part);
 });
+
+it('shows a custom emoji in it as its picture', () => {
+  const url = 'https://i.example/soup.png';
+  add('Dinner :soup:', { tags: [['emoji', 'soup', url]] });
+  show();
+  expect(document.querySelector<HTMLImageElement>('article img.custom-emoji')!.src).toBe(url);
+});

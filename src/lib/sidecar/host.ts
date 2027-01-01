@@ -28,6 +28,7 @@ import { resolveProfileByPubkey } from '$lib/profileResolver';
 import { eventForCard, revealedPosts } from '$lib/contentWarning';
 import { showToast } from '$lib/toast';
 import { getAuthManager } from '$lib/authManager';
+import { isSecretKeyInput } from '$lib/nip19Input';
 import './sidecar-globals.js';
 
 type SignedEvent = Record<string, unknown>;
@@ -192,7 +193,8 @@ const coreProfiles = new Map<string, CoreProfile>();
  * reaches the network through window.fetch, so while a composer is open
  * its GIF requests are rerouted here and sent with no key; the proxy
  * passes the upstream body and status through, so the core reads them
- * unchanged. Counted, so nested mounts install it once.
+ * unchanged. A search term that holds a secret key is answered here with an
+ * empty result and never requested. Counted, so nested mounts install it once.
  */
 const CORE_GIF_API = 'https://gifs.nostr.build/api/v1/';
 const GIF_PROXY: Record<string, string> = { search: '/api/gif-search', suggest: '/api/gif-suggest' };
@@ -211,6 +213,11 @@ export function routeGifSearchThroughApp(): () => void {
         const q = rest.indexOf('?');
         const path = GIF_PROXY[q < 0 ? rest : rest.slice(0, q)];
         if (path) {
+          const term = q < 0 ? '' : new URLSearchParams(rest.slice(q)).get('q');
+          if (isSecretKeyInput(term || '')) {
+            const none = { items: [], terms: [], count: 0, offset: 0 };
+            return Promise.resolve(new Response(JSON.stringify(none)));
+          }
           return original.call(window, path + (q < 0 ? '' : rest.slice(q)), {
             headers: { Accept: 'application/json' },
             credentials: 'same-origin',

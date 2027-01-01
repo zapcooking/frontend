@@ -23,6 +23,7 @@ import {
   type AiClient,
   type AiMessage
 } from '$lib/server/ai';
+import { isMembershipFlagEnabled } from '$lib/server/ai/rateLimits.server';
 import { CHEFFY_VOICE_BLOCK } from '$lib/cheffyPrompt.server';
 import { DAY_KEYS, SLOT_KEYS, type MealPlanDayKey } from '$lib/mealplan/schema';
 import {
@@ -301,24 +302,45 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
     }
     const pubkey = verification.pubkey;
 
-    const MEMBERSHIP_ENABLED = platform?.env?.MEMBERSHIP_ENABLED || env.MEMBERSHIP_ENABLED;
-    if (MEMBERSHIP_ENABLED?.toLowerCase() === 'true') {
+    const membershipOn = isMembershipFlagEnabled(platform);
+    if (!membershipOn) {
+      if (!import.meta.env.DEV) {
+        console.error('[Cheffy meal-plan] MEMBERSHIP_ENABLED is not true');
+        return json(
+          {
+            ok: false,
+            code: 'MEMBERSHIP_UNAVAILABLE',
+            error: "Cheffy can't check your membership right now. Please try again shortly."
+          },
+          { status: 503 }
+        );
+      }
+    } else {
       const API_SECRET = platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET;
-      if (API_SECRET) {
-        try {
-          const { hasActiveMembership } = await import('$lib/membershipApi.server');
-          const isActive = await hasActiveMembership(pubkey, API_SECRET);
-          if (!isActive) {
-            return json(
-              { ok: false, error: 'Cheffy is available to Cook+ members.', code: 'NOT_MEMBER' },
-              { status: 403 }
-            );
-          }
-        } catch (err) {
-          console.error('[Cheffy meal-plan] Error checking membership:', safeErrorSummary(err));
-          // Fail open for membership-service outages, matching Cheffy chat/scan.
-          // Unauthenticated callers never get this far (401 above).
+      if (!API_SECRET) {
+        console.error('[Cheffy meal-plan] MEMBERSHIP_ENABLED without RELAY_API_SECRET');
+        return json(
+          {
+            ok: false,
+            code: 'MEMBERSHIP_UNAVAILABLE',
+            error: "Cheffy can't check your membership right now. Please try again shortly."
+          },
+          { status: 503 }
+        );
+      }
+      try {
+        const { hasActiveMembership } = await import('$lib/membershipApi.server');
+        const isActive = await hasActiveMembership(pubkey, API_SECRET);
+        if (!isActive) {
+          return json(
+            { ok: false, error: 'Cheffy is available to Cook+ members.', code: 'NOT_MEMBER' },
+            { status: 403 }
+          );
         }
+      } catch (err) {
+        console.error('[Cheffy meal-plan] Error checking membership:', safeErrorSummary(err));
+        // Fail open for membership-service outages, matching Cheffy chat/scan.
+        // Unauthenticated callers never get this far (401 above).
       }
     }
 

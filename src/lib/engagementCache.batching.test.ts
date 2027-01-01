@@ -736,6 +736,28 @@ describe('people the reader muted', () => {
     obs.unsub();
   });
 
+  it('never lend their picture to someone else who used the same custom emoji name', async () => {
+    const chef = (id: string, pubkey: string, url: string) => ({
+      ...reaction(id, pubkey, ':chef:'),
+      tags: [...reaction(id, pubkey).tags, ['emoji', 'chef', url]]
+    });
+    const theirs = 'https://i.example/theirs.png';
+    const mine = 'https://i.example/mine.png';
+    const shown = (id: string) =>
+      get(getEngagementStore(id)).reactions.groups.map(({ emoji, url, count }) => [emoji, url, count]);
+
+    // Two pictures under one name are two reactions, whoever came first.
+    const later = 'emoji-muted-later';
+    await load(later, [chef(later, 'troll', theirs), chef(later, 'friend', mine)]);
+    expect(shown(later).sort()).toEqual([[':chef:', mine, 1], [':chef:', theirs, 1]]);
+    mutedAuthors.set(new Set(['troll']));
+    expect(shown(later)).toEqual([[':chef:', mine, 1]]);
+
+    const before = 'emoji-muted-before';
+    await load(before, [chef(before, 'troll', theirs), chef(before, 'friend', mine)]);
+    expect(shown(before)).toEqual([[':chef:', mine, 1]]);
+  });
+
   it('are taken off once after a refresh counts the note again', async () => {
     const id = 'muted-refresh';
     const obs = observe(id);

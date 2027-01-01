@@ -9,6 +9,8 @@
 
   export let parts: IngredientPart[] = [];
   export let recipeId: string;
+  /** Active multiplier (exposed for bind:scale so Recipe.svelte syncs live with Cheffy). */
+  export let scale = 1;
 
   // Presets a home cook actually reaches for — half, original, double, triple.
   const SCALE_PRESETS: Array<{ value: number; label: string }> = [
@@ -23,10 +25,29 @@
   const SCALE_KEY = 'recipe_ingredients_scale:';
 
   let checked: Set<number> = new Set();
-  let scale = 1;
+  let lastLoadedRecipeId = '';
 
   $: checkedStorageKey = `${CHECKED_KEY}${recipeId}`;
   $: scaleStorageKey = `${SCALE_KEY}${recipeId}`;
+  $: if (browser && recipeId && recipeId !== lastLoadedRecipeId) {
+    lastLoadedRecipeId = recipeId;
+    checked = new Set();
+    scale = 1;
+    try {
+      const storedChecked = localStorage.getItem(checkedStorageKey);
+      if (storedChecked) {
+        const indices = JSON.parse(storedChecked) as number[];
+        checked = new Set(indices);
+      }
+      const storedScale = localStorage.getItem(scaleStorageKey);
+      if (storedScale) {
+        const n = parseFloat(storedScale);
+        if (Number.isFinite(n) && n > 0) scale = n;
+      }
+    } catch {
+      // ignore corrupt entries
+    }
+  }
   $: items = parts.flatMap((part) => part.items);
   /** Place of each part's first ingredient among all of them. */
   $: starts = parts.map((_, i) => parts.slice(0, i).reduce((n, part) => n + part.items.length, 0));
@@ -41,21 +62,6 @@
   onMount(() => {
     if (browser && $userPublickey && !$pantryInitialized) {
       pantryStore.load();
-    }
-    if (!browser || !recipeId) return;
-    try {
-      const storedChecked = localStorage.getItem(checkedStorageKey);
-      if (storedChecked) {
-        const indices = JSON.parse(storedChecked) as number[];
-        checked = new Set(indices);
-      }
-      const storedScale = localStorage.getItem(scaleStorageKey);
-      if (storedScale) {
-        const n = parseFloat(storedScale);
-        if (Number.isFinite(n) && n > 0) scale = n;
-      }
-    } catch {
-      // ignore corrupt entries
     }
   });
 

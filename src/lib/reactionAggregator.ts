@@ -1,4 +1,5 @@
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
+import { reactionKey, reactionOf, reactionUrl } from './customEmoji';
 import type { AggregatedReactions, ReactionGroup } from './types/reactions';
 
 /**
@@ -11,14 +12,13 @@ function isCustomEmojiShortcode(content: string): boolean {
 /**
  * Normalize reaction content to a display emoji
  * '+' and empty strings become ❤️ (legacy support)
- * Custom emoji shortcodes return null (filtered out)
+ * A custom emoji's shortcode returns null when the event has no picture for it
  * All other content passes through as-is
  */
-export function normalizeReactionContent(content: string): string | null {
+export function normalizeReactionContent(content: string, tags?: string[][]): string | null {
   const trimmed = content.trim();
   if (trimmed === '+' || trimmed === '') return '❤️';
-  // Filter out custom emoji shortcodes we can't render
-  if (isCustomEmojiShortcode(trimmed)) return null;
+  if (isCustomEmojiShortcode(trimmed) && !reactionUrl(trimmed, tags)) return null;
   return trimmed;
 }
 
@@ -42,10 +42,11 @@ export function aggregateReactions(
     if (!event.id || processedIds.has(event.id)) continue;
     processedIds.add(event.id);
 
-    const emoji = normalizeReactionContent(event.content);
+    const content = normalizeReactionContent(event.content, event.tags);
 
     // Skip custom emojis we can't render
-    if (emoji === null) continue;
+    if (content === null) continue;
+    const emoji = reactionKey(content, reactionUrl(content, event.tags));
 
     // Only count one reaction per user per emoji
     const pairKey = `${event.pubkey}:${emoji}`;
@@ -53,7 +54,10 @@ export function aggregateReactions(
     seenPubkeyEmoji.add(pairKey);
 
     // Get or create the count entry
-    const entry = emojiCounts.get(emoji) || { count: 0, userReacted: false };
+    const entry = emojiCounts.get(emoji) || {
+      count: 0,
+      userReacted: false
+    };
     entry.count++;
 
     // Track if current user made this reaction
@@ -68,7 +72,7 @@ export function aggregateReactions(
   // Convert to sorted array (by count, descending)
   const groups: ReactionGroup[] = Array.from(emojiCounts.entries())
     .map(([emoji, data]) => ({
-      emoji,
+      ...reactionOf(emoji),
       count: data.count,
       userReacted: data.userReacted
     }))

@@ -30,6 +30,7 @@
   import CustomName from '../../components/CustomName.svelte';
   import NoteContent from '../../components/NoteContent.svelte';
   import PollDisplay from '../../components/PollDisplay.svelte';
+  import ZapPollDisplay from '../../components/ZapPollDisplay.svelte';
   import NoteActionBar from '../../components/NoteActionBar.svelte';
   import NoteReactionPills from '../../components/NoteReactionPills.svelte';
   import ThreadRow from '../../components/comments/ThreadRow.svelte';
@@ -1082,6 +1083,8 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
                     </div>
                     {#if parentNote.kind === 1068}
                       <PollDisplay event={parentNote} />
+                    {:else if parentNote.kind === 6969}
+                      <ZapPollDisplay event={parentNote} />
                     {:else}
                       <a
                         href="{eventPath(parentNote)}"
@@ -1089,7 +1092,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
                         style="color: var(--color-text-secondary)"
                       >
                         <SensitiveCover event={parentNote}>
-                          <NoteContent content={parentNote.content} showNostrEmbeds={false} />
+                          <NoteContent content={parentNote.content} emojiTags={parentNote.tags} showNostrEmbeds={false} />
                         </SensitiveCover>
                       </a>
                     {/if}
@@ -1185,6 +1188,8 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
       <div class="text-[17px] leading-normal mb-2" style="color: var(--color-text-primary)">
         {#if event.kind === 1068}
           <PollDisplay {event} />
+        {:else if event.kind === 6969}
+          <ZapPollDisplay {event} />
         {:else if isVideoEvent}
           <!-- NIP-71 video: title, content, hashtag chips, player —
                the same order the reference client (Jumble) renders. -->

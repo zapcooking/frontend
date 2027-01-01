@@ -1,5 +1,5 @@
 {
-  "_comment": "rollup.test.ts fixture. Annotations: fe-8 = 23:59:59 ET Dec 31 (UTC Jan 1, before START: dropped); fe-7 = exactly 00:00 ET Jan 1 (START is inclusive); ios-1 = 23:30 ET Jan 14 (UTC Jan 15); fe-6 = Jan 31 ET (UTC Feb 1, month boundary); an-2 = 23:30 EST Mar 7 (UTC Mar 8, DST starts Mar 8); an-3 = 00:30 EDT Mar 9 (a fixed -05:00 offset would say Mar 8); Jan 13 is the gap between the Jan 10-12 and Jan 14-17 runs; mr-9 (repo not allowlisted), fe-0 (before START) and the duplicate fe-1 must be dropped.",
+  "_comment": "rollup.test.ts fixture. Annotations: fe-8 = 23:59:59 ET Dec 31 (UTC Jan 1, before START: dropped); fe-7 = exactly 00:00 ET Jan 1 (START is inclusive); ios-1 = 23:30 ET Jan 14 (UTC Jan 15); fe-6 = Jan 31 ET (UTC Feb 1, month boundary); an-2 = 23:30 EST Mar 7 (UTC Mar 8, DST starts Mar 8); an-3 = 00:30 EDT Mar 9 (a fixed -05:00 offset would say Mar 8); Jan 13 is the gap between the Jan 10-12 and Jan 14-17 runs; so-9 (repo not allowlisted), fe-0 (before START) and the duplicate fe-1 must be dropped.",
   "records": [
     {
       "id": "fe-8",
@@ -186,11 +186,11 @@
       "countedDeletions": 9
     },
     {
-      "id": "mr-9",
-      "repo": "member-relay",
+      "id": "so-9",
+      "repo": "secret-ops",
       "number": 9,
-      "title": "PR mr-9",
-      "url": "https://github.com/zapcooking/member-relay/pull/9",
+      "title": "PR so-9",
+      "url": "https://github.com/zapcooking/secret-ops/pull/9",
       "author": "dmnyc",
       "mergedAt": "2026-03-10T15:00:00Z",
       "labels": [],

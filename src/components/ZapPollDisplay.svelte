@@ -6,9 +6,6 @@
   import SensitiveCover from './SensitiveCover.svelte';
   import CustomAvatar from './CustomAvatar.svelte';
   import CustomName from './CustomName.svelte';
-  import ZapModal from './ZapModal.svelte';
-  import { isSelfZap } from '$lib/zapOffer';
-  import ZapIcon from './icons/ZapIcon.svelte';
   import { formatDistanceToNow } from 'date-fns';
   import {
     parseZapPollFromEvent,
@@ -30,27 +27,17 @@
   };
   let zapPollHandle: ZapPollHandle | null = null;
   let unsubResults: (() => void) | null = null;
-  let voted = false;
   let expandedOption: string | null = null;
 
-  // Zap modal state
-  let zapModalOpen = false;
-  let zapVoteOptionId: string | null = null;
-  let zapVoteOptionLabel: string | null = null;
-
   $: expired = pollData ? isPollExpired(pollData.closedAt) : false;
-  $: userVoted = $userPublickey ? results.voters.has($userPublickey) : false;
-  // A vote is a zap to the poll's author, who sees the results instead.
-  $: isOwn = isSelfZap(event.pubkey, $userPublickey);
-  $: displayResults = userVoted || expired || voted || !$userPublickey || isOwn;
   $: maxSats = pollData
     ? Math.max(...pollData.options.map(o => results.satsByOption.get(o.id) || 0), 0)
     : 0;
-  $: endDateText = pollData?.closedAt
-    ? expired
+  // Zap polls can no longer be voted on here, so one that is still open says that instead of when it ends.
+  $: statusText =
+    expired && pollData?.closedAt
       ? `Ended ${formatDistanceToNow(new Date(pollData.closedAt * 1000), { addSuffix: true })}`
-      : `Ends ${formatDistanceToNow(new Date(pollData.closedAt * 1000), { addSuffix: true })}`
-    : '';
+      : 'Voting is off';
 
   onMount(() => {
     pollData = parseZapPollFromEvent(event);
@@ -65,24 +52,10 @@
     if (zapPollHandle) zapPollHandle.cleanup();
   });
 
-  function handleZapVote(option: { id: string; label: string }) {
-    if (!$userPublickey || expired) return;
-    zapVoteOptionId = option.id;
-    zapVoteOptionLabel = option.label;
-    zapModalOpen = true;
-  }
-
-  function handleZapComplete(e: CustomEvent<{ amount: number; pollOptionId?: string }>) {
-    if (e.detail.pollOptionId && zapPollHandle && $userPublickey) {
-      zapPollHandle.addLocalZap(e.detail.pollOptionId, e.detail.amount, $userPublickey);
-    }
-    voted = true;
-    zapModalOpen = false;
-  }
-
-  function getVotersForOption(optionId: string): string[] {
+  // Takes the votes, so that the lists are drawn again when they arrive.
+  function getVotersForOption(votesByPubkey: ZapPollResults['votesByPubkey'], optionId: string): string[] {
     const pubkeys: string[] = [];
-    for (const [pubkey, votes] of results.votesByPubkey) {
+    for (const [pubkey, votes] of votesByPubkey) {
       if (votes.some(v => v.optionId === optionId)) pubkeys.push(pubkey);
     }
     return pubkeys;
@@ -112,54 +85,40 @@
       {@const sats = results.satsByOption.get(option.id) || 0}
       {@const pct = results.totalSats === 0 ? 0 : Math.round((sats / results.totalSats) * 100)}
       {@const isUserChoice = results.votesByPubkey.get($userPublickey || '')?.some(v => v.optionId === option.id) || false}
-      {@const isWinner = displayResults && sats > 0 && sats === maxSats}
-
-      {#if displayResults}
-        {@const voters = getVotersForOption(option.id)}
-        {@const isExpanded = expandedOption === option.id}
-        <div>
-          <button
-            class="zp-row zp-row-result"
-            class:zp-row-user={isUserChoice}
-            class:zp-row-winner={isWinner}
-            class:zp-row-expanded={isExpanded}
-            on:click={() => voters.length > 0 && toggleVoterList(option.id)}
-            disabled={voters.length === 0}
-          >
-            <div class="zp-row-fill" style="width: {pct}%"></div>
-            <span class="zp-row-label">
-              {option.label}
-              {#if isUserChoice}
-                <svg class="zp-row-check" viewBox="0 0 12 12" fill="none">
-                  <path d="M2.5 6L5 8.5L9.5 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-              {/if}
-            </span>
-            <span class="zp-row-sats">{formatSats(sats)} sats</span>
-          </button>
-          {#if isExpanded && voters.length > 0}
-            <div class="zp-voters">
-              {#each voters as pubkey (pubkey)}
-                <a href="/user/{pubkey}" class="zp-voter">
-                  <CustomAvatar pubkey={pubkey} size={24} />
-                  <CustomName {pubkey} className="zp-voter-name" />
-                </a>
-              {/each}
-            </div>
-          {/if}
-        </div>
-      {:else}
+      {@const isWinner = sats > 0 && sats === maxSats}
+      {@const voters = getVotersForOption(results.votesByPubkey, option.id)}
+      {@const isExpanded = expandedOption === option.id}
+      <div>
         <button
-          class="zp-row"
-          on:click={() => handleZapVote(option)}
-          disabled={expired}
+          class="zp-row zp-row-result"
+          class:zp-row-user={isUserChoice}
+          class:zp-row-winner={isWinner}
+          class:zp-row-expanded={isExpanded}
+          on:click={() => voters.length > 0 && toggleVoterList(option.id)}
+          disabled={voters.length === 0}
         >
+          <div class="zp-row-fill" style="width: {pct}%"></div>
           <span class="zp-row-label">
             {option.label}
-            <ZapIcon size={14} weight="fill" class="zp-zap-icon" />
+            {#if isUserChoice}
+              <svg class="zp-row-check" viewBox="0 0 12 12" fill="none">
+                <path d="M2.5 6L5 8.5L9.5 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            {/if}
           </span>
+          <span class="zp-row-sats">{formatSats(sats)} sats</span>
         </button>
-      {/if}
+        {#if isExpanded && voters.length > 0}
+          <div class="zp-voters">
+            {#each voters as pubkey (pubkey)}
+              <a href="/user/{pubkey}" class="zp-voter">
+                <CustomAvatar pubkey={pubkey} size={24} />
+                <CustomName {pubkey} className="zp-voter-name" />
+              </a>
+            {/each}
+          </div>
+        {/if}
+      </div>
     {/each}
   </div>
 
@@ -169,32 +128,12 @@
       {formatSats(results.totalSats)} sats
       <span class="zp-meta-dot">&middot;</span>
       {results.totalVoters} voter{results.totalVoters !== 1 ? 's' : ''}
-      {#if endDateText}
-        <span class="zp-meta-dot">&middot;</span>
-        <span class:zp-meta-expired={expired}>{endDateText}</span>
-      {/if}
+      <span class="zp-meta-dot">&middot;</span>
+      <span class:zp-meta-expired={expired}>{statusText}</span>
       <span class="zp-meta-dot">&middot;</span>
       <span class="zp-meta-zap">⚡ Zap Poll</span>
     </span>
-    <div class="zp-footer-actions">
-      {#if pollData.valueMinimum}
-        <span class="zp-meta">min {pollData.valueMinimum} sats</span>
-      {/if}
-    </div>
   </div>
-
-  {#if zapModalOpen && pollData}
-    <ZapModal
-      bind:open={zapModalOpen}
-      event={event}
-      pollOptionId={zapVoteOptionId ?? undefined}
-      pollOptionLabel={zapVoteOptionLabel ?? undefined}
-      pollMinSats={pollData.valueMinimum}
-      pollMaxSats={pollData.valueMaximum}
-      pollEventKind={6969}
-      on:zap-complete={handleZapComplete}
-    />
-  {/if}
 {/if}
 </SensitiveCover>
 
@@ -238,11 +177,6 @@
   button.zp-row:hover:not(:disabled) {
     border-color: #facc15;
     background: rgba(250, 204, 21, 0.04);
-  }
-
-  button.zp-row:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
   }
 
   .zp-row-result:not(:disabled) {
@@ -306,11 +240,6 @@
     font-size: 0.8125rem;
     font-weight: 600;
     color: var(--color-caption);
-  }
-
-  :global(.zp-zap-icon) {
-    color: var(--color-warning);
-    flex-shrink: 0;
   }
 
   /* Voter list */
@@ -377,13 +306,6 @@
   .zp-meta-zap {
     color: var(--color-warning);
     font-weight: 600;
-  }
-
-  .zp-footer-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.625rem;
-    flex-shrink: 0;
   }
 
   @keyframes fillGrow {

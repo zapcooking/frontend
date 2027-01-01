@@ -194,9 +194,7 @@ describe('create-portal-session — identity gate', () => {
     expect(touchedStripe()).toBe(false);
   });
 
-  it('still rejects the pubkey-less body that handleManageSubscription sends', async () => {
-    // membership/+page.svelte:286 posts {sessionId, returnUrl} and has never
-    // worked. Pinned as unchanged by this PR, not fixed by it.
+  it('rejects a body with a session id but no pubkey', async () => {
     const response = await post(JSON.stringify({ sessionId: 'cs_1', returnUrl: '/membership' }));
 
     expect(response.status).toBe(400);

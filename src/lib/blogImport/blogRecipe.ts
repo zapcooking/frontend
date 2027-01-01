@@ -188,11 +188,23 @@ export function dateOf(value: unknown, now = Date.now()): number | null {
   return at > 0 && at <= now ? Math.floor(at / 1000) : null;
 }
 
+const MAX_PHOTO_REFS = 200;
+const MAX_PHOTOS = 50;
+
 /** The largest photo given for the recipe. */
 function photoOf(value: unknown, page: BlogPage, pageUrl: string): string {
   const photos: { url: string; size: number; base: string }[] = [];
+  let visits = 0;
   const add = (x: unknown, depth = 0) => {
-    if (Array.isArray(x)) return x.forEach((y) => add(y, depth));
+    if (visits >= MAX_PHOTO_REFS || photos.length >= MAX_PHOTOS) return;
+    visits++;
+    if (Array.isArray(x)) {
+      for (const y of x) {
+        if (visits >= MAX_PHOTO_REFS || photos.length >= MAX_PHOTOS) return;
+        add(y, depth);
+      }
+      return;
+    }
     let width = 0;
     let height = 0;
     let raw: unknown = x;
@@ -223,8 +235,8 @@ function photoOf(value: unknown, page: BlogPage, pageUrl: string): string {
   };
   add(value);
   // With no size, it's the original if there are smaller copies of it.
-  for (const p of photos)
-    if (!p.size && photos.some((o) => o.size && o.base === p.base)) p.size = Infinity;
+  const sizedBases = new Set(photos.filter((p) => p.size).map((p) => p.base));
+  for (const p of photos) if (!p.size && sizedBases.has(p.base)) p.size = Infinity;
   // The first one wins a tie, and when no sizes are known.
   return (
     photos.reduce<(typeof photos)[0] | null>(

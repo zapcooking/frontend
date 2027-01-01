@@ -1,4 +1,5 @@
 import { writable, type Writable, get } from 'svelte/store';
+import { reactionKey, reactionOf, reactionUrl } from '$lib/customEmoji';
 import type { NDKEvent, NDKSubscription } from '@nostr-dev-kit/ndk';
 import NDK, { NDKRelaySet, NDKRelayStatus } from '@nostr-dev-kit/ndk';
 import { browser } from '$app/environment';
@@ -106,7 +107,9 @@ export interface EngagementData {
   reactions: {
     count: number;
     userReacted: boolean;
-    groups: Array<{ emoji: string; count: number; userReacted: boolean }>;
+    /** `url` is a custom emoji's picture (NIP-30). */
+    groups: Array<{ emoji: string; count: number; userReacted: boolean; url?: string }>;
+    /** By `reactionKey`: a custom emoji with its picture. */
     userReactions: Set<string>;
   };
   comments: {
@@ -135,7 +138,7 @@ export interface EngagementData {
 interface CachedEngagement {
   reactions: { 
     count: number; 
-    groups: Array<{ emoji: string; count: number; userReacted?: boolean }>; 
+    groups: Array<{ emoji: string; count: number; userReacted?: boolean; url?: string }>; 
     userReactions?: string[]; // Array of emojis user reacted with
   };
   comments: number;
@@ -340,7 +343,8 @@ function saveToCache(eventId: string, engagement: EngagementData): void {
       groups: engagement.reactions.groups.map(g => ({ 
         emoji: g.emoji, 
         count: g.count,
-        userReacted: g.userReacted 
+        userReacted: g.userReacted,
+        ...(g.url ? { url: g.url } : {})
       })),
       userReactions: Array.from(engagement.reactions.userReactions) // Store as array for JSON
     },
@@ -386,6 +390,7 @@ function saveToCache(eventId: string, engagement: EngagementData): void {
 // ═══════════════════════════════════════════════════════════════
 
 interface Contribution {
+  /** By `reactionKey`. */
   emojis: string[];
   reposts: number;
   zapped: boolean;
@@ -457,9 +462,9 @@ function applyHidden(): void {
       for (const [pubkey, one] of changed) {
         const by = one.hidden ? -1 : 1;
         for (const emoji of one.emojis) {
-          const group = groups.find((g) => g.emoji === emoji);
+          const group = groups.find((g) => reactionKey(g.emoji, g.url) === emoji);
           if (group) group.count += by;
-          else if (by > 0) groups.push({ emoji, count: 1, userReacted: pubkey === account });
+          else if (by > 0) groups.push({ ...reactionOf(emoji), count: 1, userReacted: pubkey === account });
         }
         reactions += by * one.emojis.length;
         reposts += by * one.reposts;
@@ -503,7 +508,7 @@ countsAccount.subscribe((next) => {
         ...s.reactions,
         userReacted: userReactions.size > 0,
         userReactions,
-        groups: s.reactions.groups.map((g) => ({ ...g, userReacted: userReactions.has(g.emoji) }))
+        groups: s.reactions.groups.map((g) => ({ ...g, userReacted: userReactions.has(reactionKey(g.emoji, g.url)) }))
       },
       reposts: { ...s.reposts, userReposted: (mine?.reposts ?? 0) > 0 },
       zaps: { ...s.zaps, userZapped: mine?.zapped ?? false }
@@ -680,7 +685,8 @@ export function getEngagementStore(eventId: string): Writable<EngagementData> {
           groups: cached.reactions.groups.map(g => ({ 
             emoji: g.emoji, 
             count: g.count, 
-            userReacted: g.userReacted || false 
+            userReacted: g.userReacted || false,
+            ...(g.url ? { url: g.url } : {})
           })),
           userReactions: cached.reactions.userReactions 
             ? new Set(cached.reactions.userReactions) 
@@ -1054,15 +1060,17 @@ async function runFetchEngagement(
 }
 
 /**
- * The emoji key a kind-7 content is stored under ('+' → ❤️, '-' → 👎), or
- * null for custom :shortcode: emoji we can't render.
+ * The key a kind-7 is stored under ('+' → ❤️, '-' → 👎, a custom emoji with its
+ * picture: see `reactionKey`), or null for a :shortcode: its own tags have no
+ * picture for.
  */
-export function reactionEmoji(rawContent: string): string | null {
+export function reactionEmoji(rawContent: string, tags?: string[][]): string | null {
   const content = rawContent.trim() || '+';
   if (content === '+') return '❤️';
   if (content === '-') return '👎';
-  if (content.startsWith(':') && content.endsWith(':')) return null;
-  return content;
+  const url = reactionUrl(content, tags);
+  if (content.startsWith(':') && content.endsWith(':') && !url) return null;
+  return reactionKey(content, url);
 }
 
 const OWN_REACTIONS_TIMEOUT_MS = 5000;
@@ -1104,8 +1112,9 @@ export async function loadOwnReactions(
     // Same rule as the subscription: only reactions whose NIP-10 target
     // is this note, not ones that merely mention it in thread context.
     if (!engagementTargetsNote(event.tags, event.kind, eventId)) continue;
-    const emoji = reactionEmoji(event.content);
-    if (emoji) mine.add(emoji);
+    const emoji = reactionEmoji(event.content, event.tags);
+    if (!emoji) continue;
+    mine.add(emoji);
   }
   if (mine.size > 0 && account === askedFor) {
     getEngagementStore(eventId).update((s) => {
@@ -1113,7 +1122,7 @@ export async function loadOwnReactions(
       updated.reactions.userReacted = true;
       for (const emoji of mine) {
         updated.reactions.userReactions.add(emoji);
-        const group = updated.reactions.groups.find((g) => g.emoji === emoji);
+        const group = updated.reactions.groups.find((g) => reactionKey(g.emoji, g.url) === emoji);
         if (group) group.userReacted = true;
       }
       return updated;
@@ -1131,12 +1140,12 @@ function addReaction(data: EngagementData, emoji: string, mine: boolean): void {
   }
 
   // Update or add to groups
-  const existingGroup = data.reactions.groups.find(g => g.emoji === emoji);
+  const existingGroup = data.reactions.groups.find(g => reactionKey(g.emoji, g.url) === emoji);
   if (existingGroup) {
     existingGroup.count++;
     if (mine) existingGroup.userReacted = true;
   } else {
-    data.reactions.groups.push({ emoji, count: 1, userReacted: mine });
+    data.reactions.groups.push({ ...reactionOf(emoji), count: 1, userReacted: mine });
   }
 
   // Sort groups by count
@@ -1155,8 +1164,8 @@ function isNewReaction(targetEventId: string, pubkey: string, emoji: string): bo
 
 function processReaction(data: EngagementData, event: NDKEvent, targetEventId: string): void {
   // Normalize reaction content
-  const emoji = reactionEmoji(event.content);
-  if (emoji === null) return; // custom emoji shortcode we can't render
+  const emoji = reactionEmoji(event.content, event.tags);
+  if (emoji === null) return; // a custom emoji without its picture
 
   // One we published ourselves is already in (trackOptimisticReaction): this is its echo.
   optimisticReactions.delete(`${targetEventId}:${event.pubkey}:${emoji}`);
@@ -1287,7 +1296,11 @@ export function markEventAsProcessed(targetEventId: string, processedEventId: st
 
 // Track an optimistic reaction BEFORE publishing to prevent double counting
 // Call this before publishReaction to mark that we're expecting this reaction
-export function trackOptimisticReaction(targetEventId: string, emoji: string, userPubkey: string): void {
+export function trackOptimisticReaction(
+  targetEventId: string,
+  emoji: string,
+  userPubkey: string
+): void {
   if (!isNewReaction(targetEventId, userPubkey, emoji)) return;
   contributionOf(targetEventId, userPubkey).emojis.push(emoji);
   const now = Date.now();
