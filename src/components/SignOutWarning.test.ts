@@ -55,6 +55,31 @@ it('only offers to stay during the check, then all three', async () => {
   expect(await asked).toBe(true);
 });
 
+it('only a press that began on "Sign out anyway" counts, not one from before it was there', async () => {
+  const asked = okToSignOut();
+  let answer: boolean | undefined;
+  void asked.then((ok) => (answer = ok));
+  await wait();
+  const down = (on: Element) => on.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+  const lift = () =>
+    buttons()[2].dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+  // The finger is on "Stay signed in", and the question changes under it.
+  down(buttons()[0]);
+  h.finish(false);
+  await wait(650);
+  lift();
+  await wait();
+  expect(answer).toBeUndefined();
+  // Nor does one that begins on the button beside it.
+  down(buttons()[1]);
+  lift();
+  await wait();
+  expect(answer).toBeUndefined();
+  down(buttons()[2]);
+  lift();
+  expect(await asked).toBe(true);
+});
+
 it('"Back up first" opens the wallet and signs nobody out', async () => {
   const asked = okToSignOut();
   await wait();

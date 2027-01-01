@@ -170,7 +170,7 @@ export interface KeptWallet {
 }
 
 /** From the saved wallet list, which only ever holds one account's wallets. */
-function listedSparkWallet(): KeptWallet | null {
+export function listedSparkWallet(): KeptWallet | null {
   try {
     const list = JSON.parse(localStorage.getItem('zapcooking_wallets') ?? '[]');
     // The newest: adding another one replaces the phrase.
@@ -179,6 +179,15 @@ function listedSparkWallet(): KeptWallet | null {
   } catch {
     return null;
   }
+}
+
+/** Clears the list, and keeps its Spark wallet for `owner`, whose list it was. */
+function clearListOf(owner: string | null): void {
+  const wallet = listedSparkWallet();
+  clearAccountLocalStorage();
+  // After the wipe, so there's room. An earlier one stays when the list has none now:
+  // it may not have been offered yet.
+  if (owner && wallet) keepWallet(owner, wallet);
 }
 
 /** What was kept for this account. Null without a phrase: there's nothing to open then. */
@@ -267,7 +276,9 @@ async function clearAccountDatabases(newAccount?: string, signedOut?: string): P
 export async function clearAccountData(pubkey?: string): Promise<void> {
   if (!browser) return;
 
-  clearAccountLocalStorage();
+  // Signed out in a tab left open from before someone else signed in: the list is theirs.
+  const owner = lastUserPubkey();
+  clearListOf(pubkey && owner !== pubkey ? owner : null);
   for (const key of pubkey ? sparkKeys(pubkey) : []) {
     try {
       localStorage.removeItem(key);
@@ -278,6 +289,14 @@ export async function clearAccountData(pubkey?: string): Promise<void> {
   clearStartSectionCookie();
 
   await clearAccountDatabases(undefined, pubkey);
+}
+
+function lastUserPubkey(): string | null {
+  try {
+    return localStorage.getItem(LAST_USER_KEY);
+  } catch {
+    return null;
+  }
 }
 
 function rememberLastUser(pubkey: string): void {
@@ -324,12 +343,7 @@ export function clearAccountDataForUserChange(pubkey: string): boolean {
     return false;
   }
 
-  const previous = lastUser ?? storedSession;
-  const wallet = listedSparkWallet();
-  clearAccountLocalStorage();
-  // After the wipe, so there's room. An earlier one stays when the list has none now:
-  // it may not have been offered yet.
-  if (previous && wallet) keepWallet(previous, wallet);
+  clearListOf(lastUser ?? storedSession);
   clearStartSectionCookie();
   rememberLastUser(pubkey);
   void clearAccountDatabases(pubkey);

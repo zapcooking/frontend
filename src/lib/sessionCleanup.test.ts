@@ -26,6 +26,7 @@ import {
   clearAccountDataForUserChange,
   clearAccountLocalStorage,
   clearStartSectionCookie,
+  getKeptWallet,
   onAccountDataReset
 } from './sessionCleanup';
 
@@ -320,6 +321,23 @@ describe('Spark recovery phrases kept in this browser', () => {
       'spark_wallet_bbbb',
       'zapcooking_kept_wallet_bbbb'
     ]);
+  });
+
+  it('signing out in an old tab: the wallet of whoever signed in since is kept for them', async () => {
+    seedAccountData();
+    store.set('nostrcooking_lastUserPubkey', 'bbbb');
+    store.set(
+      'zapcooking_wallets',
+      JSON.stringify([{ id: 1, kind: 4, name: 'Spark', active: true, data: 'id-b' }])
+    );
+    await clearAccountData('aaaa');
+    expect(store.has('zapcooking_wallets')).toBe(false);
+    expect(getKeptWallet('bbbb')).toEqual({ name: 'Spark', data: 'id-b', active: true });
+    expect(getKeptWallet('aaaa')).toBe(null);
+    // Signing out as yourself keeps nothing.
+    store.set('zapcooking_wallets', JSON.stringify([{ id: 1, kind: 4, name: 'S', data: 'x' }]));
+    await clearAccountData('bbbb');
+    expect([...store.keys()].filter((key) => key.includes('_kept_'))).toEqual([]);
   });
 
   it('signing out without knowing who it is deletes none', async () => {

@@ -396,6 +396,27 @@ describe('a Spark recovery phrase saved here', () => {
     expect(h.backedUp).toHaveBeenLastCalledWith('anna');
   });
 
+  it('a wallet saved while another question is open is asked about too', async () => {
+    h.hasPhrase.mockReturnValue(false);
+    publishQueue.countUnsent.mockResolvedValue(2);
+    const asked = signOut();
+    await reaches('posts');
+    h.hasPhrase.mockReturnValue(true);
+    question().answer(true);
+    await reaches('wallet');
+    expect(asked.result).toBeUndefined();
+  });
+
+  it('a wallet saved while unsent items are counted is asked about too', async () => {
+    h.hasPhrase.mockReturnValue(false);
+    publishQueue.countUnsent.mockImplementation(async () => {
+      h.hasPhrase.mockReturnValue(true);
+      return 0;
+    });
+    signOut();
+    await reaches('wallet');
+  });
+
   it('the account changes behind the question: it goes away', async () => {
     const asked = signOut();
     await reaches('wallet');

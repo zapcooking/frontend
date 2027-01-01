@@ -1,6 +1,6 @@
 import { get } from 'svelte/store';
 import { userPublickey } from '$lib/nostr';
-import { getKeptWallet, keepWallet } from '$lib/sessionCleanup';
+import { getKeptWallet, keepWallet, listedSparkWallet } from '$lib/sessionCleanup';
 import { addWallet, hasWalletKind } from '$lib/wallet/walletStore';
 
 /**
@@ -15,5 +15,7 @@ export function offerKeptWallet(pubkey: string, { restored = false } = {}): void
   const kept = getKeptWallet(pubkey);
   if (!kept || !(kept.active || restored)) return;
   if (!hasWalletKind(4)) addWallet(4, kept.name, kept.data);
+  // Listed on this page, but another tab has emptied the saved list since.
+  else if (!listedSparkWallet()) return;
   keepWallet(pubkey, null);
 }

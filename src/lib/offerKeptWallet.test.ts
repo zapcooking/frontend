@@ -151,3 +151,21 @@ it('from before the last account was written down: the stored sign-in says whose
   await signIn(BEN);
   expect(cleanup.getKeptWallet(ANNA)?.data).toBe('anna-1');
 });
+
+it('an old tab signed out meanwhile and emptied the saved list: still offered next time', async () => {
+  await addSpark(ANNA, 'anna-1');
+  disk.set('zapcooking_wallets', '[]');
+  cleanup.keepWallet(ANNA, { name: 'Breez Spark', data: 'anna-1', active: true });
+  // This page still lists it.
+  offer(ANNA, { restored: true });
+  expect(ids()).toEqual(['anna-1']);
+  expect(cleanup.getKeptWallet(ANNA)?.data).toBe('anna-1');
+  // After a reload it doesn't.
+  list.wallets.set([]);
+  await settle();
+  offer(ANNA);
+  await settle();
+  expect(ids()).toEqual(['anna-1']);
+  offer(ANNA, { restored: true });
+  expect(cleanup.getKeptWallet(ANNA)).toBe(null);
+});
