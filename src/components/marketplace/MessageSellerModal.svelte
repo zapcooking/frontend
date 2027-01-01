@@ -31,6 +31,8 @@
 	import { userPublickey } from '$lib/nostr';
 	import { sendDirectMessage, sendNip04DirectMessage, isNip17Supported } from '$lib/nip17';
 	import { createDmProtocol } from '$lib/dmProtocol';
+	import { addMessage } from '$lib/stores/messages';
+	import OwnCopyNotice from '$lib/components/messages/OwnCopyNotice.svelte';
 	import { createProductPaymentController } from '$lib/marketplace/productPayment';
 
 	// Dynamic imports for browser-only modules
@@ -84,6 +86,7 @@
 	let dmMessage = '';
 	let sendingDm = false;
 	let dmSent = false;
+	let sentId = '';
 	let dmError = '';
 	const sendProtocol = createDmProtocol();
 	// Every product card mounts this modal, so only look the seller up once it opens.
@@ -154,14 +157,17 @@
 
 		sendingDm = true;
 		dmError = '';
+		const account = $userPublickey;
 
 		try {
 			const fullMessage = dmMessage.trim() + '\n\nDiscovered on zap.cooking \uD83C\uDF73\u26A1\uFE0F';
-			if ($sendProtocol === 'nip17') {
-				await sendDirectMessage(product.pubkey, fullMessage);
-			} else {
-				await sendNip04DirectMessage(product.pubkey, fullMessage);
-			}
+			const message =
+				$sendProtocol === 'nip17'
+					? await sendDirectMessage(product.pubkey, fullMessage)
+					: await sendNip04DirectMessage(product.pubkey, fullMessage);
+			// In Messages too, where a copy that wasn't saved can still be saved later.
+			addMessage(message, account);
+			sentId = message.id;
 			dmSent = true;
 			dmMessage = '';
 		} catch (e) {
@@ -232,6 +238,7 @@
 					<CheckIcon size={28} weight="bold" class="text-emerald-400" />
 				</div>
 				<p class="text-sm font-medium text-emerald-400">Message sent!</p>
+				<OwnCopyNotice messageId={sentId} />
 			</div>
 		{:else if canSendDm}
 			<div class="flex flex-col gap-2">

@@ -25,11 +25,13 @@
   /** Attach the video: this clip, or the next one. */
   export let load = false;
   export let muted = true;
-  export let holdAutoplay = false;
+  /** Start without a tap when it comes into view. */
+  export let playOn = false;
 
   const dispatch = createEventDispatcher<{
     unplayable: void;
     mutedByBrowser: void;
+    tapped: void;
     sound: void;
     report: void;
     delete: void;
@@ -73,11 +75,12 @@
       feed
       {active}
       {muted}
-      {holdAutoplay}
+      {playOn}
       {crop}
       on:size={(e) => (size = e.detail)}
       on:unplayable
       on:mutedByBrowser
+      on:tapped
     />
   {:else if meta?.poster}
     <img class="poster" class:crop src={meta.poster} alt="" loading="lazy" />

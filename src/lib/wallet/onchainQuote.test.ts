@@ -202,15 +202,16 @@ describe('the send window', () => {
   it('checks the match at the click, and sends only that payment', () => {
     const send = between('async function handleSendOnchain()', '// Handle sending payment');
     const check = send.indexOf('const prepared = preparedFor(onchainQuote, onchainAsk());');
-    const stop = send.indexOf('if (!prepared) {');
-    const pay = send.indexOf("sendOnchain(prepared, 'fast')");
+    const stop = send.indexOf('if (!prepared || !onchainQuote) {');
+    const pay = send.indexOf('onchainSends.send(wallet, quote,');
     expect(check).toBeGreaterThan(0);
     expect(stop).toBeGreaterThan(check);
     expect(pay).toBeGreaterThan(stop);
     expect(send.slice(stop, pay)).toMatch(
-      /^if \(!prepared\) \{\s+dropOnchainQuote\(\);[^}]*return;/
+      /^if \(!prepared \|\| !onchainQuote\) \{\s+dropOnchainQuote\(\);[^}]*return;/
     );
-    expect(source.match(/\bsendOnchain\(/g)).toHaveLength(1);
+    expect(send.slice(stop, pay)).toContain('prepareResponse: prepared');
+    expect(source.match(/\bonchainSends\.send\(/g)).toHaveLength(1);
   });
 
   it('sends a prepared payment once, unless sending it failed', () => {
@@ -218,9 +219,10 @@ describe('the send window', () => {
     const order = [
       'if (usedOnchain.has(prepared)) return;',
       'usedOnchain.add(prepared);',
-      'addPendingTransaction(',
-      "await sendOnchain(prepared, 'fast');\n      dropOnchainQuote();",
-      '} catch (e) {\n      usedOnchain.delete(prepared);'
+      'await onchainSends.send(',
+      "if (result.kind === 'pending') {",
+      "if (result.kind === 'sent' && saved) {\n        dropOnchainQuote();",
+      'usedOnchain.delete(prepared);'
     ].map((part) => send.indexOf(part));
     expect(order[0]).toBeGreaterThan(0);
     expect(order).toEqual([...order].sort((a, b) => a - b));
@@ -228,7 +230,7 @@ describe('the send window', () => {
 
   it('asks for no new fee while sending, or before the window resets after a send', () => {
     expect(between('async function handlePrepareOnchainSend()', 'await ')).toMatch(
-      /if \(isSendingOnchain \|\| sendSuccess\) return;[\s\S]*dropOnchainQuote\(\);/
+      /if \(isSendingOnchain \|\| onchainPending \|\| sendSuccess\) return;[\s\S]*dropOnchainQuote\(\);/
     );
     const button = between('on:click={handlePrepareOnchainSend}', '</button>');
     expect(button).toMatch(/disabled=\{[^}]*isSendingOnchain \|\|\s+!!sendSuccess \|\|/);

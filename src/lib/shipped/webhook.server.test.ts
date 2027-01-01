@@ -228,6 +228,16 @@ describe('classifyDelivery', () => {
       number: 42
     });
     expect(classifyDelivery('pull_request', payload({ repo: 'member-relay' }))).toMatchObject({
+      kind: 'merged',
+      repo: 'member-relay',
+      number: 42
+    });
+    expect(classifyDelivery('pull_request', payload({ repo: 'feed-relay' }))).toMatchObject({
+      kind: 'merged',
+      repo: 'feed-relay',
+      number: 42
+    });
+    expect(classifyDelivery('pull_request', payload({ repo: 'other-private-repo' }))).toMatchObject({
       kind: 'ignore',
       reason: 'repo_not_allowlisted'
     });
@@ -252,6 +262,16 @@ describe('classifyDelivery', () => {
     });
     expect(classifyDelivery('push', payload())).toMatchObject({ kind: 'ignore', reason: 'event' });
     expect(classifyDelivery('ping', {})).toEqual({ kind: 'ping' });
+  });
+
+  it('ignores edited, labeled, and unlabeled events for count-only relay repos without attaching PR number', () => {
+    for (const repo of ['member-relay', 'feed-relay']) {
+      for (const action of ['edited', 'labeled', 'unlabeled', 'opened']) {
+        const d = classifyDelivery('pull_request', payload({ repo, action, number: 777, title: 'SECRET' }));
+        expect(d).toEqual({ kind: 'ignore', reason: 'count_only_repo', action, repo });
+        expect('number' in d).toBe(false);
+      }
+    }
   });
 
   it('turns edits and label changes on merged PRs into payload patches', () => {
@@ -286,15 +306,161 @@ describe('POST /api/pow/webhook', () => {
     expect((await deliver(env, { zen: 'hi' }, { event: 'ping' })).res.status).toBe(200);
   });
 
-  it('a validly signed member-relay event is a 204 with no KV write', async () => {
+  it('a validly signed non-allowlisted repo event is a 204 with no KV write and pr=- in logs', async () => {
     const store = await seeded();
     const before = store.puts();
     const env = { POW: store.kv, POW_WEBHOOK_SECRET: SECRET, POW_GITHUB_TOKEN: TOKEN };
-    const { res, waitUntil } = await deliver(env, payload({ repo: 'member-relay' }));
+    const { res, waitUntil } = await deliver(env, payload({ repo: 'other-private-repo', number: 999 }));
     expect(res.status).toBe(204);
     expect(waitUntil).not.toHaveBeenCalled();
     expect(store.puts()).toBe(before);
-    expect(logs.at(-1)).toMatch(/repo=member-relay .*outcome=ignored_repo_not_allowlisted$/);
+    expect(logs.at(-1)).toMatch(/repo=other-private-repo pr=- .*outcome=ignored_repo_not_allowlisted$/);
+    expect(logs.join('\n')).not.toContain('999');
+  });
+
+  it('count-only relay edited/labeled events are 204 no-ops with zero KV writes and pr=- in logs', async () => {
+    const store = await seeded();
+    const before = store.puts();
+    const env = { POW: store.kv, POW_WEBHOOK_SECRET: SECRET, POW_GITHUB_TOKEN: TOKEN };
+    for (const repo of ['member-relay', 'feed-relay']) {
+      for (const action of ['edited', 'labeled', 'unlabeled']) {
+        const { res, waitUntil } = await deliver(
+          env,
+          payload({
+            repo,
+            action,
+            number: 9123,
+            title: 'SECRET_WEBHOOK_EDIT_TITLE',
+            labels: ['SECRET_WEBHOOK_LABEL']
+          })
+        );
+        expect(res.status).toBe(204);
+        expect(waitUntil).not.toHaveBeenCalled();
+        expect(logs.at(-1)).toMatch(new RegExp(`repo=${repo} pr=- .*outcome=ignored_count_only_repo$`));
+      }
+    }
+    expect(store.puts()).toBe(before);
+    const allLogs = logs.join('\n');
+    for (const secret of ['9123', 'SECRET_WEBHOOK_EDIT_TITLE', 'SECRET_WEBHOOK_LABEL']) {
+      expect(allLogs).not.toContain(secret);
+    }
+  });
+
+  it('a count-only relay merge updates counts, drops all secret fields, keeps recent public, and logs pr=-', async () => {
+    const store = await seeded();
+    const headBefore = JSON.parse(store.data.get('pow:head')!);
+    const relayGh = vi.fn(async (_url: string, init: RequestInit) => {
+      const { query, variables } = JSON.parse(init.body as string);
+      expect(query).not.toMatch(/\btitle\b/);
+      expect(query).not.toMatch(/\burl\b/);
+      expect(query).not.toMatch(/\blabels\b/);
+      const node = structuredClone(fixture.listPage.data.repository.pullRequests.nodes[0]);
+      Object.assign(node, {
+        id: 'PR_mr_secret_99',
+        number: variables.number,
+        title: 'SECRET_RELAY_WEBHOOK_TITLE',
+        url: 'https://github.com/zapcooking/member-relay/pull/9911',
+        labels: { nodes: [{ name: 'SECRET_RELAY_WEBHOOK_LABEL' }] },
+        mergedAt: '2026-09-25T14:00:00Z',
+        updatedAt: '2026-09-25T14:00:01Z',
+        additions: 45,
+        deletions: 5,
+        files: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [
+            { path: 'internal/secret_handler.go', additions: 25, deletions: 5 },
+            { path: 'pnpm-lock.yaml', additions: 20, deletions: 0 }
+          ]
+        }
+      });
+      return new Response(JSON.stringify({ data: { repository: { pullRequest: node } } }), {
+        status: 200
+      });
+    });
+    vi.stubGlobal('fetch', relayGh as unknown as typeof fetch);
+    const env = { POW: store.kv, POW_WEBHOOK_SECRET: SECRET, POW_GITHUB_TOKEN: TOKEN };
+
+    const { res } = await deliver(
+      env,
+      payload({
+        repo: 'member-relay',
+        number: 9911,
+        nodeId: 'PR_mr_secret_99',
+        title: 'SECRET_RELAY_WEBHOOK_TITLE',
+        labels: ['SECRET_RELAY_WEBHOOK_LABEL'],
+        mergedAt: '2026-09-25T14:00:00Z'
+      })
+    );
+    expect(res.status).toBe(202);
+    expect(relayGh).toHaveBeenCalledTimes(1);
+
+    const shard = JSON.parse(store.data.get('pow:prs:member-relay:2026-09')!) as PrRecord[];
+    const storedRec = shard.find((r) => r.id === 'PR_mr_secret_99')!;
+    expect(storedRec).toEqual({
+      id: 'PR_mr_secret_99',
+      repo: 'member-relay',
+      author: 'dmnyc',
+      mergedAt: '2026-09-25T14:00:00Z',
+      additions: 45,
+      deletions: 5,
+      countedAdditions: 25,
+      countedDeletions: 5
+    });
+
+    const summaryBody = JSON.parse(JSON.parse(store.data.get('pow:summary')!).body);
+    expect(summaryBody.totals.prs).toBe(6);
+    expect(summaryBody.byRepo['member-relay'].prs).toBe(2);
+    expect(summaryBody.recent.some((r: PrRecord) => r.repo === 'member-relay')).toBe(false);
+
+    const head = JSON.parse(store.data.get('pow:head')!);
+    expect(head.etag).not.toBe(headBefore.etag);
+    // pow:head.latestId stays a public PR, never the private relay PR id.
+    expect(head.latestId).not.toBe('PR_mr_secret_99');
+
+    expect(logs).toContain(
+      '[pow] webhook event=pull_request action=closed repo=member-relay pr=- ' +
+        'delivery=72d3162e-cc78-11e3-81ab-4c9367dc0958 outcome=applied'
+    );
+    const everything = [...store.data.values(), ...logs].join('\n');
+    for (const secret of [
+      'SECRET_RELAY_WEBHOOK_TITLE',
+      'SECRET_RELAY_WEBHOOK_LABEL',
+      'member-relay/pull/9911',
+      '9911',
+      'internal/secret_handler.go'
+    ]) {
+      expect(everything).not.toContain(secret);
+    }
+  });
+
+  it('a missing-access refusal on a relay merge webhook sets per-repo backoff only and never blocks public repos', async () => {
+    const store = await seeded();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            data: { repository: null },
+            errors: [{ type: 'NOT_FOUND', message: 'Not found' }]
+          }),
+          { status: 200 }
+        )
+      )
+    );
+    const env = { POW: store.kv, POW_WEBHOOK_SECRET: SECRET, POW_GITHUB_TOKEN: TOKEN };
+    const { res } = await deliver(env, payload({ repo: 'feed-relay', number: 88, nodeId: 'PR_fr_88' }));
+    expect(res.status).toBe(202);
+    const stored = JSON.parse(store.data.get('pow:summary')!);
+    expect(stored.backoff).toBeUndefined();
+    expect(stored.repoBackoffs?.['feed-relay']?.label).toBe('graphql_not_found');
+    expect(logs).toContain('[pow] repo_access_missing repo=feed-relay status=graphql_not_found');
+    expect(logs.join('\n')).not.toContain('pr=88');
+
+    // A public repo merge webhook still applies immediately (not blocked by feed-relay's repoBackoff).
+    vi.stubGlobal('fetch', github().fetchImpl);
+    const pub = await deliver(env, payload({ repo: 'frontend', number: 42 }));
+    expect(pub.res.status).toBe(202);
+    expect(JSON.parse(JSON.parse(store.data.get('pow:summary')!).body).totals.prs).toBe(6);
   });
 
   it('an unmerged close is a 204 with no KV write', async () => {
@@ -326,7 +492,7 @@ describe('POST /api/pow/webhook', () => {
     const head = JSON.parse(store.data.get('pow:head')!);
     expect(head.etag).not.toBe(headBefore.etag);
     expect(JSON.parse(store.data.get('pow:summary')!).etag).toBe(head.etag);
-    expect(JSON.parse(JSON.parse(store.data.get('pow:summary')!).body).totals.prs).toBe(4);
+    expect(JSON.parse(JSON.parse(store.data.get('pow:summary')!).body).totals.prs).toBe(6);
     expect(store.data.has('pow:lock')).toBe(false); // released
     expect(logs).toContain(
       '[pow] webhook event=pull_request action=closed repo=frontend pr=42 ' +

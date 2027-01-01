@@ -3,15 +3,25 @@
  *
  * verifySignature() runs over the exact request bytes, before any parse.
  * classifyDelivery() decides what a verified delivery means; REPOS is the
- * allowlist here exactly as everywhere else (the org webhook also sends
- * events for private repos such as member-relay — those are dropped).
+ * allowlist here exactly as everywhere else. For COUNT_ONLY_REPOS (private
+ * relay repos), only merged closes are accepted (and stripped to counts
+ * only by fetchOne); edited/labeled/unlabeled events are ignored and PR
+ * numbers are never attached to ignored deliveries or logged.
  * applyDelivery() does the KV work, and runs in waitUntil.
  *
  * Only a merge needs GitHub (per-file stats aren't in the payload). Title
- * edits and label changes come from the verified payload itself.
+ * edits and label changes on PUBLIC_REPOS come from the verified payload.
  */
 
-import { POW_ORG, START_MS, isPowRepo, type PowRepo } from './config';
+import {
+  POW_ORG,
+  START_MS,
+  isCountOnlyRepo,
+  isPowRepo,
+  isPublicPowRepo,
+  type PowRepo,
+  type PublicPowRepo
+} from './config';
 import { GithubError, fetchOne, type GithubClient, type GithubRefusal } from './github.server';
 import { rebuildSummary } from './refresh.server';
 import {
@@ -23,7 +33,7 @@ import {
   writeSummary,
   type PowKV
 } from './store.server';
-import type { PrRecord } from './types';
+import type { PrRecord, PublicPrRecord } from './types';
 
 /** Exactly `sha256=` and 64 hex digits; anything else is malformed. */
 const SIGNATURE_RE = /^sha256=([0-9a-fA-F]{64})$/;
@@ -75,11 +85,11 @@ export type Delivery =
   | {
       kind: 'patch';
       action: string;
-      repo: PowRepo;
+      repo: PublicPowRepo;
       number: number;
       id: string;
       mergedAt: string;
-      patch: Partial<Pick<PrRecord, 'title' | 'labels'>>;
+      patch: Partial<Pick<PublicPrRecord, 'title' | 'labels'>>;
     };
 
 /** What a verified delivery asks of us. Pure. */
@@ -92,10 +102,24 @@ export function classifyDelivery(event: string | null, payload: unknown): Delive
   const repo = p.repository?.name;
   const pr = p.pull_request;
   const number = typeof pr?.number === 'number' ? pr.number : undefined;
-  const base = { action, repo, number };
+  // Never attach PR numbers to ignored deliveries for non-public repos.
+  const isPublic = typeof repo === 'string' && isPublicPowRepo(repo);
+  const base = isPublic ? { action, repo, number } : { action, repo };
 
   if (p.repository?.owner?.login !== POW_ORG || !repo || !isPowRepo(repo)) {
     return { kind: 'ignore', reason: 'repo_not_allowlisted', ...base };
+  }
+  if (isCountOnlyRepo(repo)) {
+    if (action !== 'closed') {
+      return { kind: 'ignore', reason: 'count_only_repo', ...base };
+    }
+    if (!pr || number === undefined || pr.merged !== true || !pr.merged_at || !pr.node_id) {
+      return { kind: 'ignore', reason: 'not_merged', ...base };
+    }
+    if (Date.parse(pr.merged_at) < START_MS) {
+      return { kind: 'ignore', reason: 'before_start', ...base };
+    }
+    return { kind: 'merged', action, repo, number };
   }
   if (!pr || number === undefined || pr.merged !== true || !pr.merged_at || !pr.node_id) {
     return { kind: 'ignore', reason: 'not_merged', ...base };
@@ -174,6 +198,12 @@ export async function applyDelivery(
     if (stored.backoff && now.getTime() < Date.parse(stored.backoff.until)) {
       return { outcome: 'deferred_backoff' };
     }
+    if (isCountOnlyRepo(delivery.repo)) {
+      const repoBackoff = stored.repoBackoffs?.[delivery.repo];
+      if (repoBackoff && now.getTime() < Date.parse(repoBackoff.until)) {
+        return { outcome: 'deferred_backoff' };
+      }
+    }
   }
   if (!(await tryAcquireLock(kv, now))) return { outcome: 'deferred_locked' };
 
@@ -188,9 +218,10 @@ export async function applyDelivery(
       }
       if (!record) return { outcome: 'not_merged' };
     } else {
+      if (isCountOnlyRepo(delivery.repo)) return { outcome: 'unchanged' };
       const existing = await readRecord(kv, delivery.repo, delivery.mergedAt, delivery.id);
       // Not stored yet (e.g. mid-backfill): the sync will fetch it whole.
-      if (!existing) return { outcome: 'deferred_not_stored' };
+      if (!existing || isCountOnlyRepo(existing.repo)) return { outcome: 'deferred_not_stored' };
       record = { ...existing, ...delivery.patch };
     }
 

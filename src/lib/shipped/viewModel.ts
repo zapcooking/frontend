@@ -4,21 +4,41 @@
  * unit-testable (vitest can't render the Svelte components).
  */
 
-import { BOT_AUTHORS, REPOS, START_MS, type PowRepo } from './config';
+import {
+  BOT_AUTHORS,
+  COUNT_ONLY_REPOS,
+  PUBLIC_REPOS,
+  REPOS,
+  START_MS,
+  isPublicPowRepo,
+  type PowRepo,
+  type PublicPowRepo
+} from './config';
 import { zonedDate } from './rollup';
-import type { PowPayload, PrRecord } from './types';
+import type { PowPayload, PublicPrRecord } from './types';
 
-export const REPO_LABELS: Record<PowRepo, string> = {
+export const REPO_LABELS: Record<PublicPowRepo, string> = {
   frontend: 'Web',
   zap_cooking_android: 'Android',
   zapcooking_ios: 'iOS'
 };
 
-export type RepoFilter = 'all' | PowRepo;
+/** Display groups on the /pow page: each public repo plus both private relays as one "Relays" group. */
+export const REPO_GROUPS = [...PUBLIC_REPOS, 'relays'] as const;
+export type RepoGroup = (typeof REPO_GROUPS)[number];
+
+export const GROUP_LABELS: Record<RepoGroup, string> = {
+  frontend: 'Web',
+  zap_cooking_android: 'Android',
+  zapcooking_ios: 'iOS',
+  relays: 'Relays'
+};
+
+export type RepoFilter = 'all' | RepoGroup;
 
 export const FILTERS: ReadonlyArray<{ value: RepoFilter; label: string }> = [
   { value: 'all', label: 'All' },
-  ...REPOS.map((r) => ({ value: r, label: REPO_LABELS[r] }))
+  ...REPO_GROUPS.map((g) => ({ value: g, label: GROUP_LABELS[g] }))
 ];
 
 const numberFormat = new Intl.NumberFormat('en-US');
@@ -79,10 +99,10 @@ export function isBot(author: string | null): boolean {
   return author !== null && BOT_AUTHORS.includes(author);
 }
 
-/** The newest merges by people (never the Automation bucket), newest first. */
-export function recentShipped(p: PowPayload, limit = 10): PrRecord[] {
+/** The newest merges by people from PUBLIC_REPOS (never bots or count-only repos), newest first. */
+export function recentShipped(p: PowPayload, limit = 10): PublicPrRecord[] {
   return [...p.recent]
-    .filter((r) => !isBot(r.author))
+    .filter((r): r is PublicPrRecord => isPublicPowRepo(r.repo) && !isBot(r.author))
     .sort((a, b) => (a.mergedAt < b.mergedAt ? 1 : a.mergedAt > b.mergedAt ? -1 : 0))
     .slice(0, limit);
 }
@@ -92,6 +112,7 @@ export interface HeatCell {
   /** Merges that day under the active filter. */
   count: number;
   byRepo: Record<PowRepo, number>;
+  byGroup: Record<RepoGroup, number>;
   /** 0 (none) … 4 (the busiest day under the filter). */
   level: 0 | 1 | 2 | 3 | 4;
   /** Column (week) and row (0 = Sunday). */
@@ -101,6 +122,15 @@ export interface HeatCell {
 
 function repoCounts(entry: Partial<Record<PowRepo, number>> | undefined): Record<PowRepo, number> {
   return Object.fromEntries(REPOS.map((r) => [r, entry?.[r] ?? 0])) as Record<PowRepo, number>;
+}
+
+function groupCounts(byRepo: Record<PowRepo, number>): Record<RepoGroup, number> {
+  return {
+    frontend: byRepo.frontend,
+    zap_cooking_android: byRepo.zap_cooking_android,
+    zapcooking_ios: byRepo.zapcooking_ios,
+    relays: COUNT_ONLY_REPOS.reduce((n, r) => n + byRepo[r], 0)
+  };
 }
 
 /** One cell per calendar day in the summary's zone, FIRST_DAY through `today`. */
@@ -113,9 +143,17 @@ export function heatCells(
   const raw: Array<Omit<HeatCell, 'level'>> = [];
   for (let date = FIRST_DAY, i = 0; date <= today; date = addDays(date, 1), i++) {
     const byRepo = repoCounts(p.daily[date]);
+    const byGroup = groupCounts(byRepo);
     const count =
-      filter === 'all' ? REPOS.reduce((n, r) => n + byRepo[r], 0) : byRepo[filter];
-    raw.push({ date, count, byRepo, week: Math.floor((i + offset) / 7), weekday: (i + offset) % 7 });
+      filter === 'all' ? REPOS.reduce((n, r) => n + byRepo[r], 0) : byGroup[filter];
+    raw.push({
+      date,
+      count,
+      byRepo,
+      byGroup,
+      week: Math.floor((i + offset) / 7),
+      weekday: (i + offset) % 7
+    });
   }
   const max = raw.reduce((m, c) => Math.max(m, c.count), 0);
   const cells = raw.map((c) => ({
@@ -172,6 +210,7 @@ export interface MonthRow {
   countedAdditions: number;
   countedDeletions: number;
   byRepo: Record<PowRepo, number>;
+  byGroup: Record<RepoGroup, number>;
   /** PRs merged from START through the end of this month. */
   cumulative: number;
 }
@@ -180,13 +219,15 @@ export function monthlyRows(p: PowPayload): MonthRow[] {
   let cumulative = 0;
   return p.monthly.map((m) => {
     cumulative += m.prs;
+    const byRepo = repoCounts(m.byRepo);
     return {
       month: m.month,
       label: formatMonth(m.month),
       prs: m.prs,
       countedAdditions: m.countedAdditions,
       countedDeletions: m.countedDeletions,
-      byRepo: m.byRepo,
+      byRepo,
+      byGroup: groupCounts(byRepo),
       cumulative
     };
   });

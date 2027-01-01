@@ -203,6 +203,41 @@ describe('cooking preferences across Cheffy, planner and Nourish', () => {
     const body = await sendAndCapture('', 'hungry');
     expect(body.kitchenProfile).toEqual({ householdServings: 2, pantryFirst: true });
   });
+
+  it('cheffyProfileForRequest forwards hasRecipeServings so saved householdServings is omitted while a recipe shows servings', () => {
+    userPublickey.set(ALICE);
+    ks.saveKitchenProfileField('householdServings', 3);
+    ks.saveKitchenProfileField('weeknightMaxMinutes', 25);
+    ks.saveKitchenProfileField('pantryFirst', true);
+    ks.setCheffyUsesProfile(true);
+
+    expect(
+      ks.cheffyProfileForRequest('Make this dinner recipe faster', 'chat', [], {
+        hasRecipeServings: true
+      })
+    ).toEqual({
+      weeknightMaxMinutes: 25,
+      pantryFirst: true
+    });
+    expect(
+      ks.cheffyProfileForRequest('Make this dinner recipe faster', 'chat', [], {
+        hasRecipeServings: false
+      })
+    ).toEqual({
+      householdServings: 3,
+      weeknightMaxMinutes: 25,
+      pantryFirst: true
+    });
+
+    // When only householdServings is saved, hasRecipeServings drops the payload completely.
+    ks.clearKitchenProfileFieldValue('weeknightMaxMinutes');
+    ks.clearKitchenProfileFieldValue('pantryFirst');
+    expect(
+      ks.cheffyProfileForRequest('Make this dinner recipe faster', 'chat', [], {
+        hasRecipeServings: true
+      })
+    ).toBeUndefined();
+  });
 });
 
 describe('the line under the message box and the request', () => {

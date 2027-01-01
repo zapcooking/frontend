@@ -8,7 +8,7 @@
   // Icons
   import XIcon from 'phosphor-svelte/lib/X';
   import UserIcon from 'phosphor-svelte/lib/User';
-  import SparkleIcon from 'phosphor-svelte/lib/Sparkle';
+  import CookingPotIcon from 'phosphor-svelte/lib/CookingPot';
   import { NDKRelayStatus } from '@nostr-dev-kit/ndk';
   import CheffyIcon from './icons/CheffyIcon.svelte';
   import SunIcon from 'phosphor-svelte/lib/Sun';
@@ -247,7 +247,7 @@
                 class="w-full flex items-center gap-4 px-4 py-3 rounded-xl hover:bg-opacity-50 transition-colors cursor-pointer"
                 style="color: var(--color-text-primary);"
               >
-                <SparkleIcon size={22} weight="fill" class="text-primary" />
+                <CookingPotIcon size={22} weight="fill" class="text-primary" />
                 <span class="font-medium">Sous Chef</span>
                 <span
                   class="text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary font-medium"

@@ -24,6 +24,7 @@
   import { fetchEventWithRelayHints } from '$lib/eventFetch';
   import { openRecipe } from '$lib/openRecipe';
   import { ownRelayAddressOf } from '$lib/ownRelayRecipe';
+  import { cheffyRecipeDocked } from '$lib/stores/cheffyChat';
 
   let event: NDKEvent | null = null;
   let naddr: string = '';
@@ -263,7 +264,7 @@
     <div class="recipe-main flex-1 min-w-0">
       <Recipe {event} />
     </div>
-    {#if moreRecipes.length > 0 || moreArticles.length > 0}
+    {#if !$cheffyRecipeDocked && (moreRecipes.length > 0 || moreArticles.length > 0)}
       <RightRail>
         {#if moreRecipes.length > 0}
           <RailCard title="More from this chef">

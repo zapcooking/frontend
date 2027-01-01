@@ -202,6 +202,18 @@ const playing = (page, path) =>
     const now = await look(page);
     return now?.src.endsWith(path) && now.videos.some((v) => v.here && v.playing);
   }, `${path} playing`);
+/**
+ * Tap the first clip. Until then it waits, with its play button showing. The next
+ * ones play by themselves: `playing`.
+ */
+async function play(page, path) {
+  const button = page.locator('.feed-play').filter({ has: page.locator('.feed-play-icon') });
+  await until(async () => (await look(page))?.src.endsWith(path), `${path} in view`);
+  await button.waitFor();
+  must(!(await look(page)).videos.some((v) => v.playing), `${path} played by itself`);
+  await button.click();
+  await playing(page, path);
+}
 /** Note every clip that is in view on any frame from now on. */
 const watchView = (page) =>
   page.evaluate(() => {
@@ -453,7 +465,7 @@ const steps = {
         }, '/bites opening');
       }
       await page.waitForURL('**/bites', { waitUntil: 'commit' });
-      await playing(page, '/0.mp4');
+      await play(page, '/0.mp4');
       const first = await look(page);
       must(
         first.videos.every((v) => v.muted),
@@ -495,7 +507,8 @@ const steps = {
       // A video that's missing, then one that never answers.
       await next(page);
       await watchView(page);
-      await playing(page, '/1.mp4');
+      await until(async () => (await look(page)).src.endsWith('/never.mp4'), 'the stuck video');
+      await until(async () => (await look(page)).src.endsWith('/1.mp4'), 'the stuck video leaving');
       await pause(500);
       const seen = await viewed(page);
       must(
@@ -506,8 +519,9 @@ const steps = {
       must(Math.abs(landed.at - Math.round(landed.at)) < 0.02, 'the page is between two clips');
       must(landed.text.includes('Only a caption here'), 'no caption');
       must(!landed.text.includes('Untitled'), 'says Untitled');
-      must(landed.videos.filter((v) => v.playing).length === 1, 'two clips playing');
       must(landed.videos.length <= 2, 'more than the next clip loaded');
+      await playing(page, '/1.mp4');
+      must((await look(page)).videos.filter((v) => v.playing).length === 1, 'two clips playing');
 
       await page.getByTestId('bite').nth(1).getByRole('button', { name: 'Turn sound on' }).click();
       await until(
@@ -615,7 +629,7 @@ const steps = {
       await page.goto(`${BASE}/bites`);
       for (const [i, shape] of SHAPES.entries()) {
         if (i) await next(page);
-        await playing(page, `/${shape}.mp4`);
+        await (i ? playing : play)(page, `/${shape}.mp4`);
         await controlsFine(shape);
         await shot(page, `layout-${shape}`);
       }
@@ -655,7 +669,7 @@ const steps = {
     const { page } = d;
     try {
       await page.goto(`${BASE}/bites`);
-      await playing(page, '/0.mp4');
+      await play(page, '/0.mp4');
       await watchView(page);
       await until(
         () =>
@@ -684,7 +698,7 @@ const steps = {
     const { page } = d;
     try {
       await page.goto(`${BASE}/bites`);
-      await playing(page, '/1.mp4');
+      await play(page, '/1.mp4');
       await showing(page, 'Two addresses');
       await next(page);
       await playing(page, '/1.mp4');
@@ -706,7 +720,7 @@ const steps = {
     try {
       const began = Date.now();
       await d.page.goto(`${BASE}/bites`);
-      await playing(d.page, '/0.mp4');
+      await play(d.page, '/0.mp4');
       console.log(`      first clip playing after ${((Date.now() - began) / 1000).toFixed(1)} s`);
     } finally {
       await d.close();
@@ -737,7 +751,7 @@ const steps = {
       for (const u of urls) d.net.set(u, {});
       for (const u of urls.slice(0, 2)) await d.net.seed(feedClips[0], [u]);
       await page.getByRole('button', { name: 'Try again' }).click();
-      await playing(page, '/0.mp4');
+      await play(page, '/0.mp4');
       await d.context.setOffline(true);
       await page.getByText("You're offline.").waitFor();
       await shot(page, 'offline');
@@ -750,8 +764,8 @@ const steps = {
     }
   },
 
-  async 'feed: reduced motion waits for a tap, and hiding the tab pauses'() {
-    const d = await device({ events: feedClips.slice(0, 1), options: { reducedMotion: 'reduce' } });
+  async 'feed: a clip waits for a tap, and hiding the tab pauses'() {
+    const d = await device({ events: feedClips.slice(0, 1) });
     const { page } = d;
     try {
       await page.goto(`${BASE}/bites`);
@@ -801,7 +815,7 @@ const steps = {
       await shot(page, 'recipe');
       await page.goBack();
       await more.click();
-      await playing(page, '/0.mp4');
+      await play(page, '/0.mp4');
       // A kind 22 clip from another app, by its nevent.
       const other = feedClips[5];
       await visit(
@@ -821,7 +835,7 @@ const steps = {
     const { page } = d;
     try {
       await page.goto(`${BASE}/bites`);
-      await playing(page, '/0.mp4');
+      await play(page, '/0.mp4');
       await openComposer(page);
       const box = dialog(page);
       must((await postButton(page).count()) === 0, 'can post nothing');
@@ -853,7 +867,7 @@ const steps = {
       if (process.env.VIDEO_DIR) await pause(1500);
 
       await page.reload();
-      await playing(page, file.name);
+      await play(page, file.name);
       await showing(page, 'Weeknight bread, start to finish');
       must((await look(page)).text.split('Weeknight bread').length === 2, 'the title shows twice');
       const view = page.getByTestId('view-recipe').first();
@@ -1130,7 +1144,7 @@ const steps = {
       const d = await device({ as, events });
       try {
         await d.page.goto(`${BASE}/bites`);
-        await playing(d.page, '/0.mp4');
+        await play(d.page, '/0.mp4');
         await openMenu(d.page, d.page.getByTestId('bite').first().locator('.menu button').first());
         must(!(await item(d.page).count()), 'someone else is offered Delete in /bites');
         await d.page.goto(`${BASE}/${naddr}`);
@@ -1158,7 +1172,7 @@ const steps = {
     };
     try {
       await page.goto(`${BASE}/bites`);
-      await playing(page, '/0.mp4');
+      await play(page, '/0.mp4');
       await ask();
       await box.getByText('This also deletes 1 other post of the same video.').waitFor();
       await shot(page, 'delete');
@@ -1191,7 +1205,7 @@ const steps = {
       // nos.lol may drop the clip, but the others still serve it and its copy.
       for (const u of urls.slice(1)) for (const e of [mineNow, copy]) await d.net.seed(e, [u]);
       await page.reload();
-      await playing(page, '/1.mp4');
+      await play(page, '/1.mp4');
       await page.goto(`${BASE}/${naddr}`);
       await page.getByText('This Bite was deleted by its creator.').waitFor();
       await shot(page, 'deleted-link');
@@ -1490,7 +1504,7 @@ const steps = {
       if (process.env.VIDEO_DIR)
         writeFileSync(join(process.env.VIDEO_DIR, `recorded-${ENGINE}.mp4`), file.bytes);
       await page.reload();
-      await playing(page, file.name);
+      await play(page, file.name);
     } finally {
       await d.close();
     }

@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { onMount, afterUpdate, createEventDispatcher } from 'svelte';
+  import { onMount, afterUpdate, createEventDispatcher, tick } from 'svelte';
   import { userPublickey } from '$lib/nostr';
   import { getConversation, setActiveConversation, addMessage } from '$lib/stores/messages';
   import { sendDirectMessage, sendNip04DirectMessage } from '$lib/nip17';
   import { createDmProtocol } from '$lib/dmProtocol';
+  import { unsavedCopies } from '$lib/ownCopy';
   import MessageBubble from './MessageBubble.svelte';
+  import OwnCopyNotice from './OwnCopyNotice.svelte';
   import CustomAvatar from '../../../components/CustomAvatar.svelte';
   import CustomName from '../../../components/CustomName.svelte';
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
@@ -47,6 +49,14 @@
       scrollToBottom();
     }
   });
+
+  // OwnCopyNotice opens without this component updating, and would stay behind the
+  // message box. Someone who scrolled up to read is left where they are.
+  $: if ($unsavedCopies) {
+    void tick().then(() => {
+      if (shouldAutoScroll) scrollToBottom();
+    });
+  }
 
   function scrollToBottom() {
     if (scrollContainer) {
@@ -135,6 +145,7 @@
           created_at={msg.created_at}
           protocol={msg.protocol}
         />
+        <OwnCopyNotice messageId={msg.id} />
       {/each}
     {/if}
   </div>

@@ -4,13 +4,16 @@
    * the 2-column grid in NourishResult.
    *
    * Design contract:
-   *   - Green-family only. Saturation varies by score tier — never amber,
-   *     never red. The card should read as "more or less of a good thing,"
-   *     not a report card.
+   *   - Botanical Herb green (--color-nourish / --color-nourish-mid) for
+   *     present dimensions (score ≥ 4) and calm neutral gray
+   *     (--color-caption / --color-text-secondary) for lightly-present
+   *     dimensions (score ≤ 3), including expanded low-score tiles — still
+   *     never amber, never red. The card reads as honest guidance without
+   *     a report-card grade or a false green health halo on low scores.
    *   - Three tiers: strong (7–10), moderate (4–6), light (0–3). Strong
-   *     gets the vivid accent; moderate gets medium; light gets a faded
-   *     track + muted label ("lightly present") in place of the numeric
-   *     score and tiny-bar visual.
+   *     gets the theme's Herb token; moderate gets --color-nourish-mid;
+   *     light gets a neutral gray bar, muted label ("lightly present"),
+   *     and neutral border/tint when expanded.
    *   - Tap expands in-place to show the per-dimension `reason` plus the
    *     numeric score (for users who want it). Other tiles in the grid
    *     stay put — CSS grid auto-rows handles the size change.
@@ -127,15 +130,15 @@
 </div>
 
 <style>
-  /* Three green tiers. CSS vars so callers / future themes can tune
-     without re-editing every tile. All three stay in the green family
-     — the whole point of this redesign is that nothing ever reads as
-     amber or red. */
+  /* Approved Pattern A ("Ember + Herb") tiers: theme-aware Herb green for
+     present dimensions (strong ≥7, moderate 4–6) and calm neutral gray for
+     lightly-present dimensions (≤3, including expanded tiles) to avoid a
+     false green health halo while still never reading as amber or red. */
   .tile {
-    --tile-green-strong: #22c55e;
-    --tile-green-moderate: #4ade80;
-    --tile-green-light: #86efac;
-    --tile-track-bg: rgba(255, 255, 255, 0.05);
+    --tile-strong: var(--color-nourish);
+    --tile-moderate: var(--color-nourish-mid);
+    --tile-light-bar: var(--color-caption);
+    --tile-track-bg: color-mix(in srgb, var(--color-text-primary) 10%, transparent);
 
     display: flex;
     flex-direction: column;
@@ -148,8 +151,12 @@
     min-width: 0;
   }
   .tile.expanded {
-    background: rgba(34, 197, 94, 0.05);
-    border-color: rgba(34, 197, 94, 0.2);
+    background: color-mix(in srgb, var(--color-nourish) 6%, var(--color-input-bg));
+    border-color: color-mix(in srgb, var(--color-nourish) 30%, transparent);
+  }
+  .tile.tile-light.expanded {
+    background: color-mix(in srgb, var(--color-caption) 8%, var(--color-input-bg));
+    border-color: var(--color-caption);
   }
 
   .tile-head {
@@ -165,12 +172,20 @@
     text-align: left;
     width: 100%;
     cursor: default;
+    border-radius: 0.25rem;
   }
   .tile-head.expandable {
     cursor: pointer;
   }
   .tile-head.expandable:hover {
     opacity: 0.85;
+  }
+  .tile-head:focus-visible {
+    outline: 2px solid var(--color-nourish);
+    outline-offset: 2px;
+  }
+  .tile-light .tile-head:focus-visible {
+    outline-color: var(--color-caption);
   }
 
   .tile-icon {
@@ -214,20 +229,20 @@
     transition: width 420ms ease-out, background 180ms ease;
   }
 
-  /* Tier saturation — strong is vivid and fully opaque; moderate eases
-     off slightly; light is noticeably muted. Same hue family
-     throughout so the visual register never says "warning." */
+  /* Tier colors — strong uses full Herb; moderate steps to --color-nourish-mid;
+     light (≤3) uses calm neutral gray so low scores never wear a green halo or
+     read as a warning. */
   .tile-strong .tile-fill {
-    background: var(--tile-green-strong);
+    background: var(--tile-strong);
     opacity: 1;
   }
   .tile-moderate .tile-fill {
-    background: var(--tile-green-moderate);
-    opacity: 0.85;
+    background: var(--tile-moderate);
+    opacity: 1;
   }
   .tile-light .tile-fill {
-    background: var(--tile-green-light);
-    opacity: 0.55;
+    background: var(--tile-light-bar);
+    opacity: 0.85;
   }
 
   .tile-soft {
@@ -268,7 +283,7 @@
   .tile-score {
     font-size: 0.78rem;
     font-weight: 700;
-    color: var(--tile-green-strong);
+    color: var(--tile-strong);
     line-height: 1.1;
   }
   .tile-score-max {
@@ -278,12 +293,10 @@
     margin-left: 0.05rem;
   }
 
-  /* Keep the score color tier-aware too — a light-tier dimension
-     shouldn't have a bright-green numeric in the expansion. */
+  /* Light-tier (≤3) scores stay neutral gray so expanded tiles never show
+     green on lightly-present dimensions; moderate scores keep --color-nourish
+     to stay ≥4.5:1 AA on every theme surface. */
   .tile-light .tile-score {
-    color: var(--tile-green-light);
-  }
-  .tile-moderate .tile-score {
-    color: var(--tile-green-moderate);
+    color: var(--color-text-secondary);
   }
 </style>

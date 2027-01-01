@@ -38,7 +38,7 @@
   import CheffyAvatar from '../../components/CheffyAvatar.svelte';
   import MembersPage from './MembersPage.svelte';
   import PlanPicker from './PlanPicker.svelte';
-  import MagicWandIcon from 'phosphor-svelte/lib/MagicWand';
+  import CookingPotIcon from 'phosphor-svelte/lib/CookingPot';
   import LeafIcon from 'phosphor-svelte/lib/Leaf';
   import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRight';
   import IdentificationBadgeIcon from 'phosphor-svelte/lib/IdentificationBadge';
@@ -350,45 +350,6 @@
     waitedOut: checkWaitedOut
   });
 
-  let managingSubscription = false;
-  let manageError: string | null = null;
-
-  async function handleManageSubscription() {
-    if (!currentMembership?.invoiceId || !browser) return;
-
-    managingSubscription = true;
-    manageError = null;
-
-    try {
-      const response = await fetch('/api/stripe/create-portal-session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sessionId: currentMembership.invoiceId,
-          returnUrl: window.location.href
-        })
-      });
-
-      if (!response.ok) {
-        const errData = await response
-          .json()
-          .catch(() => ({ error: 'Failed to open subscription portal' }));
-        throw new Error(errData.error || 'Failed to open subscription portal');
-      }
-
-      const { url } = await response.json();
-      if (url) {
-        window.location.href = url;
-      } else {
-        throw new Error('No portal URL returned');
-      }
-    } catch (err) {
-      console.error('[Membership] Portal error:', err);
-      manageError = err instanceof Error ? err.message : 'Failed to open subscription portal';
-      managingSubscription = false;
-    }
-  }
-
   async function handleClaimSpot() {
     if (!browser) return;
 
@@ -496,7 +457,7 @@
           >
             <span class="tool-strip-mark" aria-hidden="true">
               {#if tool.key === 'souschef'}
-                <MagicWandIcon size={18} weight="fill" />
+                <CookingPotIcon size={18} weight="fill" />
               {:else if tool.key === 'nourish'}
                 <LeafIcon size={18} weight="fill" />
               {:else}
@@ -526,7 +487,7 @@
           <div class="product-copy">
             <p class="tool-name">
               {#if tool.key === 'souschef'}
-                <MagicWandIcon size={14} weight="fill" />
+                <CookingPotIcon size={14} weight="fill" />
               {:else if tool.key === 'nourish'}
                 <LeafIcon size={14} weight="fill" />
               {:else}
@@ -723,20 +684,6 @@
               Expires {formatMembershipExpiry(currentMembership.expiresAt)}
             </p>
           </div>
-          {#if manageError}
-            <div class="manage-error">{manageError}</div>
-          {/if}
-          <button
-            class="manage-subscription-button"
-            on:click={handleManageSubscription}
-            disabled={managingSubscription}
-          >
-            {#if managingSubscription}
-              Opening portal...
-            {:else}
-              Manage Subscription
-            {/if}
-          </button>
         </div>
       </section>
     {/if}
@@ -1218,11 +1165,11 @@
   }
 
   .tool-strip-souschef {
-    --tool-accent: #a855f7;
+    --tool-accent: var(--color-primary);
   }
 
   .tool-strip-nourish {
-    --tool-accent: #22c55e;
+    --tool-accent: var(--color-nourish);
   }
 
   .tool-strip-mark {
@@ -1322,11 +1269,11 @@
   }
 
   .tool-souschef {
-    --tool-accent: #a855f7;
+    --tool-accent: var(--color-primary);
   }
 
   .tool-nourish {
-    --tool-accent: #22c55e;
+    --tool-accent: var(--color-nourish);
   }
 
   .product-copy {
@@ -1410,9 +1357,8 @@
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
   }
 
-  /* Sous Chef — mirrors the /souschef unified input (purple-scoped there). */
+  /* Sous Chef — mirrors the /souschef unified input. */
   .souschef-shot {
-    --color-primary: #a855f7;
     padding: 1rem;
     display: flex;
     flex-direction: column;
@@ -1508,8 +1454,8 @@
     font-weight: 500;
     padding: 0.25rem 0.55rem;
     border-radius: 9999px;
-    background: rgba(34, 197, 94, 0.1);
-    color: var(--color-success);
+    background: color-mix(in srgb, var(--color-nourish) 10%, transparent);
+    color: var(--color-nourish);
     white-space: nowrap;
   }
 
@@ -2372,10 +2318,6 @@
     font-weight: 600;
   }
 
-  .active-membership-details {
-    margin-bottom: 1.5rem;
-  }
-
   .membership-tier-name {
     font-size: 1.5rem;
     font-weight: 700;
@@ -2387,40 +2329,6 @@
     color: var(--color-caption);
     font-size: 0.95rem;
     margin: 0;
-  }
-
-  .manage-error {
-    background: rgba(220, 38, 38, 0.1);
-    border: 1px solid rgba(220, 38, 38, 0.3);
-    color: var(--color-danger);
-    padding: 0.75rem;
-    border-radius: 8px;
-    margin-bottom: 1rem;
-    font-size: 0.9rem;
-    text-align: center;
-  }
-
-  .manage-subscription-button {
-    width: 100%;
-    padding: 0.875rem 1.5rem;
-    background: transparent;
-    border: 2px solid var(--color-primary);
-    border-radius: 10px;
-    color: var(--color-primary);
-    font-size: 1rem;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.2s ease;
-  }
-
-  .manage-subscription-button:hover:not(:disabled) {
-    background: var(--color-action-hover);
-    color: var(--color-on-action);
-  }
-
-  .manage-subscription-button:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
   }
 
   html.dark .active-membership-card {

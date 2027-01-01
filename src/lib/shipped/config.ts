@@ -1,12 +1,22 @@
 /**
  * /pow ("Proof of Work") configuration.
  *
- * REPOS is the ONLY allowlist. Nothing in the pow pipeline reads the org
- * as a whole: the sync walks these repos by name, rollup() drops any
- * record from elsewhere, and PR 2's org webhook must filter against this
- * same list (the org also holds private repos, e.g. member-relay, whose
- * PR titles must never reach a public page). The fine-grained token is
- * scoped to these repos too — that's the second wall.
+ * PUBLIC_REPOS and COUNT_ONLY_REPOS together form the ONLY allowlist
+ * (REPOS). Nothing in the pow pipeline reads the org as a whole: the sync
+ * walks these repos by name, rollup() drops any record from elsewhere, and
+ * the org webhook filters against this same allowlist.
+ *
+ * - PUBLIC_REPOS carry full PR metadata (title, URL, number, labels) and
+ *   populate "Recently shipped".
+ * - COUNT_ONLY_REPOS are private repos counted for aggregate stats only
+ *   (totals, daily map, monthly counts, streak, contributors). Title, URL,
+ *   PR number, labels, branch, and file names are never queried (where
+ *   avoidable), never stored in KV, never logged, and never returned by
+ *   /api/pow or /pow. Webhook edited/labeled events for them are ignored.
+ *
+ * The fine-grained GitHub token is scoped to these five repos with
+ * read-only Pull requests permission (plus automatic Metadata) — that's
+ * the second wall.
  */
 
 export const POW_ORG = 'zapcooking';
@@ -14,12 +24,27 @@ export const POW_ORG = 'zapcooking';
 /** Lightning address behind the /pow page's "zap the team" button. */
 export const TEAM_LIGHTNING_ADDRESS = 'zapcooking@sats.zap.cooking';
 
-/** `mobile` is dormant in 2026 and deliberately left out; re-add here. */
-export const REPOS = ['frontend', 'zap_cooking_android', 'zapcooking_ios'] as const;
+/** Public repos shown with full metadata, including "Recently shipped". `mobile` is dormant in 2026 and left out. */
+export const PUBLIC_REPOS = ['frontend', 'zap_cooking_android', 'zapcooking_ios'] as const;
+export type PublicPowRepo = (typeof PUBLIC_REPOS)[number];
+
+/** Private repos counted for aggregate totals/activity only — never "Recently shipped", no titles/links/numbers/labels. */
+export const COUNT_ONLY_REPOS = ['member-relay', 'feed-relay'] as const;
+export type CountOnlyPowRepo = (typeof COUNT_ONLY_REPOS)[number];
+
+export const REPOS = [...PUBLIC_REPOS, ...COUNT_ONLY_REPOS] as const;
 export type PowRepo = (typeof REPOS)[number];
 
 export function isPowRepo(repo: string): repo is PowRepo {
   return (REPOS as readonly string[]).includes(repo);
+}
+
+export function isPublicPowRepo(repo: string): repo is PublicPowRepo {
+  return (PUBLIC_REPOS as readonly string[]).includes(repo);
+}
+
+export function isCountOnlyRepo(repo: string): repo is CountOnlyPowRepo {
+  return (COUNT_ONLY_REPOS as readonly string[]).includes(repo);
 }
 
 /**

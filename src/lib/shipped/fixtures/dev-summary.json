@@ -9,11 +9,11 @@
  "generatedAt": "2026-09-26T12:24:06.553Z",
  "asOfDate": "2026-09-26",
  "totals": {
-  "prs": 966,
-  "additions": 588882,
-  "deletions": 138622,
-  "countedAdditions": 443352,
-  "countedDeletions": 116773,
+  "prs": 1082,
+  "additions": 622802,
+  "deletions": 147102,
+  "countedAdditions": 477272,
+  "countedDeletions": 125253,
   "contributors": 5,
   "activeDays": 177
  },
@@ -38,12 +38,28 @@
    "deletions": 11312,
    "countedAdditions": 62516,
    "countedDeletions": 11111
+  },
+  "member-relay": {
+   "prs": 36,
+   "additions": 11520,
+   "deletions": 2880,
+   "countedAdditions": 11520,
+   "countedDeletions": 2880
+  },
+  "feed-relay": {
+   "prs": 80,
+   "additions": 22400,
+   "deletions": 5600,
+   "countedAdditions": 22400,
+   "countedDeletions": 5600
   }
  },
  "daily": {
   "2026-09-25": {
    "frontend": 2,
-   "zap_cooking_android": 12
+   "zap_cooking_android": 12,
+   "member-relay": 5,
+   "feed-relay": 11
   },
   "2026-09-24": {
    "zapcooking_ios": 3,
@@ -62,7 +78,9 @@
   "2026-09-19": {
    "zapcooking_ios": 12,
    "frontend": 5,
-   "zap_cooking_android": 1
+   "zap_cooking_android": 1,
+   "member-relay": 4,
+   "feed-relay": 14
   },
   "2026-09-14": {
    "frontend": 4
@@ -75,7 +93,9 @@
   },
   "2026-09-10": {
    "zapcooking_ios": 2,
-   "frontend": 1
+   "frontend": 1,
+   "member-relay": 5,
+   "feed-relay": 10
   },
   "2026-09-09": {
    "zapcooking_ios": 7
@@ -101,7 +121,9 @@
   "2026-09-02": {
    "frontend": 2,
    "zapcooking_ios": 3,
-   "zap_cooking_android": 3
+   "zap_cooking_android": 3,
+   "member-relay": 6,
+   "feed-relay": 12
   },
   "2026-09-01": {
    "zapcooking_ios": 9,
@@ -115,7 +137,8 @@
   "2026-08-30": {
    "zapcooking_ios": 9,
    "frontend": 1,
-   "zap_cooking_android": 1
+   "zap_cooking_android": 1,
+   "feed-relay": 9
   },
   "2026-08-29": {
    "zapcooking_ios": 9
@@ -135,7 +158,9 @@
   },
   "2026-08-18": {
    "frontend": 14,
-   "zap_cooking_android": 1
+   "zap_cooking_android": 1,
+   "member-relay": 4,
+   "feed-relay": 11
   },
   "2026-08-17": {
    "zap_cooking_android": 5
@@ -153,7 +178,9 @@
   },
   "2026-08-05": {
    "zapcooking_ios": 6,
-   "frontend": 1
+   "frontend": 1,
+   "member-relay": 5,
+   "feed-relay": 8
   },
   "2026-08-04": {
    "frontend": 1
@@ -201,7 +228,9 @@
    "frontend": 2
   },
   "2026-07-22": {
-   "frontend": 3
+   "frontend": 3,
+   "member-relay": 4,
+   "feed-relay": 5
   },
   "2026-07-20": {
    "frontend": 6
@@ -222,7 +251,8 @@
    "frontend": 1
   },
   "2026-07-15": {
-   "zap_cooking_android": 2
+   "zap_cooking_android": 2,
+   "member-relay": 3
   },
   "2026-07-14": {
    "zap_cooking_android": 6,
@@ -631,7 +661,9 @@
    "byRepo": {
     "frontend": 78,
     "zap_cooking_android": 0,
-    "zapcooking_ios": 0
+    "zapcooking_ios": 0,
+    "member-relay": 0,
+    "feed-relay": 0
    }
   },
   {
@@ -644,7 +676,9 @@
    "byRepo": {
     "frontend": 85,
     "zap_cooking_android": 0,
-    "zapcooking_ios": 0
+    "zapcooking_ios": 0,
+    "member-relay": 0,
+    "feed-relay": 0
    }
   },
   {
@@ -657,7 +691,9 @@
    "byRepo": {
     "frontend": 49,
     "zap_cooking_android": 0,
-    "zapcooking_ios": 0
+    "zapcooking_ios": 0,
+    "member-relay": 0,
+    "feed-relay": 0
    }
   },
   {
@@ -670,7 +706,9 @@
    "byRepo": {
     "frontend": 78,
     "zap_cooking_android": 0,
-    "zapcooking_ios": 0
+    "zapcooking_ios": 0,
+    "member-relay": 0,
+    "feed-relay": 0
    }
   },
   {
@@ -683,7 +721,9 @@
    "byRepo": {
     "frontend": 32,
     "zap_cooking_android": 0,
-    "zapcooking_ios": 0
+    "zapcooking_ios": 0,
+    "member-relay": 0,
+    "feed-relay": 0
    }
   },
   {
@@ -696,46 +736,54 @@
    "byRepo": {
     "frontend": 66,
     "zap_cooking_android": 109,
-    "zapcooking_ios": 0
+    "zapcooking_ios": 0,
+    "member-relay": 0,
+    "feed-relay": 0
    }
   },
   {
    "month": "2026-07",
-   "prs": 199,
-   "additions": 77252,
-   "deletions": 10749,
-   "countedAdditions": 77184,
-   "countedDeletions": 10676,
+   "prs": 211,
+   "additions": 80892,
+   "deletions": 11659,
+   "countedAdditions": 80824,
+   "countedDeletions": 11586,
    "byRepo": {
     "frontend": 111,
     "zap_cooking_android": 88,
-    "zapcooking_ios": 0
+    "zapcooking_ios": 0,
+    "member-relay": 7,
+    "feed-relay": 5
    }
   },
   {
    "month": "2026-08",
-   "prs": 97,
-   "additions": 53536,
-   "deletions": 5380,
-   "countedAdditions": 52592,
-   "countedDeletions": 4161,
+   "prs": 134,
+   "additions": 64256,
+   "deletions": 8060,
+   "countedAdditions": 63312,
+   "countedDeletions": 6841,
    "byRepo": {
     "frontend": 43,
     "zap_cooking_android": 20,
-    "zapcooking_ios": 34
+    "zapcooking_ios": 34,
+    "member-relay": 9,
+    "feed-relay": 28
    }
   },
   {
    "month": "2026-09",
-   "prs": 173,
-   "additions": 225581,
-   "deletions": 17658,
-   "countedAdditions": 89625,
-   "countedDeletions": 17358,
+   "prs": 240,
+   "additions": 245141,
+   "deletions": 22548,
+   "countedAdditions": 109185,
+   "countedDeletions": 22248,
    "byRepo": {
     "frontend": 88,
     "zap_cooking_android": 18,
-    "zapcooking_ios": 67
+    "zapcooking_ios": 67,
+    "member-relay": 20,
+    "feed-relay": 47
    }
   }
  ],
@@ -743,9 +791,9 @@
   {
    "kind": "human",
    "login": "spe1020",
-   "prs": 553,
-   "countedAdditions": 304600,
-   "countedDeletions": 62837
+   "prs": 669,
+   "countedAdditions": 338520,
+   "countedDeletions": 71317
   },
   {
    "kind": "human",
@@ -809,7 +857,7 @@
    "id": "PR_kwDOMyb6Fs8AAAABFNBkkw",
    "repo": "frontend",
    "number": 754,
-   "title": "feat(pow): /pow data layer — org merged-PR stats at /api/pow",
+   "title": "feat(pow): /pow data layer \u2014 org merged-PR stats at /api/pow",
    "url": "https://github.com/zapcooking/frontend/pull/754",
    "author": "spe1020",
    "mergedAt": "2026-09-26T01:53:31Z",
@@ -949,7 +997,7 @@
    "id": "PR_kwDOSzGCNc8AAAABESEA-g",
    "repo": "zap_cooking_android",
    "number": 262,
-   "title": "feat(nav): match iOS — Search in the bottom bar, wallet in the drawer",
+   "title": "feat(nav): match iOS \u2014 Search in the bottom bar, wallet in the drawer",
    "url": "https://github.com/zapcooking/zap_cooking_android/pull/262",
    "author": "dmnyc",
    "mergedAt": "2026-09-25T11:25:17Z",

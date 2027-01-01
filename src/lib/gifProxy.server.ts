@@ -1,5 +1,6 @@
 import { error } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import { isSecretKeyInput } from '$lib/nip19Input';
 import { countRequest, type RateDatabase } from '$lib/rateCounter.server';
 
 /**
@@ -48,6 +49,8 @@ export async function proxyGifRequest(
 
   const q = (params.get('q') || '').trim().slice(0, QUERY_MAX);
   if (!q) throw error(400, 'Missing search term');
+  // The composer checks this before it asks; this covers every other caller.
+  if (isSecretKeyInput(q)) throw error(400, 'Not a search term');
 
   const refused = await countRequest(ctx.db, {
     ip: ctx.ip,

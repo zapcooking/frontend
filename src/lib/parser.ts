@@ -2,9 +2,18 @@ import MarkdownIt from 'markdown-it';
 import tlds from 'tlds';
 import { get, writable } from 'svelte/store';
 import { nip19 } from 'nostr-tools';
-import { sanitizeHTML } from '$lib/sanitize';
+import { sanitizeHTML, sanitizeRecipeAnswerHTML } from '$lib/sanitize';
 
 const md = new MarkdownIt({ linkify: true });
+
+// Locked-down markdown renderer for Cheffy replies grounded in an attached
+// recipe: no raw HTML, no bare-domain linkification, and link/image/autolink
+// rules disabled. Routed through sanitizeRecipeAnswerHTML without enhanceContent.
+const recipeAnswerMd = new MarkdownIt({ html: false, linkify: false }).disable([
+  'link',
+  'image',
+  'autolink'
+]);
 
 // linkify-it only fuzzy-links scheme-less domains on a short built-in TLD
 // list (com, net, org, … plus 2-letter ccTLDs), so `zap.cooking`,
@@ -348,6 +357,16 @@ export function parseMarkdown(markdown: string, mentionNamesRevision?: number) {
   const parsedMarkdown = md.render(markdown);
   const sanitized = sanitizeHTML(parsedMarkdown);
   return enhanceContent(sanitized);
+}
+
+/**
+ * Render markdown for a Cheffy answer that had an attached recipe in its
+ * turn or history: blocks all links, images, embeds, mentions, and hashtag
+ * links while keeping ordinary formatting (headings, lists, bold, code).
+ */
+export function parseRecipeAnswerMarkdown(markdown: string): string {
+  const parsed = recipeAnswerMd.render(markdown || '');
+  return sanitizeRecipeAnswerHTML(parsed);
 }
 
 // Re-export pure, zero-dependency recipe markdown utilities for backward compatibility.
