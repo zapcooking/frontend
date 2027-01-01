@@ -157,7 +157,7 @@
     white-space: nowrap;
   }
   .nourish-pill:hover {
-    background: color-mix(in srgb, var(--color-nourish) 14%, transparent);
+    background: color-mix(in srgb, var(--color-nourish) 10%, transparent);
     border-color: color-mix(in srgb, var(--color-nourish) 40%, transparent);
   }
   .nourish-pill:focus-visible {

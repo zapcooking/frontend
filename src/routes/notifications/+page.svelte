@@ -883,7 +883,7 @@
                   {:else if type === 'zap'}
                     <ZapIcon size={16} weight="fill" color="#f59e0b" />
                   {:else if type === 'mention'}
-                    <MentionIcon size={16} weight="bold" color="var(--color-primary)" />
+                    <MentionIcon size={16} weight="bold" color="#0d9488" />
                   {/if}
                 </div>
                 {#if isGrouped}
