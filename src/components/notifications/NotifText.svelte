@@ -1,8 +1,11 @@
 <script lang="ts">
   import { nip19 } from 'nostr-tools';
   import CustomName from '../CustomName.svelte';
+  import CustomEmojiText from '../CustomEmojiText.svelte';
 
   export let text: string = '';
+  /** Its custom emoji (NIP-30). */
+  export let emojiTags: string[][] | undefined = undefined;
 
   type Segment =
     | { type: 'text'; value: string }
@@ -100,7 +103,7 @@
   $: segments = parse(text);
 </script>
 
-{#each segments as seg, i (i)}{#if seg.type === 'text'}{seg.value}{:else if seg.type === 'mention'}<span class="notif-mention">@<CustomName pubkey={seg.pubkey} /></span>{:else if seg.type === 'ref'}<span class="notif-ref">{seg.label}</span>{:else if seg.type === 'url'}<a href={seg.href} class="notif-link" target="_blank" rel="noopener noreferrer">{seg.href.replace(/^https?:\/\//, '').split('/')[0]}</a>{/if}{/each}
+{#each segments as seg, i (i)}{#if seg.type === 'text'}<CustomEmojiText text={seg.value} tags={emojiTags} />{:else if seg.type === 'mention'}<span class="notif-mention">@<CustomName pubkey={seg.pubkey} /></span>{:else if seg.type === 'ref'}<span class="notif-ref">{seg.label}</span>{:else if seg.type === 'url'}<a href={seg.href} class="notif-link" target="_blank" rel="noopener noreferrer">{seg.href.replace(/^https?:\/\//, '').split('/')[0]}</a>{/if}{/each}
 
 <style>
   .notif-mention {

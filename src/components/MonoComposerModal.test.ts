@@ -57,6 +57,15 @@ it('closes the composer from its arrow, which is what saves the draft', async ()
   expect(destroy).toHaveBeenCalledTimes(1);
 });
 
+it('closes the same way from the logo beside the arrow', async () => {
+  const logos = document.querySelectorAll<HTMLElement>('#dialog-bar img');
+  expect(logos).toHaveLength(2); // one per light and dark
+  logos[1].click();
+  await tick();
+  expect(get(monoComposerTab)).toBeNull();
+  expect(destroy).toHaveBeenCalledTimes(1);
+});
+
 it('does not close from its arrow while a post goes out', async () => {
   setPosting(true);
   await tick();

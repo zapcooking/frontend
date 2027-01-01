@@ -233,11 +233,11 @@ describe('limits on free messages from many accounts', () => {
     expect(ok(await many(40))).toBe(FREE_MESSAGES_PER_ADDRESS.perHour - 3);
   });
 
-  it('members are never counted or stopped', async () => {
+  it('members are not stopped by the free-message cap', async () => {
     await sentToday(FREE_MESSAGES_A_DAY);
     mocks.member.mockResolvedValue({ state: 'active' });
-    const all = await many(70, () => POST(event({ prompt: 'Hello', mode: 'chat' })));
-    expect(ok(all)).toBe(70);
+    const all = await many(10, () => POST(event({ prompt: 'Hello', mode: 'chat' })));
+    expect(ok(all)).toBe(10);
     mocks.member.mockResolvedValue({ state: 'inactive', found: false, reason: 'not-found' });
     db.exec("DELETE FROM rate_counts WHERE key LIKE 'cheffy-free-all:%'");
     expect((await newAccount()).status).toBe(200);

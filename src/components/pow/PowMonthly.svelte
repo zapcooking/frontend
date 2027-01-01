@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { REPOS } from '$lib/shipped/config';
-  import { REPO_LABELS, formatNumber, monthlyRows } from '$lib/shipped/viewModel';
+  import { GROUP_LABELS, REPO_GROUPS, formatNumber, monthlyRows } from '$lib/shipped/viewModel';
   import type { PowPayload } from '$lib/shipped/types';
 
   export let summary: PowPayload;
@@ -63,16 +62,16 @@
               <div class="split">
                 {#if r.prs > 0}
                   <div class="bar" aria-hidden="true">
-                    {#each REPOS as repo}
-                      {#if r.byRepo[repo] > 0}
-                        <span class="seg seg-{repo}" style="flex: {r.byRepo[repo]}" />
+                    {#each REPO_GROUPS as group}
+                      {#if r.byGroup[group] > 0}
+                        <span class="seg seg-{group}" style="flex: {r.byGroup[group]}" />
                       {/if}
                     {/each}
                   </div>
                 {/if}
                 <span class="split-text">
-                  {REPOS.filter((repo) => r.byRepo[repo] > 0)
-                    .map((repo) => `${REPO_LABELS[repo]} ${r.byRepo[repo]}`)
+                  {REPO_GROUPS.filter((group) => r.byGroup[group] > 0)
+                    .map((group) => `${GROUP_LABELS[group]} ${r.byGroup[group]}`)
                     .join(' · ') || '—'}
                 </span>
               </div>
@@ -186,6 +185,10 @@
   }
   .seg-zapcooking_ios {
     background: var(--color-caption);
+  }
+  /* Brand Guide (02 · Color): Maize (#FFAA00), small accent. */
+  .seg-relays {
+    background: #ffaa00;
   }
   .split-text {
     font-size: 0.8125rem;

@@ -283,6 +283,30 @@ describe('lasting preferences vs one-time requests', () => {
     });
     expect(r).toEqual({ applies: [], overridden: [], chatOnly: [], withheld: [], swaps: [] });
   });
+
+  it('drops householdServings when an attached recipe carries servings on screen, and restores it once cleared', () => {
+    const withRecipeServings = cheffyProfileApplicability(FULL, {
+      prompt: 'Make this dinner recipe faster tonight',
+      mode: 'chat',
+      hasRecipeServings: true
+    });
+    expect(withRecipeServings.applies).toEqual(['weeknightMaxMinutes', 'pantryFirst']);
+    expect(withRecipeServings.overridden).not.toContain('householdServings');
+    expect(
+      buildCheffyProfilePayload(FULL, withRecipeServings.applies, withRecipeServings.swaps)
+    ).toEqual({ weeknightMaxMinutes: 25, pantryFirst: true });
+
+    const withoutRecipeServings = cheffyProfileApplicability(FULL, {
+      prompt: 'Make this dinner recipe faster tonight',
+      mode: 'chat',
+      hasRecipeServings: false
+    });
+    expect(withoutRecipeServings.applies).toEqual([
+      'householdServings',
+      'weeknightMaxMinutes',
+      'pantryFirst'
+    ]);
+  });
 });
 
 describe('each remembered value is judged by its own clause (PR #1067 review)', () => {

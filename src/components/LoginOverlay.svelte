@@ -49,7 +49,7 @@
       if (authManager) {
         authState = authManager.getState();
 
-        unsubscribe = authManager.subscribe((state: AuthState) => {
+        const onState = (state: AuthState) => {
           authState = state;
 
           if (state.isAuthenticated && state.publicKey) {
@@ -68,7 +68,11 @@
             loginOverlayOpen.set(false);
             if (target) goto(target);
           }
-        });
+        };
+        unsubscribe = authManager.subscribe(onState);
+        // Signed in already: a saved sign-in was restored before this opened,
+        // so no change is coming to close it.
+        if (authState.isAuthenticated) onState(authState);
       }
     } catch (error) {
       console.error('Failed to initialize auth manager in login overlay:', error);

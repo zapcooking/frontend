@@ -2,7 +2,7 @@
   import { onMount, createEventDispatcher } from 'svelte';
   import { viewportPanel } from '$lib/actions/viewportPanel';
   import { goto } from '$app/navigation';
-  import SparkleIcon from 'phosphor-svelte/lib/Sparkle';
+  import CookingPotIcon from 'phosphor-svelte/lib/CookingPot';
   import LeafIcon from 'phosphor-svelte/lib/Leaf';
   import CheffyIcon from './icons/CheffyIcon.svelte';
   import { openCheffy } from '$lib/stores/cheffyChat';
@@ -20,8 +20,8 @@
       href: '/souschef',
       label: 'Sous Chef',
       blurb: 'Turn a link, text, or photo into a recipe',
-      Icon: SparkleIcon,
-      accent: 'rgb(168, 85, 247)'
+      Icon: CookingPotIcon,
+      accent: 'var(--color-primary)'
     },
     {
       // Opens the floating Cheffy messenger in place (A2 relocation of
@@ -40,7 +40,7 @@
       label: 'Nourish',
       blurb: "See what's actually in a meal",
       Icon: LeafIcon,
-      accent: 'rgb(34, 197, 94)'
+      accent: 'var(--color-nourish)'
     }
   ];
 

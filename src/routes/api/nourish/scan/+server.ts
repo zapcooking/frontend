@@ -12,7 +12,7 @@
  *   pubkey: string;
  *   text?: string;        // Free-form food description (>= 3 chars if provided)
  *   title?: string;       // Optional label
- *   imageData?: string;   // Optional base64-encoded image for vision analysis (max ~20MB)
+ *   imageData?: string;   // Optional base64-encoded image for vision analysis (max ~10MB)
  * }
  *
  * Success response:
@@ -37,7 +37,16 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { NOURISH_CACHE_VERSION, NOURISH_PROMPT_VERSION, computeOverallScore } from '$lib/nourish/types';
 import { authenticateNourish, requireMembership } from '../membershipCheck';
 import { createAiClient, generateJson, safeErrorSummary, type AiMessage } from '$lib/server/ai';
+import {
+	NOURISH_SCAN_LIMITS,
+	countAiRequest,
+	readBoundedBody
+} from '$lib/server/ai/rateLimits.server';
 import { hasValidCoreScores } from '$lib/nourish/scoreSheet';
+
+// Matches ask-photo and zappy/scan: 10 MiB binary base64-encodes to ~13.33 MiB.
+const MAX_SCAN_IMAGE_CHARS = 14 * 1024 * 1024;
+const MAX_SCAN_BODY_BYTES = 15 * 1024 * 1024;
 
 const SCAN_PROMPT = `You are a food analysis assistant for a cooking platform. Analyze the following food description and return nine food scores: eight Nourish health dimensions, and one Audience appeal dimension.
 
@@ -204,7 +213,20 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 
 		// Read the body ONCE as bytes: the NIP-98 payload hash is computed over
 		// exactly these bytes, and the JSON is parsed from the same buffer.
-		const bodyBytes = new Uint8Array(await request.arrayBuffer());
+		const bodyRead = await readBoundedBody(request, MAX_SCAN_BODY_BYTES);
+		if (!bodyRead.ok) {
+			return json(
+				{
+					success: false,
+					error:
+						bodyRead.reason === 'too-large'
+							? 'Image is too large. Please use an image under 10MB.'
+							: 'Invalid request body'
+				},
+				{ status: 400 }
+			);
+		}
+		const bodyBytes = bodyRead.bytes;
 		let body: any;
 		try {
 			body = JSON.parse(new TextDecoder().decode(bodyBytes));
@@ -216,10 +238,10 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 		const hasText = typeof text === 'string' && text.trim().length >= 3;
 		const hasImage = typeof imageData === 'string' && imageData.length > 0;
 
-		// Server-side image size limit (~20MB base64 ≈ ~27MB string)
-		if (hasImage && imageData.length > 28_000_000) {
+		// Server-side image size limit (10 MiB binary ≈ ~13.33 MiB base64)
+		if (hasImage && imageData.length > MAX_SCAN_IMAGE_CHARS) {
 			return json(
-				{ success: false, error: 'Image is too large. Please use an image under 20MB.' },
+				{ success: false, error: 'Image is too large. Please use an image under 10MB.' },
 				{ status: 400 }
 			);
 		}
@@ -246,6 +268,33 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 		const membershipError = await requireMembership(auth.pubkey, platform);
 		if (membershipError) return membershipError;
 
+		const limited = await countAiRequest(
+			(platform?.env as any)?.SCHEDULER_DB,
+			auth.pubkey ?? 'dev',
+			NOURISH_SCAN_LIMITS
+		);
+		if (limited === 'unavailable') {
+			return json(
+				{
+					success: false,
+					code: 'TRY_AGAIN',
+					error: 'Nourish scan is temporarily unavailable. Please try again shortly.'
+				},
+				{ status: 503 }
+			);
+		}
+		if (limited) {
+			return json(
+				{
+					success: false,
+					code: 'RATE_LIMITED',
+					error: 'You have reached the Nourish scan limit for now. Please try again later.',
+					retryAfter: limited.retryAfter
+				},
+				{ status: 429, headers: { 'Retry-After': String(limited.retryAfter) } }
+			);
+		}
+
 		// Build messages for the model
 		let messages: AiMessage[];
 
@@ -268,8 +317,8 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 				{ role: 'user', content: userContent }
 			];
 		} else {
-			// Text-only mode
-			const prompt = SCAN_PROMPT.replace('{{text}}', text.trim().slice(0, 2000));
+			// Text-only mode — insert caller text literally
+			const prompt = SCAN_PROMPT.replace('{{text}}', () => text.trim().slice(0, 2000));
 			messages = [{ role: 'system', content: prompt }];
 		}
 

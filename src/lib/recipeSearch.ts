@@ -72,6 +72,8 @@ interface SearchDependencies<E extends RecipeSearchEvent> {
   isBlocked: (event: E) => boolean;
   onResults: (results: RecipeSearchResult[]) => void;
   onLoading: (loading: boolean) => void;
+  /** True when the relay never finished answering. What did arrive is kept. */
+  onFailed?: (failed: boolean) => void;
   limit?: number;
   timeoutMs?: number;
 }
@@ -98,6 +100,7 @@ export function createRecipeSearch<E extends RecipeSearchEvent>(deps: SearchDepe
     stop();
     const query = rawQuery.trim();
     deps.onResults([]);
+    deps.onFailed?.(false);
     if (!query) return;
     const current = generation;
     const results: RecipeSearchResult[] = [];
@@ -106,8 +109,13 @@ export function createRecipeSearch<E extends RecipeSearchEvent>(deps: SearchDepe
     const finish = () => {
       if (current === generation) stop();
     };
+    const fail = () => {
+      if (current !== generation) return;
+      stop();
+      deps.onFailed?.(true);
+    };
     // Includes connection time, so an unreachable relay cannot leave the spinner indefinitely.
-    timer = setTimeout(finish, deps.timeoutMs ?? 6000);
+    timer = setTimeout(fail, deps.timeoutMs ?? 6000);
     try {
       await deps.connect();
       if (current !== generation) return;
@@ -126,7 +134,7 @@ export function createRecipeSearch<E extends RecipeSearchEvent>(deps: SearchDepe
       if (current === generation) subscription = nextSubscription;
       else nextSubscription.stop();
     } catch {
-      finish();
+      fail();
     }
   }
   return { run, stop };

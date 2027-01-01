@@ -21,6 +21,7 @@
   import { judgeReplies, nspamHiddenAuthors } from '$lib/nspam/spamFilter';
   import {
     replyDraftsStore,
+    replyPublishingStore,
     replyDraftResumeTarget,
     prunePublishedReplyDrafts
   } from '$lib/replyDraftStore';
@@ -29,9 +30,12 @@
   import CustomName from '../../components/CustomName.svelte';
   import NoteContent from '../../components/NoteContent.svelte';
   import PollDisplay from '../../components/PollDisplay.svelte';
+  import ZapPollDisplay from '../../components/ZapPollDisplay.svelte';
   import NoteActionBar from '../../components/NoteActionBar.svelte';
   import NoteReactionPills from '../../components/NoteReactionPills.svelte';
   import ThreadRow from '../../components/comments/ThreadRow.svelte';
+  import SendingPosts from '../../components/SendingPosts.svelte';
+  import { sendingPosts } from '$lib/stores/sendingPosts';
   import SubReplyList from '../../components/comments/SubReplyList.svelte';
   import { buildReplyTree, getReplyParentId, getThreadRootId } from '$lib/thread/replyParent';
   import { splitThreadByFocus } from '$lib/thread/threadScope';
@@ -810,7 +814,8 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
     // Narrowing doesn't survive into the find() callback for the mutable
     // `event` binding — read it into a const first.
     const current = event;
-    if (!current) return '';
+    // On its way out, it's shown among the replies instead.
+    if (!current || $replyPublishingStore.has(current.id)) return '';
     return (
       $replyDraftsStore.find(
         (d) => d.targetId === current.id && d.pubkey === $userPublickey
@@ -1078,6 +1083,8 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
                     </div>
                     {#if parentNote.kind === 1068}
                       <PollDisplay event={parentNote} />
+                    {:else if parentNote.kind === 6969}
+                      <ZapPollDisplay event={parentNote} />
                     {:else}
                       <a
                         href="{eventPath(parentNote)}"
@@ -1085,7 +1092,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
                         style="color: var(--color-text-secondary)"
                       >
                         <SensitiveCover event={parentNote}>
-                          <NoteContent content={parentNote.content} showNostrEmbeds={false} />
+                          <NoteContent content={parentNote.content} emojiTags={parentNote.tags} showNostrEmbeds={false} />
                         </SensitiveCover>
                       </a>
                     {/if}
@@ -1181,6 +1188,8 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
       <div class="text-[17px] leading-normal mb-2" style="color: var(--color-text-primary)">
         {#if event.kind === 1068}
           <PollDisplay {event} />
+        {:else if event.kind === 6969}
+          <ZapPollDisplay {event} />
         {:else if isVideoEvent}
           <!-- NIP-71 video: title, content, hashtag chips, player —
                the same order the reference client (Jumble) renders. -->
@@ -1245,7 +1254,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
           {/each}
         </div>
       {:else if directReplies.length === 0}
-        {#if isTopLevelFocus}
+        {#if isTopLevelFocus && !$sendingPosts.some((p) => p.targetId === event?.id)}
           <!-- The empty-state nudge only makes sense on a top-level post.
                When the focused note is itself a reply, an empty reply list
                is normal — stay quiet instead of nudging. -->
@@ -1279,6 +1288,10 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
             />
           {/each}
         </div>
+      {/if}
+
+      {#if event}
+        <SendingPosts targets={[event.id]} arrived={replies} />
       {/if}
 
       <!-- Reply affordance for reply-focused views (top-level notes have

@@ -314,13 +314,16 @@ export async function runScoringPipeline(
 ): Promise<ScoringPipelineResult> {
 	const { title, ingredients, tags, servings } = input;
 
-	const prompt = NOURISH_PROMPT.replace('{{title}}', title || 'Untitled')
-		.replace('{{servings}}', servings || 'Not specified')
-		.replace('{{tags}}', Array.isArray(tags) && tags.length > 0 ? tags.join(', ') : 'None')
-		.replace(
-			'{{ingredients}}',
-			ingredients.map((i: string) => `- ${i}`).join('\n')
-		);
+	const promptValues: Record<string, string> = {
+		title: title || 'Untitled',
+		servings: servings || 'Not specified',
+		tags: Array.isArray(tags) && tags.length > 0 ? tags.join(', ') : 'None',
+		ingredients: ingredients.map((i: string) => `- ${i}`).join('\n')
+	};
+	const prompt = NOURISH_PROMPT.replace(
+		/\{\{(title|servings|tags|ingredients)\}\}/g,
+		(_, key: string) => promptValues[key] ?? ''
+	);
 
 	const result = await generateJson(
 		ai,

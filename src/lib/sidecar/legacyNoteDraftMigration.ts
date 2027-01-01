@@ -1,6 +1,6 @@
 import { stripAttachmentUrlLines, type MediaAttachment } from '$lib/composerMedia';
 import { draftHasContent, type DraftFields, type DraftMedia, type SendChoices } from '$lib/composerDrafts';
-import type { PollConfig, ZapPollConfig } from '$lib/polls';
+import type { PollConfig } from '$lib/polls';
 import { pollDraftFromRestore } from './pollBridge';
 
 export interface ParsedLegacyNoteDraft {
@@ -77,11 +77,18 @@ export function parseLegacyNoteDraft(
         ? parsed.text
         : '';
 
-  const pollObj =
-    parsed.poll && typeof parsed.poll === 'object' ? (parsed.poll as PollConfig) : null;
-  const zapPollObj =
-    parsed.zapPoll && typeof parsed.zapPoll === 'object' ? (parsed.zapPoll as ZapPollConfig) : null;
-  const poll = pollDraftFromRestore(pollObj, zapPollObj, nowSecs);
+  // The old composer could also make zap polls, which are gone: one left in a draft
+  // keeps its choices and closing time as an ordinary poll.
+  const zapPoll =
+    parsed.zapPoll && typeof parsed.zapPoll === 'object'
+      ? (parsed.zapPoll as Pick<PollConfig, 'options' | 'pollType'> & { closedAt?: number })
+      : null;
+  const pollObj: PollConfig | null = zapPoll
+    ? { options: zapPoll.options, pollType: zapPoll.pollType, endsAt: zapPoll.closedAt }
+    : parsed.poll && typeof parsed.poll === 'object'
+      ? (parsed.poll as PollConfig)
+      : null;
+  const poll = pollDraftFromRestore(pollObj, nowSecs);
 
   const cleanedText =
     !poll && rawMedia.length

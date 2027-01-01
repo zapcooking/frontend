@@ -6,8 +6,13 @@
  * couple of refreshes rather than one oversized request.
  */
 
-import { EXCLUDE_VERSION, REPOS } from './config';
-import { syncRepo, type GithubClient, type GithubRefusal } from './github.server';
+import {
+  EXCLUDE_VERSION,
+  REPOS,
+  isCountOnlyRepo,
+  type CountOnlyPowRepo
+} from './config';
+import { GithubError, syncRepo, type GithubClient, type GithubRefusal } from './github.server';
 import { rollup, zonedDate } from './rollup';
 import {
   readAllRecords,
@@ -49,10 +54,30 @@ export const FULL_RESYNC_MS = 7 * 24 * 60 * 60 * 1000;
 /** Floor on a header-derived backoff, so a reset time already past can't spin. */
 const MIN_BACKOFF_MS = 60 * 1000;
 
+/**
+ * True if this stored summary already knows about every repo in REPOS.
+ * False on summaries written before a new repo (e.g. relays) was added,
+ * so the first request after deploy triggers a backfill right away without
+ * resetting existing cursors or zeroing the page.
+ */
+export function hasAllRepos(stored: StoredSummary): boolean {
+  return Boolean(stored.repos && REPOS.every((r) => stored.repos!.includes(r)));
+}
+
+/**
+ * Repo-scoped access refusal (403, GraphQL NOT_FOUND / FORBIDDEN / UNAUTHORIZED)
+ * as opposed to a token-wide 401 or rate limit. Used to isolate missing access
+ * on COUNT_ONLY_REPOS so public repos keep updating.
+ */
+export function isRepoAccessRefusal(refusal: GithubRefusal | null): boolean {
+  return refusal !== null && refusal.kind === 'auth' && refusal.label !== '401';
+}
+
 export function isStale(stored: StoredSummary, now: Date): boolean {
   if (stored.backoff && now.getTime() < Date.parse(stored.backoff.until)) return false;
-  // A new EXCLUDE list takes effect on the next request, not up to an hour later.
+  // A new EXCLUDE list or newly added repo takes effect on the next request, not up to an hour later.
   if ((stored.excludeVersion ?? 1) !== EXCLUDE_VERSION) return true;
+  if (!hasAllRepos(stored)) return true;
   return !stored.complete || now.getTime() - Date.parse(stored.lastSuccessAt) > STALE_MS;
 }
 
@@ -83,6 +108,30 @@ export async function recordRefusal(
     await writeSummary(kv, {
       ...prev,
       backoff: { reason: refusal.kind, label: refusal.label, until: until.toISOString() }
+    });
+  }
+  return until;
+}
+
+/**
+ * Record a per-repo backoff for one COUNT_ONLY_REPOS repo whose access is
+ * missing, without setting the global backoff so public repos keep updating.
+ */
+export async function recordRepoBackoff(
+  kv: PowKV,
+  repo: CountOnlyPowRepo,
+  refusal: GithubRefusal,
+  now: Date
+): Promise<Date> {
+  const until = backoffUntil(refusal, now);
+  const prev = await readSummary(kv);
+  if (prev) {
+    await writeSummary(kv, {
+      ...prev,
+      repoBackoffs: {
+        ...prev.repoBackoffs,
+        [repo]: { label: refusal.label, until: until.toISOString() }
+      }
     });
   }
   return until;
@@ -204,6 +253,14 @@ export async function refreshPow(
   const resyncStarted = resyncReason(before, now);
   if (resyncStarted) await startResync(kv, before!, now);
 
+  // Carry forward active per-repo backoffs for COUNT_ONLY_REPOS; expired ones retry now.
+  const activeRepoBackoffs: Partial<Record<CountOnlyPowRepo, { label: string; until: string }>> = {};
+  for (const [k, v] of Object.entries(before?.repoBackoffs ?? {})) {
+    if (v && now.getTime() < Date.parse(v.until)) {
+      activeRepoBackoffs[k as CountOnlyPowRepo] = v;
+    }
+  }
+
   // Round-robin the starting repo: under the deadline a slow first repo
   // would otherwise take every refresh and the last repo would never run.
   const startIndex = (before?.nextRepoIndex ?? 0) % REPOS.length;
@@ -211,27 +268,42 @@ export async function refreshPow(
   const order = [...REPOS.slice(startIndex), ...REPOS.slice(0, startIndex)];
 
   for (const repo of order) {
+    if (isCountOnlyRepo(repo) && activeRepoBackoffs[repo]) {
+      continue;
+    }
     const remaining = CALL_BUDGET - client.calls;
     if (remaining < 1 || deadlineHit) {
       complete = false;
       continue;
     }
     const state = await readRepoState(kv, repo);
-    const result = await syncRepo(client, repo, state, {
-      pageBudget: remaining,
-      deadlineAt,
-      clock,
-      // Records strictly before the checkpoint that points past them. A
-      // cut-off between the two writes re-reads the page (idempotent); the
-      // reverse order could skip it for good.
-      checkpoint: async (records, next) => {
-        upserted += await upsertRecords(kv, records);
-        await writeRepoState(kv, repo, next);
+    try {
+      const result = await syncRepo(client, repo, state, {
+        pageBudget: remaining,
+        deadlineAt,
+        clock,
+        // Records strictly before the checkpoint that points past them. A
+        // cut-off between the two writes re-reads the page (idempotent); the
+        // reverse order could skip it for good.
+        checkpoint: async (records, next) => {
+          upserted += await upsertRecords(kv, records);
+          await writeRepoState(kv, repo, next);
+        }
+      });
+      overflowCalls += result.overflowCalls;
+      if (result.deadlineHit) deadlineHit = true;
+      if (!result.done) complete = false;
+      if (isCountOnlyRepo(repo)) delete activeRepoBackoffs[repo];
+    } catch (e) {
+      // Missing access to a private count-only repo must not freeze public repos.
+      if (isCountOnlyRepo(repo) && e instanceof GithubError && isRepoAccessRefusal(e.refusal)) {
+        const until = backoffUntil(e.refusal!, now);
+        activeRepoBackoffs[repo] = { label: e.refusal!.label, until: until.toISOString() };
+        console.warn(`[pow] repo_access_missing repo=${repo} status=${e.refusal!.label}`);
+        continue;
       }
-    });
-    overflowCalls += result.overflowCalls;
-    if (result.deadlineHit) deadlineHit = true;
-    if (!result.done) complete = false;
+      throw e;
+    }
   }
 
   const prev = await readSummary(kv);
@@ -240,11 +312,16 @@ export async function refreshPow(
   // merges (at most once a day). Otherwise a no-op refresh never re-reads
   // the shards.
   const recomputed =
-    upserted > 0 || !prev || prev.asOfDate !== today || prev.complete !== complete;
+    upserted > 0 ||
+    !prev ||
+    prev.asOfDate !== today ||
+    prev.complete !== complete ||
+    !hasAllRepos(prev);
 
   // A cold start is itself a full walk; an older summary starts its weekly
   // clock at its first refresh under this code.
   const lastFullSyncAt = prev?.lastFullSyncAt ?? now.toISOString();
+  const repoBackoffs = Object.keys(activeRepoBackoffs).length > 0 ? activeRepoBackoffs : undefined;
 
   let stored: StoredSummary;
   if (recomputed) {
@@ -257,12 +334,21 @@ export async function refreshPow(
       excludeVersion: EXCLUDE_VERSION,
       nextRepoIndex,
       lastFullSyncAt,
+      repos: [...REPOS],
+      ...(repoBackoffs ? { repoBackoffs } : {}),
       lastSuccessAt: now.toISOString()
     };
   } else {
-    // Drops any backoff: GitHub just answered.
-    const { backoff: _, ...rest } = prev!;
-    stored = { ...rest, nextRepoIndex, lastFullSyncAt, lastSuccessAt: now.toISOString() };
+    // Drops any global backoff: GitHub just answered.
+    const { backoff: _b, repoBackoffs: _rb, ...rest } = prev!;
+    stored = {
+      ...rest,
+      nextRepoIndex,
+      lastFullSyncAt,
+      repos: [...REPOS],
+      ...(repoBackoffs ? { repoBackoffs } : {}),
+      lastSuccessAt: now.toISOString()
+    };
   }
   await writeSummary(kv, stored);
 

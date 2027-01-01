@@ -33,7 +33,7 @@
   import MediaUploader from '../../components/MediaUploader.svelte';
   import MarkdownEditor from '../../components/MarkdownEditor.svelte';
   import UploadIcon from 'phosphor-svelte/lib/UploadSimple';
-  import SparkleIcon from 'phosphor-svelte/lib/Sparkle';
+  import CookingPotIcon from 'phosphor-svelte/lib/CookingPot';
   import RefreshIcon from '../../components/icons/RefreshIcon.svelte';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
@@ -366,6 +366,8 @@
       'That page is too big for us to read. Try the recipe’s print-friendly page, or paste the recipe text here instead.',
     TOO_MANY_REDIRECTS:
       'That link kept redirecting without landing on a recipe. Copy the address directly from the recipe page and try again.',
+    NO_RECIPE_FOUND:
+      'We couldn’t find a recipe on that page. Check the link, or paste the recipe text here instead.',
     AI_UNAVAILABLE: 'Our recipe assistant is temporarily unavailable — try again in a minute.',
     INTERNAL: 'Something went wrong on our end. Try again in a bit.'
   };
@@ -693,7 +695,7 @@
   <!-- Header -->
   <div class="flex flex-col gap-2">
     <div class="flex items-center gap-3">
-      <SparkleIcon size={32} class="text-primary" weight="fill" />
+      <CookingPotIcon size={32} class="text-primary" weight="fill" />
       <h1>Sous Chef</h1>
     </div>
     <p class="text-caption">
@@ -723,7 +725,7 @@
            planned single-tier consolidation, rewrite this copy to
            "members" and revisit whether the gate should narrow then. -->
       <div class="flex items-start gap-3 p-4 rounded-xl" style="background-color: color-mix(in srgb, var(--color-primary) 8%, transparent); border: 1px solid color-mix(in srgb, var(--color-primary) 25%, transparent);">
-        <SparkleIcon size={22} class="text-primary flex-shrink-0 mt-0.5" weight="fill" />
+        <CookingPotIcon size={22} class="text-primary flex-shrink-0 mt-0.5" weight="fill" />
         <div class="flex-1">
           <p class="text-sm">
             <span class="font-semibold" style="color: var(--color-primary);">URL imports are on us.</span>
@@ -841,7 +843,7 @@
         {#if isAnonPreview}
           <!-- Anon-preview banner (via landing hero handoff) -->
           <div class="flex items-start gap-3 p-4 rounded-xl" style="background-color: color-mix(in srgb, var(--color-primary) 8%, transparent); border: 1px solid color-mix(in srgb, var(--color-primary) 25%, transparent);">
-            <SparkleIcon size={24} class="text-primary flex-shrink-0 mt-0.5" weight="fill" />
+            <CookingPotIcon size={24} class="text-primary flex-shrink-0 mt-0.5" weight="fill" />
             <div class="flex-1">
               <p class="font-semibold" style="color: var(--color-primary);">Recipe imported — sign in to save or publish</p>
               <p class="text-sm text-caption mt-1">
@@ -982,7 +984,7 @@
               class="w-full flex items-center justify-center gap-2 px-6 py-3 rounded-full font-semibold transition-all"
               style="background: linear-gradient(135deg, var(--color-action), var(--color-action)); color: var(--color-on-action); box-shadow: 0 2px 8px color-mix(in srgb, var(--color-primary) 30%, transparent);"
             >
-              <SparkleIcon size={18} weight="fill" />
+              <CookingPotIcon size={18} weight="fill" />
               Sign in to save or publish
             </button>
             <p class="text-xs text-caption text-center">

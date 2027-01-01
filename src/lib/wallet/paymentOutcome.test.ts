@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  errorAfterSend,
   fromBreez,
   fromPreimage,
   fromError,
@@ -52,6 +53,51 @@ describe('NWC / WebLN need a real preimage', () => {
   it('no or malformed preimage → pending', () => {
     for (const p of [undefined, '', 'abc', 42]) expect(fromPreimage(p).status).toBe('pending');
   });
+});
+
+describe('an error once the payment has started', () => {
+  for (const text of [
+    'rpc error: code = Unavailable desc = transport is closing',
+    'status: DeadlineExceeded',
+    'context deadline exceeded',
+    'context canceled',
+    'Service connectivity error: x',
+    'Connect error: x',
+    'error sending request for url (https://made.up/)',
+    'Load failed',
+    'unexpected EOF'
+  ]) {
+    it(`${text}: pending`, () => {
+      expect(fromError(errorAfterSend(new Error(text)))).toEqual({
+        success: false,
+        status: 'pending',
+        error: PENDING_MESSAGE
+      });
+    });
+    it(`${text}, before it started: failed`, () => {
+      expect(fromError(new Error(text))).toMatchObject({ status: 'failed', error: text });
+    });
+  }
+
+  for (const text of [
+    'no route',
+    'Insufficient funds',
+    'invoice expired',
+    'User cancelled',
+    'User canceled the payment',
+    'User rejected',
+    'Payment canceled by user',
+    'Disconnect error',
+    'Payload failed the check',
+    'Invalid typeof amount'
+  ])
+    it(`${text}: failed`, () => {
+      expect(fromError(errorAfterSend(new Error(text)))).toEqual({
+        success: false,
+        status: 'failed',
+        error: text
+      });
+    });
 });
 
 describe('errors', () => {

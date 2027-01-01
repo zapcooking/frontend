@@ -28,16 +28,22 @@
   import QuotesIcon from 'phosphor-svelte/lib/Quotes';
   import { optimizeImageUrl } from '$lib/imageOptimizer';
   import { retryOriginal } from '$lib/imageRetry';
+  import { emojiUrls, splitCustomEmoji } from '$lib/customEmoji';
+  import EmojiGlyph from './EmojiGlyph.svelte';
 
   export let content: string;
   export let className: string = '';
   export let showLinkPreviews: boolean = true;
   export let showNostrEmbeds: boolean = true;
+  /** Fetch nothing the text points to: no link cards, media or quoted notes. For a post not sent yet. */
+  export let quiet: boolean = false;
   export let embedDepth: number = 0; // Track nesting depth to prevent infinite recursion
   export let collapsible: boolean = true; // Enable collapsible long content
   export let maxLength: number = 1000; // Character limit before collapse — was 500, then 1500; 1000 keeps long recipes expandable without dominating the feed
   /** Without the post, a content warning can't be seen: wrap this in SensitiveCover then. */
   export let event: NDKEvent | undefined = undefined;
+  /** Tags naming the text's custom emoji (NIP-30), where `event` isn't given. */
+  export let emojiTags: string[][] | undefined = undefined;
 
   let isExpanded: boolean = false;
 
@@ -253,7 +259,7 @@
       // A URL typed mid-sentence (#989) renders as an inline link instead;
       // its card is collected at the end of the note (trailingPreviewUrls)
       // so it never interrupts the sentence.
-      return showLinkPreviews && part.ownLine === true;
+      return showLinkPreviews && !quiet && part.ownLine === true;
     }
     return false;
   }
@@ -448,7 +454,10 @@
   // Truncation lives in $lib/noteTruncate so it's unit-testable and shares
   // the scanner as its source of truth for what counts as a linkable token.
   $: displayContent = shouldCollapse && !isExpanded ? truncateAtUrlBoundary(content, maxLength) : content;
-  $: finalParsedContent = splitLightningInvoices(parseContent(displayContent, event?.tags));
+  $: finalParsedContent = splitEmoji(
+    splitLightningInvoices(parseContent(displayContent, event?.tags)),
+    emojiUrls(emojiTags ?? event?.tags)
+  );
   // Whitespace, including zero-width / BOM characters that String.trim() leaves
   // behind but that still occupy a line box under white-space: pre-wrap.
   const WHITESPACE_ONLY = /^[\s\u200B\u200C\u200D\u2060\uFEFF]*$/;
@@ -511,6 +520,20 @@
 
   const LIGHTNING_REGEX = /(?:(?:lightning|nostr):)?((lnbc|lntb|lnbcrt)[a-z0-9]{50,})/gi;
 
+  function splitEmoji(parts: any[], urls: Map<string, string>): any[] {
+    if (!urls.size) return parts;
+    return parts.flatMap((part) =>
+      part.type !== 'text'
+        ? [part]
+        : splitCustomEmoji(part.content, urls).map((piece, i) => ({
+            type: piece.url ? 'emoji' : 'text',
+            content: piece.text,
+            url: piece.url,
+            key: `${part.key}-${i}`
+          }))
+    );
+  }
+
   function splitLightningInvoices(parts: any[]): any[] {
     const out: any[] = [];
     let keyCounter = 0;
@@ -559,11 +582,14 @@
   <div class="note-content-body" class:collapsed={shouldCollapse && !isExpanded}>
   {#each renderParts as part, i (part.key)}
     {#if part.type === 'text'}<span class="whitespace-pre-wrap break-words">{part.content}</span>
+    {:else if part.type === 'emoji'}<EmojiGlyph emoji={part.content} url={part.url} />
     {:else if part.type === 'media-gallery'}
       <!-- Single photos fill the column; consecutive media URLs render
            as a swipeable carousel with peeking 4:5 tiles. -->
       <div class="my-1">
-        {#if event && i === firstMediaIndex}
+        {#if quiet}
+          <span class="quoted-chip">{part.urls.length} {part.urls.length === 1 ? 'attachment' : 'attachments'}</span>
+        {:else if event && i === firstMediaIndex}
           <CheffyMediaReview {event}>
             <MediaCarousel
               items={part.urls}
@@ -597,8 +623,8 @@
         {part.content}
       </button>
     {:else if part.type === 'url'}
-      {#if part.bare && part.url}
-        <!-- Scheme-less domain the author clearly meant as a link
+      {#if (part.bare || quiet) && part.url}
+        <!-- Any link while `quiet`, and a scheme-less domain the author clearly meant as one
              ("see zap.cooking/pow"). Inline only — no preview card, media
              or embed cascade — so a fuzzy false positive ("oven.to") costs
              at most a stray underline, never a loaded card. -->
@@ -674,7 +700,7 @@
           colorClass="text-primary hover:text-[var(--color-text-primary)]"
         />
       {:else if part.prefix === 'nevent1' || part.prefix === 'note1'}
-        {#if showNostrEmbeds}
+        {#if showNostrEmbeds && !quiet}
           <NoteEmbed nostrString={part.content} depth={embedDepth} />
         {:else}
           <div class="my-1">
@@ -689,7 +715,7 @@
         {/if}
       {:else if part.prefix === 'naddr1'}
         <!-- Addressable event (recipe, article, etc.) - render as embedded content -->
-        {#if showNostrEmbeds}
+        {#if showNostrEmbeds && !quiet}
           <NoteEmbed nostrString={part.content} depth={embedDepth} />
         {:else}
           <div class="my-1">
@@ -719,7 +745,7 @@
     {/if}
   {/each}
 
-  {#if trailingPreviewUrls.length}
+  {#if trailingPreviewUrls.length && !quiet}
     <!-- Preview cards for URLs typed mid-sentence: collected here so they
          never split a sentence (see isOwnLineUrl / #989). -->
     {#each trailingPreviewUrls as previewUrl (previewUrl)}

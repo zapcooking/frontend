@@ -11,7 +11,14 @@
  */
 
 import { GithubError, createGithubClient } from './github.server';
-import { backoffUntil, isStale, recordRefusal, refreshPow, servedSummary } from './refresh.server';
+import {
+  backoffUntil,
+  hasAllRepos,
+  isStale,
+  recordRefusal,
+  refreshPow,
+  servedSummary
+} from './refresh.server';
 import {
   readSummary,
   releaseLock,
@@ -166,7 +173,7 @@ export function summaryHttp(
   opts: { tokenMissing?: boolean } = {}
 ): { body: string; etag: string; cacheControl: string } {
   const { body, etag } = servedSummary(stored, opts);
-  const cacheable = stored.complete && !versionMismatch(url, stored);
+  const cacheable = stored.complete && hasAllRepos(stored) && !versionMismatch(url, stored);
   return { body, etag, cacheControl: cacheable ? 'public, max-age=60' : 'no-store' };
 }
 

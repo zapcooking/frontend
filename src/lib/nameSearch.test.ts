@@ -22,7 +22,8 @@ const ndkStore = writable(mockInstance);
 vi.mock('$app/environment', () => ({ browser: true }));
 vi.mock('$lib/nostr', () => ({ ndk: ndkStore }));
 vi.mock('@nostr-dev-kit/ndk', () => ({
-  NDKRelaySet: { fromRelayUrls: vi.fn(() => ({})) }
+  NDKRelaySet: { fromRelayUrls: vi.fn(() => ({})) },
+  NDKSubscriptionCacheUsage: { ONLY_RELAY: 'ONLY_RELAY' }
 }));
 
 function lastSub() {

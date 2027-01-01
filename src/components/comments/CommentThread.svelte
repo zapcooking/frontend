@@ -16,7 +16,9 @@
   import CommentCard from './CommentCard.svelte';
   import CustomAvatar from '../CustomAvatar.svelte';
   import { openMonoReply } from '$lib/monoComposerStore';
-  import { replyDraftsStore } from '$lib/replyDraftStore';
+  import { replyDraftsStore, replyPublishingStore } from '$lib/replyDraftStore';
+  import { sendingPosts } from '$lib/stores/sendingPosts';
+  import SendingPosts from '../SendingPosts.svelte';
   import {
     createCommentSubscription,
     type CommentSubscription
@@ -108,8 +110,12 @@
     if (variant === 'recipe') (subscription ?? sub)?.addLocal(posted);
   }
 
-  $: draftPreview =
-    $replyDraftsStore.find((d) => d.targetId === event.id && d.pubkey === $userPublickey)?.preview ?? '';
+  // On its way out, it's shown among the comments instead.
+  $: draftPreview = $replyPublishingStore.has(event.id)
+    ? ''
+    : ($replyDraftsStore.find((d) => d.targetId === event.id && d.pubkey === $userPublickey)?.preview ?? '');
+  $: sendingTargets = [event.id, ...$events.map((e) => e.id)];
+  $: sendingHere = $sendingPosts.some((p) => !!p.targetId && sendingTargets.includes(p.targetId));
 
   async function openCommentComposer() {
     if (!(await requireAuth({ kind: 'reply', reason: variant === 'recipe' ? 'Sign in to comment' : 'Sign in to reply' }))) return;
@@ -128,7 +134,9 @@
 
     <div class="comments-list comments-list--recipe">
       {#if $events.length === 0}
-        <p class="text-caption">No comments yet. Be the first to comment!</p>
+        {#if !sendingHere}
+          <p class="text-caption">No comments yet. Be the first to comment!</p>
+        {/if}
       {:else}
         {#each $events as comment (comment.id)}
           <CommentCard
@@ -140,6 +148,7 @@
           />
         {/each}
       {/if}
+      <SendingPosts targets={sendingTargets} arrived={$events} />
     </div>
 
     <div class="space-y-3 pt-4 border-t">
@@ -169,7 +178,7 @@
       <div class="mt-3 space-y-4 pt-3" style="border-top: 1px solid var(--color-input-border)">
         <div class="comments-list">
           {#if $events.length === 0}
-            {#if !isReply(event)}
+            {#if !isReply(event) && !sendingHere}
               <!-- Top-level posts get the empty-state nudge; a reply's
                    inline thread stays quiet when it has no children. -->
               <p class="text-sm text-caption">
@@ -192,6 +201,7 @@
               />
             {/each}
           {/if}
+          <SendingPosts targets={sendingTargets} arrived={$events} />
         </div>
 
         {#if $signedIn}

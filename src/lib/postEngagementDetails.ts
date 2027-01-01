@@ -5,6 +5,7 @@ import NDK, {
   type NDKRelay
 } from '@nostr-dev-kit/ndk';
 import { extractZapAmountSats } from './zapAmount';
+import { reactionKey, reactionOf, reactionUrl } from './customEmoji';
 import { engagementTargetsNote } from './engagementTarget';
 
 const DETAIL_CACHE_TTL = 2 * 60 * 1000;
@@ -13,6 +14,8 @@ const ZAP_AGGREGATOR_RELAYS = ['wss://nos.lol', 'wss://relay.primal.net'];
 
 export interface ReactionDetailGroup {
   emoji: string;
+  /** A custom emoji's picture. */
+  url?: string;
   pubkeys: string[];
 }
 
@@ -42,12 +45,13 @@ function normalizeRelayUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
 }
 
-function reactionEmoji(content: string): string | null {
+function reactionEmoji(content: string, tags: string[][]): string | null {
   const trimmed = content.trim();
   if (!trimmed || trimmed === '+') return '❤️';
   if (trimmed === '-') return '👎';
-  if (trimmed.startsWith(':') && trimmed.endsWith(':')) return null;
-  return trimmed;
+  const url = reactionUrl(trimmed, tags);
+  if (trimmed.startsWith(':') && trimmed.endsWith(':') && !url) return null;
+  return reactionKey(trimmed, url);
 }
 
 function parseZapDetail(event: NDKEvent): ZapDetail | null {
@@ -99,7 +103,7 @@ export function aggregatePostEngagementEvents(
     if (targetEventId && !engagementTargetsNote(event.tags, event.kind, targetEventId)) continue;
 
     if (event.kind === 7) {
-      const emoji = reactionEmoji(event.content);
+      const emoji = reactionEmoji(event.content, event.tags);
       if (!emoji) continue;
       const pubkeys = reactions.get(emoji) ?? new Set<string>();
       pubkeys.add(event.pubkey);
@@ -114,7 +118,7 @@ export function aggregatePostEngagementEvents(
 
   return {
     reactions: Array.from(reactions, ([emoji, pubkeys]) => ({
-      emoji,
+      ...reactionOf(emoji),
       pubkeys: Array.from(pubkeys)
     })).sort((a, b) => b.pubkeys.length - a.pubkeys.length || a.emoji.localeCompare(b.emoji)),
     zaps: Array.from(zaps.values()).sort(

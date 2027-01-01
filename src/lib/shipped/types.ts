@@ -1,13 +1,13 @@
-import type { PowRepo } from './config';
+import type { CountOnlyPowRepo, PowRepo, PublicPowRepo } from './config';
 
 /**
- * One merged PR as stored in KV. Only counted totals are kept — per-file
- * lists are read during sync and discarded, never persisted.
+ * One merged PR from PUBLIC_REPOS as stored in KV. Only counted totals are
+ * kept — per-file lists are read during sync and discarded, never persisted.
  */
-export interface PrRecord {
+export interface PublicPrRecord {
   /** GraphQL node id — the idempotency key for upserts. */
   id: string;
-  repo: PowRepo;
+  repo: PublicPowRepo;
   number: number;
   title: string;
   url: string;
@@ -22,6 +22,27 @@ export interface PrRecord {
   countedAdditions: number;
   countedDeletions: number;
 }
+
+/**
+ * One merged PR from COUNT_ONLY_REPOS as stored in KV. Aggregate fields only:
+ * never carries title, url, PR number, labels, branch, or file paths.
+ */
+export interface CountOnlyPrRecord {
+  /** GraphQL node id — the idempotency key for upserts. */
+  id: string;
+  repo: CountOnlyPowRepo;
+  /** null for deleted ("ghost") accounts. */
+  author: string | null;
+  /** ISO 8601, UTC. */
+  mergedAt: string;
+  additions: number;
+  deletions: number;
+  /** additions/deletions minus files matching EXCLUDE. */
+  countedAdditions: number;
+  countedDeletions: number;
+}
+
+export type PrRecord = PublicPrRecord | CountOnlyPrRecord;
 
 export interface LineTotals {
   prs: number;
@@ -66,8 +87,8 @@ export interface Summary {
     longestStart: string | null;
     longestEnd: string | null;
   };
-  /** 20 most recent merges, newest first. */
-  recent: PrRecord[];
+  /** 20 most recent merges from PUBLIC_REPOS, newest first. */
+  recent: PublicPrRecord[];
 }
 
 /** The /api/pow response body (and the /pow page's data). */

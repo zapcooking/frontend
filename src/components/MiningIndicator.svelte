@@ -15,7 +15,7 @@
    */
   import { onDestroy } from 'svelte';
   import { fly } from 'svelte/transition';
-  import HammerIcon from 'phosphor-svelte/lib/Hammer';
+  import PickaxeIcon from './icons/PickaxeIcon.svelte';
   import { miningOp } from '$lib/stores/miningOp';
 
   let elapsed = 0;
@@ -42,7 +42,7 @@
 
 {#if $miningOp}
   <div class="mining-indicator" transition:fly={{ y: 12, duration: 180 }} role="status">
-    <HammerIcon size={16} weight="fill" class="mining-glyph" />
+    <PickaxeIcon size={16} weight="bold" class="mining-glyph" />
     <span class="label">
       {#if $miningOp.found}
         Found it. Posting…

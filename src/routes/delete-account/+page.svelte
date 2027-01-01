@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { ndk, userPublickey } from '$lib/nostr';
   import { signNip98AuthHeader } from '$lib/nip98';
 
@@ -27,26 +28,64 @@
 
   let state: RequestState = { kind: 'idle' };
 
+  /**
+   * On a direct load or a reload the account is known before its signer is back,
+   * and the signer is set without a store update. So look again while the page is
+   * open, and call it a public key only after a wait: a remote signer can be slow.
+   */
+  const SIGNER_WAIT_MS = 12_000;
+  let signer: 'checking' | 'ready' | 'none' = 'checking';
+  let waitingSince = Date.now();
+
+  function checkSigner() {
+    if ($ndk.signer) {
+      signer = 'ready';
+      return;
+    }
+    if (signer === 'ready') {
+      signer = 'checking';
+      waitingSince = Date.now();
+    } else if (Date.now() - waitingSince >= SIGNER_WAIT_MS) {
+      signer = 'none';
+    }
+  }
+
+  // Another account, or none: nothing said about the one before still holds.
+  function accountChanged(_pubkey: string) {
+    state = { kind: 'idle' };
+    signer = 'checking';
+    waitingSince = Date.now();
+    checkSigner();
+  }
+  $: accountChanged($userPublickey);
+
+  onMount(() => {
+    const timer = setInterval(checkSigner, 250);
+    return () => clearInterval(timer);
+  });
+
   async function submitRequest() {
+    const account = $userPublickey;
     state = { kind: 'sending' };
     try {
       const bodyString = JSON.stringify({ source: 'web' });
+      const authorization = await signNip98AuthHeader($ndk, {
+        method: 'POST',
+        url: `${location.origin}${ENDPOINT}`,
+        bodyString
+      });
+      if ($userPublickey !== account) return;
       const res = await fetch(ENDPOINT, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: await signNip98AuthHeader($ndk, {
-            method: 'POST',
-            url: `${location.origin}${ENDPOINT}`,
-            bodyString
-          })
-        },
+        headers: { 'Content-Type': 'application/json', Authorization: authorization },
         body: bodyString
       });
       if (res.status !== 202) throw new Error(`HTTP ${res.status}`);
       const { billing } = await res.json();
+      if ($userPublickey !== account) return;
       state = { kind: 'sent', billing };
     } catch (error) {
+      if ($userPublickey !== account) return;
       console.error('Deletion request failed:', error);
       state = {
         kind: 'error',
@@ -95,8 +134,6 @@
           <a href="/login?redirect=%2Fdelete-account" class="text-primary hover:underline font-medium">Sign in</a>
           to request deletion of this account.
         </p>
-      {:else if !$ndk.signer}
-        <p>You're signed in with a public key only, which can't sign a request. <a href="/login?redirect=%2Fdelete-account" class="text-primary hover:underline font-medium">Sign in</a> with your private key, a signing extension, or a remote signer to request deletion.</p>
       {:else if state.kind === 'sent'}
         <p><strong>Your deletion request has been received.</strong> We will complete it within 30 days.</p>
         {#if state.billing === 'cancelled'}
@@ -105,6 +142,10 @@
           <p>If you have a card membership, we couldn't confirm that its renewal was stopped. We'll cancel it as part of your request. You can also cancel it now from Membership in <a href="/settings" class="text-primary hover:underline">Settings</a>.</p>
         {/if}
         <p>This page doesn't sign you out or remove your key from this browser. To finish on this device, log out from Settings.</p>
+      {:else if signer === 'checking'}
+        <p role="status">Checking your sign-in…</p>
+      {:else if signer === 'none'}
+        <p>You're signed in with a public key only, which can't sign a request. <a href="/login?redirect=%2Fdelete-account" class="text-primary hover:underline font-medium">Sign in</a> with your private key, a signing extension, or a remote signer to request deletion.</p>
       {:else if state.kind === 'confirming' || state.kind === 'sending'}
         <p><strong>Delete this account's Zap Cooking data?</strong> This can't be undone. Before you continue, make sure you have a copy of your private key if you want to keep using this identity anywhere else.</p>
         <div class="flex flex-wrap gap-3">

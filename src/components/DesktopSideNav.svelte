@@ -239,7 +239,7 @@
          (identity left, utilities right), then the nav. -->
     <div class="hidden xl:flex flex-col gap-2 mt-1">
       <TagsSearchAutocomplete
-        placeholderString={'Search recipes, tags, or users...'}
+        placeholderString="Search recipes, tags, or people"
         action={openTag}
         onSubmitQuery={openSearch}
       />

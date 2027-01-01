@@ -66,22 +66,26 @@ export function stripNostrPrefix(input: string): string {
 }
 
 /**
- * True for a bech32 secret key (`nsec1…`), with or without NIP-21's
- * `nostr:`/`web+nostr:` scheme, in any casing, and with surrounding
- * whitespace. It matches on the `nsec1` prefix rather than a full decode so
- * a truncated or mangled paste is still refused.
+ * True when the text holds a bech32 secret key anywhere: plain (`nsec1…`) or
+ * password-encrypted (`ncryptsec1…`, NIP-49), in any casing, on its own, after
+ * other words, or right behind `nostr:` or an at sign. It looks for the prefix
+ * plus one more character instead of decoding, so a truncated or mangled paste
+ * is refused too. No other identifier can contain the prefix: `1` is not a
+ * bech32 data character.
+ *
+ * The same key without its first letter (`sec1…`, `cryptsec1…`) counts too, but
+ * only when at least 20 bech32 data characters follow, so ordinary words that
+ * happen to contain `sec1` still search.
  *
  * A raw 64-hex secret key is deliberately not detected: hex is
  * indistinguishable from a public key or event id, and refusing every hex
  * string would break legitimate searches.
  *
- * Worth its own check because the failure is silent and expensive: a search
- * box that treats an unrecognized string as text hands it to a relay as a
- * NIP-50 `search` term, so a mis-paste would publish someone's private key
- * to every search relay the app talks to.
+ * The people, recipe, note and GIF searches check this first: search text goes into
+ * the address bar and to search services, and a key belongs in neither.
  */
 export function isSecretKeyInput(input: string): boolean {
-  return /^nsec1[023456789acdefghjklmnpqrstuvwxyz]+$/i.test(stripNostrPrefix(input));
+  return /n(?:crypt)?sec1[a-z0-9]|sec1[ac-hj-np-z02-9]{20}/i.test(input || '');
 }
 
 /**

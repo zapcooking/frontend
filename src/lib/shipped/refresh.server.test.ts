@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fixture from '../../test/fixtures/pow-graphql.json';
-import { EXCLUDE_VERSION } from './config';
+import { EXCLUDE_VERSION, REPOS } from './config';
 import { createGithubClient, syncRepo } from './github.server';
 import {
   CALL_BUDGET,
@@ -64,9 +64,9 @@ describe('refreshPow', () => {
   it('syncs every repo, then a no-op refresh never re-reads the shards', async () => {
     const { kv, log } = memoryKV();
     const first = await refreshPow(kv, createGithubClient(TOKEN, fakeFetch().fetchImpl), NOW);
-    expect(first).toMatchObject({ githubCalls: 3, upserted: 3, recomputed: true });
+    expect(first).toMatchObject({ githubCalls: 5, upserted: 5, recomputed: true });
     expect(first.stored.complete).toBe(true);
-    expect(JSON.parse(first.stored.body).totals.prs).toBe(3);
+    expect(JSON.parse(first.stored.body).totals.prs).toBe(5);
 
     log.length = 0;
     const later = new Date(NOW.getTime() + 5 * 60_000);
@@ -75,9 +75,11 @@ describe('refreshPow', () => {
     expect(second.stored.etag).toBe(first.stored.etag);
     expect(second.stored.lastSuccessAt).toBe(later.toISOString());
     expect(log.filter(([, k]) => k.startsWith('pow:prs:')).sort()).toEqual([
-      // upsertRecords reads the three touched shards to compare — never all 27,
+      // upsertRecords reads the five touched shards to compare — never all shards,
       // and writes none of them.
+      ['get', 'pow:prs:feed-relay:2026-09'],
       ['get', 'pow:prs:frontend:2026-09'],
+      ['get', 'pow:prs:member-relay:2026-09'],
       ['get', 'pow:prs:zap_cooking_android:2026-09'],
       ['get', 'pow:prs:zapcooking_ios:2026-09']
     ]);
@@ -322,15 +324,14 @@ describe('repo rotation', () => {
   it('every repo makes progress within one refresh per repo, even when only one fits', async () => {
     const { kv, data } = memoryKV();
     const gh = allSlow();
-    const repos = ['frontend', 'zap_cooking_android', 'zapcooking_ios'];
-    for (let n = 0; n < repos.length; n++) {
+    for (let n = 0; n < REPOS.length; n++) {
       const out = await refreshPow(kv, createGithubClient(TOKEN, gh.fetchImpl), NOW, {
         clock: gh.clock
       });
       expect(out.githubCalls).toBe(1);
       expect(out.deadlineHit).toBe(true);
     }
-    for (const repo of repos) {
+    for (const repo of REPOS) {
       const state = data.get(`pow:cursor:${repo}`);
       expect(state, `${repo} never ran`).toBeDefined();
       expect(JSON.parse(state!).pending.after).toBe('C_1');
@@ -372,26 +373,25 @@ describe('repo rotation on no-op refreshes', () => {
       return { fetchImpl, clock };
     })();
     // Store everything first (real clock, so no deadline pressure).
-    for (let n = 0; n < 3; n++) {
+    for (let n = 0; n < 5; n++) {
       const out = await refreshPow(kv, createGithubClient(TOKEN, slow.fetchImpl), NOW);
       if (out.stored.complete) break;
     }
     // Now walk again from scratch, still incomplete: every page re-read is
     // already stored, so each refresh upserts nothing and recomputes nothing.
-    const repos = ['frontend', 'zap_cooking_android', 'zapcooking_ios'];
-    for (const repo of repos) {
+    for (const repo of REPOS) {
       data.set(`pow:cursor:${repo}`, JSON.stringify({ cursor: null, pending: null }));
     }
     const stored = JSON.parse(data.get('pow:summary')!);
     data.set('pow:summary', JSON.stringify({ ...stored, complete: false }));
 
-    for (let n = 0; n < repos.length; n++) {
+    for (let n = 0; n < REPOS.length; n++) {
       const out = await refreshPow(kv, createGithubClient(TOKEN, slow.fetchImpl), NOW, {
         clock: slow.clock
       });
       expect(out).toMatchObject({ upserted: 0, recomputed: false, githubCalls: 1 });
     }
-    for (const repo of repos) {
+    for (const repo of REPOS) {
       expect(JSON.parse(data.get(`pow:cursor:${repo}`)!).pending?.after, `${repo} never ran`).toBe('C_1');
     }
   });
@@ -413,7 +413,7 @@ describe('EXCLUDE_VERSION resync', () => {
     data.set(shardKey, JSON.stringify(shard));
     // An incremental sync from here would stop on the first page and never
     // re-read PR_frontend_3.
-    for (const repo of ['frontend', 'zap_cooking_android', 'zapcooking_ios']) {
+    for (const repo of REPOS) {
       data.set(`pow:cursor:${repo}`, JSON.stringify({ cursor: '2027-01-01T00:00:00Z', pending: null }));
     }
     const counted3 = () =>
@@ -428,7 +428,7 @@ describe('EXCLUDE_VERSION resync', () => {
       clock: gh.clock
     });
     expect(out.resyncStarted).toBeNull();
-    expect(out.githubCalls).toBe(3); // one page per repo, then the cursor stops it
+    expect(out.githubCalls).toBe(5); // one page per repo, then the cursor stops it
     expect(counted3()).toBe(999_999);
   });
 
@@ -444,7 +444,7 @@ describe('EXCLUDE_VERSION resync', () => {
     expect(out.resyncStarted).toBe('exclude_version');
     expect(out.stored.complete).toBe(true);
     expect(out.stored.excludeVersion).toBe(EXCLUDE_VERSION);
-    expect(out.githubCalls).toBe(8 + 2); // every frontend page, from START
+    expect(out.githubCalls).toBe(8 + 4); // every frontend page, from START, plus 1 page per other repo
     expect(counted3()).not.toBe(999_999);
 
     // Claimed: the next refresh is an ordinary incremental one.
@@ -489,7 +489,7 @@ describe('EXCLUDE_VERSION resync', () => {
       clock: gh.clock
     });
     expect(out.resyncStarted).toBeNull();
-    expect(out.githubCalls).toBe(8 + 2);
+    expect(out.githubCalls).toBe(8 + 4);
     expect(out.stored.complete).toBe(true);
     expect(counted3()).not.toBe(999_999);
   });
@@ -596,6 +596,7 @@ describe('GET /api/pow', () => {
           etag: '"abc"',
           asOfDate: '2026-09-25',
           complete,
+          repos: [...REPOS],
           lastSuccessAt: new Date().toISOString()
         })
       );
@@ -631,14 +632,14 @@ describe('GET /api/pow', () => {
       'Dash — frontend'
     );
     const body = await first.json();
-    expect(body.totals.prs).toBe(3);
+    expect(body.totals.prs).toBe(5);
     expect(body.complete).toBe(true);
-    expect(spy).toHaveBeenCalledTimes(3);
+    expect(spy).toHaveBeenCalledTimes(5);
 
     const second = call(env);
     const res2 = await second.res;
     expect(res2.status).toBe(200);
-    expect(spy).toHaveBeenCalledTimes(3); // no new GitHub calls
+    expect(spy).toHaveBeenCalledTimes(5); // no new GitHub calls
     expect(second.waitUntil).not.toHaveBeenCalled();
     expect(logs).toContain('[pow] fresh github_calls=0');
 
@@ -665,7 +666,7 @@ describe('GET /api/pow', () => {
     expect((await res).status).toBe(200);
     expect(waitUntil).toHaveBeenCalledTimes(1);
     await waitUntil.mock.calls[0][0];
-    expect(logs.some((l) => /^\[pow\] refresh github_calls=3 overflow_calls=0 /.test(l))).toBe(true);
+    expect(logs.some((l) => /^\[pow\] refresh github_calls=5 overflow_calls=0 /.test(l))).toBe(true);
     vi.unstubAllGlobals();
   });
 
@@ -736,7 +737,7 @@ describe('GET /api/pow', () => {
     const body = await (await call({ POW: memoryKV().kv, POW_GITHUB_TOKEN: TOKEN }).res).json();
     expect(body.stale).toBe(false);
     expect(Date.parse(body.lastSuccessAt)).not.toBeNaN();
-    expect(body.totals.prs).toBe(3);
+    expect(body.totals.prs).toBe(5);
     vi.unstubAllGlobals();
   });
 
@@ -883,5 +884,308 @@ describe('GET /api/pow', () => {
     const later = new Date(NOW.getTime() + 2 * STALE_MS);
     const out = await refreshPow(kv, createGithubClient(TOKEN, fakeFetch().fetchImpl), later);
     expect(out.stored.backoff).toBeUndefined();
+  });
+
+  it('first count after deploy: serves existing 3-repo totals immediately and backfills relays from START', async () => {
+    const { kv, data } = memoryKV();
+    // Simulate production KV right before deploy: 3 public repos synced, fresh summary, no `repos` field, no relay cursors.
+    const existingPublic: PrRecord[] = [
+      {
+        id: 'PR_pub_fe',
+        repo: 'frontend',
+        number: 100,
+        title: 'Public web PR',
+        url: 'https://github.com/zapcooking/frontend/pull/100',
+        author: 'spe1020',
+        mergedAt: '2026-09-20T10:00:00Z',
+        labels: [],
+        additions: 50,
+        deletions: 10,
+        countedAdditions: 50,
+        countedDeletions: 10
+      }
+    ];
+    data.set('pow:prs:frontend:2026-09', JSON.stringify(existingPublic));
+    for (const r of ['frontend', 'zap_cooking_android', 'zapcooking_ios']) {
+      data.set(`pow:cursor:${r}`, JSON.stringify({ cursor: '2026-09-25T10:00:00Z', pending: null }));
+    }
+    const oldBody = JSON.stringify({
+      complete: true,
+      tz: 'America/New_York',
+      start: '2026-01-01T00:00:00-05:00',
+      generatedAt: NOW.toISOString(),
+      asOfDate: '2026-09-25',
+      totals: {
+        prs: 1,
+        additions: 50,
+        deletions: 10,
+        countedAdditions: 50,
+        countedDeletions: 10,
+        contributors: 1,
+        activeDays: 1
+      },
+      byRepo: {
+        frontend: { prs: 1, additions: 50, deletions: 10, countedAdditions: 50, countedDeletions: 10 },
+        zap_cooking_android: { prs: 0, additions: 0, deletions: 0, countedAdditions: 0, countedDeletions: 0 },
+        zapcooking_ios: { prs: 0, additions: 0, deletions: 0, countedAdditions: 0, countedDeletions: 0 }
+      },
+      daily: { '2026-09-20': { frontend: 1 } },
+      monthly: [],
+      contributors: [{ kind: 'human', login: 'spe1020', prs: 1, countedAdditions: 50, countedDeletions: 10 }],
+      streak: { current: 0, currentStart: null, longest: 1, longestStart: '2026-09-20', longestEnd: '2026-09-20' },
+      recent: existingPublic
+    });
+    const recentSuccess = new Date(Date.now() - 60_000).toISOString();
+    data.set(
+      'pow:summary',
+      JSON.stringify({
+        body: oldBody,
+        etag: '"old3repo"',
+        asOfDate: '2026-09-25',
+        complete: true,
+        excludeVersion: EXCLUDE_VERSION,
+        lastSuccessAt: recentSuccess
+      })
+    );
+
+    // GitHub returns older 2026 PRs for member-relay (Feb) and feed-relay (May), and nothing new for public repos.
+    const seenRepos: string[] = [];
+    const ghFetch = vi.fn(async (_url: string, init: RequestInit) => {
+      const { variables } = JSON.parse(init.body as string);
+      seenRepos.push(variables.name);
+      const baseNode = structuredClone(fixture.listPage.data.repository.pullRequests.nodes[0]);
+      let nodes: unknown[] = [];
+      if (variables.name === 'member-relay') {
+        nodes = [
+          {
+            ...baseNode,
+            id: 'PR_mr_feb',
+            number: 12,
+            title: 'SECRET_MR_BACKFILL_TITLE',
+            url: 'https://github.com/zapcooking/member-relay/pull/12',
+            labels: { nodes: [{ name: 'SECRET_MR_LABEL' }] },
+            updatedAt: '2026-02-10T15:00:00Z',
+            mergedAt: '2026-02-10T14:00:00Z'
+          }
+        ];
+      } else if (variables.name === 'feed-relay') {
+        nodes = [
+          {
+            ...baseNode,
+            id: 'PR_fr_may',
+            number: 44,
+            title: 'SECRET_FR_BACKFILL_TITLE',
+            url: 'https://github.com/zapcooking/feed-relay/pull/44',
+            labels: { nodes: [{ name: 'SECRET_FR_LABEL' }] },
+            updatedAt: '2026-05-15T15:00:00Z',
+            mergedAt: '2026-05-15T14:00:00Z'
+          }
+        ];
+      }
+      return new Response(
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes }
+            }
+          }
+        }),
+        { status: 200 }
+      );
+    });
+    vi.stubGlobal('fetch', ghFetch as unknown as typeof fetch);
+
+    // First request immediately serves the existing 3-repo count (no empty/zero flash), no-store, and kicks off backfill.
+    const env = { POW: kv, POW_GITHUB_TOKEN: TOKEN };
+    const first = call(env);
+    const res1 = await first.res;
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get('cache-control')).toBe('no-store');
+    expect((await res1.json()).totals.prs).toBe(1);
+    expect(first.waitUntil).toHaveBeenCalledTimes(1);
+    await first.waitUntil.mock.calls[0][0];
+
+    // Public cursors were NOT reset, while both relay repos backfilled from START.
+    expect(seenRepos.sort()).toEqual([...REPOS].sort());
+    expect(JSON.parse(data.get('pow:cursor:frontend')!).cursor).toBe('2026-09-25T10:00:00Z');
+    expect(JSON.parse(data.get('pow:cursor:member-relay')!).cursor).toBe('2026-02-10T15:00:00Z');
+    expect(JSON.parse(data.get('pow:cursor:feed-relay')!).cursor).toBe('2026-05-15T15:00:00Z');
+
+    // Second request serves the combined total, now cacheable, with zero secret strings anywhere.
+    data.delete('pow:lock');
+    const res2 = await call(env).res;
+    expect(res2.status).toBe(200);
+    expect(res2.headers.get('cache-control')).toBe('public, max-age=60');
+    const text2 = await res2.text();
+    const body2 = JSON.parse(text2);
+    expect(body2.totals.prs).toBe(3);
+    expect(body2.byRepo['member-relay'].prs).toBe(1);
+    expect(body2.byRepo['feed-relay'].prs).toBe(1);
+    expect(body2.recent.map((r: PrRecord) => r.id)).toEqual(['PR_pub_fe']);
+
+    const everything = [text2, ...data.values(), ...logs].join('\n');
+    for (const secret of [
+      'SECRET_MR_BACKFILL_TITLE',
+      'SECRET_FR_BACKFILL_TITLE',
+      'SECRET_MR_LABEL',
+      'SECRET_FR_LABEL',
+      'member-relay/pull/12',
+      'feed-relay/pull/44'
+    ]) {
+      expect(everything).not.toContain(secret);
+    }
+    vi.unstubAllGlobals();
+  });
+
+  it('if access to the relays is missing, the three public repos keep updating and relays recover once access returns', async () => {
+    const { kv, data } = memoryKV();
+    let relayAccessible = false;
+    let publicPrCount = 1;
+
+    const ghFetch = vi.fn(async (_url: string, init: RequestInit) => {
+      const { variables } = JSON.parse(init.body as string);
+      if ((variables.name === 'member-relay' || variables.name === 'feed-relay') && !relayAccessible) {
+        return new Response(
+          JSON.stringify({
+            data: { repository: null },
+            errors: [{ type: 'NOT_FOUND', message: 'Could not resolve to a Repository' }]
+          }),
+          { status: 200 }
+        );
+      }
+      const baseNode = structuredClone(fixture.listPage.data.repository.pullRequests.nodes[0]);
+      const isRelay = variables.name === 'member-relay' || variables.name === 'feed-relay';
+      const nodes =
+        variables.name === 'frontend'
+          ? Array.from({ length: publicPrCount }, (_, i) => ({
+              ...baseNode,
+              id: `PR_fe_${i}`,
+              number: 200 + i,
+              title: `Public frontend PR ${i}`,
+              updatedAt: `2026-09-2${i}T10:00:00Z`,
+              mergedAt: `2026-09-2${i}T09:00:00Z`
+            }))
+          : [
+              {
+                ...baseNode,
+                id: `PR_${variables.name}_1`,
+                title: isRelay ? `SECRET_${variables.name}_TITLE` : `Public ${variables.name} PR 1`,
+                url: isRelay
+                  ? `https://github.com/zapcooking/${variables.name}/pull/555`
+                  : `https://github.com/zapcooking/${variables.name}/pull/10`,
+                labels: {
+                  nodes: [{ name: isRelay ? `SECRET_${variables.name}_LABEL` : 'public-label' }]
+                }
+              }
+            ];
+      return new Response(
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes }
+            }
+          }
+        }),
+        { status: 200 }
+      );
+    });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    try {
+      // 1. Initial sync while relay access is missing: succeeds with all 3 public repos, no global backoff!
+      const first = await refreshPow(kv, createGithubClient(TOKEN, ghFetch as unknown as typeof fetch), NOW);
+      expect(first.stored.complete).toBe(true);
+      expect(first.stored.backoff).toBeUndefined();
+      expect(first.stored.repoBackoffs?.['member-relay']?.label).toBe('graphql_not_found');
+      expect(first.stored.repoBackoffs?.['feed-relay']?.label).toBe('graphql_not_found');
+      expect(JSON.parse(first.stored.body).totals.prs).toBe(3);
+      expect(logs.some((l) => l === '[pow] repo_access_missing repo=member-relay status=graphql_not_found')).toBe(true);
+      expect(logs.some((l) => l === '[pow] repo_access_missing repo=feed-relay status=graphql_not_found')).toBe(true);
+
+      // Endpoint serves fresh (stale: false) — public repos are healthy.
+      const { res: res1P, waitUntil: wu1 } = call({ POW: kv, POW_GITHUB_TOKEN: TOKEN });
+      const res1 = await res1P;
+      expect(res1.status).toBe(200);
+      expect((await res1.json()).stale).toBe(false);
+      expect(wu1).not.toHaveBeenCalled();
+
+      // 2. 10 minutes later (within relay backoff): a new public PR merges; refresh updates public repos without touching blocked relays!
+      publicPrCount = 2;
+      ghFetch.mockClear();
+      const tenMinLater = new Date(NOW.getTime() + 10 * 60_000);
+      const second = await refreshPow(kv, createGithubClient(TOKEN, ghFetch as unknown as typeof fetch), tenMinLater);
+      expect(JSON.parse(second.stored.body).totals.prs).toBe(4);
+      expect(second.stored.backoff).toBeUndefined();
+      // Relays were skipped during their per-repo backoff (only 3 public repo calls).
+      expect(second.githubCalls).toBe(3);
+
+      // 3. After 1 hour backoff expires and access is restored: relays backfill from START and clear repoBackoffs.
+      relayAccessible = true;
+      const afterBackoff = new Date(NOW.getTime() + STALE_MS + 60_000);
+      const third = await refreshPow(kv, createGithubClient(TOKEN, ghFetch as unknown as typeof fetch), afterBackoff);
+      expect(third.stored.repoBackoffs).toBeUndefined();
+      expect(third.stored.backoff).toBeUndefined();
+      expect(JSON.parse(third.stored.body).totals.prs).toBe(6);
+      expect(JSON.parse(third.stored.body).byRepo['member-relay'].prs).toBe(1);
+      expect(JSON.parse(third.stored.body).byRepo['feed-relay'].prs).toBe(1);
+
+      // 4. If access to member-relay is later revoked, previously stored relay PRs remain AND public repos still update!
+      relayAccessible = false;
+      publicPrCount = 3;
+      const laterRevoked = new Date(afterBackoff.getTime() + STALE_MS + 60_000);
+      const fourth = await refreshPow(kv, createGithubClient(TOKEN, ghFetch as unknown as typeof fetch), laterRevoked);
+      expect(JSON.parse(fourth.stored.body).totals.prs).toBe(7); // 3 frontend + 1 android + 1 ios + 2 kept relay PRs
+      expect(JSON.parse(fourth.stored.body).byRepo['member-relay'].prs).toBe(1);
+      expect(fourth.stored.backoff).toBeUndefined();
+      expect(fourth.stored.repoBackoffs?.['member-relay']?.label).toBe('graphql_not_found');
+
+      // Secret relay fields never reached KV, API, or logs at any point.
+      const allStoredAndLogs = [...data.values(), ...logs].join('\n');
+      for (const secret of [
+        'SECRET_member-relay_TITLE',
+        'SECRET_feed-relay_TITLE',
+        'SECRET_member-relay_LABEL',
+        'SECRET_feed-relay_LABEL',
+        '/pull/555'
+      ]) {
+        expect(allStoredAndLogs).not.toContain(secret);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('upsertRecords strips secret fields from count-only records even if passed directly', async () => {
+    const { kv, data } = memoryKV();
+    const dirty = {
+      id: 'PR_dirty_direct',
+      repo: 'feed-relay',
+      number: 8888,
+      title: 'SECRET_DIRECT_UPSERT_TITLE',
+      url: 'https://github.com/zapcooking/feed-relay/pull/8888',
+      labels: ['SECRET_DIRECT_LABEL'],
+      branch: 'fix/secret-direct-branch',
+      author: 'spe1020',
+      mergedAt: '2026-09-20T09:00:00Z',
+      additions: 10,
+      deletions: 2,
+      countedAdditions: 10,
+      countedDeletions: 2
+    } as unknown as PrRecord;
+    expect(await upsertRecords(kv, [dirty])).toBe(1);
+    const rawShard = data.get('pow:prs:feed-relay:2026-09')!;
+    for (const secret of [
+      'SECRET_DIRECT_UPSERT_TITLE',
+      'feed-relay/pull/8888',
+      '8888',
+      'SECRET_DIRECT_LABEL',
+      'fix/secret-direct-branch'
+    ]) {
+      expect(rawShard).not.toContain(secret);
+    }
+    expect(Object.keys(JSON.parse(rawShard)[0]).sort()).toEqual(
+      ['additions', 'author', 'countedAdditions', 'countedDeletions', 'deletions', 'id', 'mergedAt', 'repo'].sort()
+    );
   });
 });

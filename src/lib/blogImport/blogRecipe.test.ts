@@ -479,6 +479,20 @@ describe('the photo', () => {
     for (const image of [undefined, '', 'data:image/png;base64,xx', { '@id': '#gone' }, 'http://'])
       expect(one({ image })).toMatchObject({ recipe: { image: '' }, reasons: ['no-photo'] });
   });
+  it('stays fast when photo references fan out across @id lists', () => {
+    const ref = (id: string) => Array.from({ length: 100 }, () => ({ '@id': id }));
+    const started = performance.now();
+    const found = all({
+      '@graph': [
+        { ...base, image: ref('A') },
+        { '@id': 'A', url: ref('B') },
+        { '@id': 'B', url: ref('C') },
+        { '@id': 'C', url: [at('cake.jpg')] }
+      ]
+    });
+    expect(performance.now() - started).toBeLessThan(200);
+    expect(found[0].recipe.image).toBe(at('cake.jpg'));
+  });
 });
 
 describe('the original link', () => {

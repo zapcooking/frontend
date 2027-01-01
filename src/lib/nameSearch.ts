@@ -20,7 +20,7 @@
  */
 import { browser } from '$app/environment';
 import { get } from 'svelte/store';
-import { NDKRelaySet, type NDKEvent } from '@nostr-dev-kit/ndk';
+import { NDKRelaySet, NDKSubscriptionCacheUsage, type NDKEvent } from '@nostr-dev-kit/ndk';
 import { nip19, verifyEvent } from 'nostr-tools';
 import { ndk } from '$lib/nostr';
 
@@ -28,6 +28,17 @@ export const SEARCH_RELAY = 'wss://search.brainstorm.world';
 // The viewpoint the relay ranks through when the query names none. Its
 // own key, so nothing about the person typing is sent.
 export const HOUSE_OBSERVER = 'be7bf5de068c1d842ed34a7c270507ec940f5ea51671cfd062a95e9d09420d0a';
+
+/**
+ * How every search is asked. Never from NDK's cache in the browser: it looks
+ * events up by tag or author and ignores the search words, so it would answer
+ * with whatever was loaded earlier.
+ */
+export const SEARCH_OPTIONS = {
+	closeOnEose: true,
+	groupable: false,
+	cacheUsage: NDKSubscriptionCacheUsage.ONLY_RELAY
+};
 
 export interface NameResult {
 	pubkey: string;
@@ -105,12 +116,26 @@ export function toResults(events: Array<Record<string, any>>, limit = 8): NameRe
 	});
 }
 
+export interface SearchNamesOptions {
+	/** Called when the relay didn't answer, so an empty list isn't read as "nobody". */
+	onFailed?: () => void;
+	/** Ask even during the pause after a failure: someone pressed "Try again". */
+	retry?: boolean;
+}
+
 /** People search. Returns [] on any failure, and backs off for 30 s after one. */
-export async function searchNames(rawQuery: string, limit = 8): Promise<NameResult[]> {
+export async function searchNames(
+	rawQuery: string,
+	limit = 8,
+	{ onFailed, retry = false }: SearchNamesOptions = {}
+): Promise<NameResult[]> {
 	const q = cleanQuery(rawQuery);
-	if (!browser || q.length < 2 || Date.now() < downUntil) return [];
+	if (!browser || q.length < 2) return [];
 	const instance = get(ndk);
-	if (!instance) return [];
+	if (!instance || (!retry && Date.now() < downUntil)) {
+		onFailed?.();
+		return [];
+	}
 	try {
 		const relaySet = NDKRelaySet.fromRelayUrls([SEARCH_RELAY], instance, false);
 		const { events, answered } = await new Promise<{ events: NDKEvent[]; answered: boolean }>((resolve) => {
@@ -119,7 +144,7 @@ export async function searchNames(rawQuery: string, limit = 8): Promise<NameResu
 			let done = false;
 			const sub = instance.subscribe(
 				{ kinds: [0], search: withObserver(q), limit },
-				{ closeOnEose: true, groupable: false },
+				SEARCH_OPTIONS,
 				relaySet
 			);
 			const finish = () => {
@@ -133,10 +158,12 @@ export async function searchNames(rawQuery: string, limit = 8): Promise<NameResu
 			sub.on('event', (e: NDKEvent) => got.push(e));
 			sub.on('eose', () => { answered = true; finish(); });
 		});
-		if (!answered) downUntil = Date.now() + DOWN_MS;
+		downUntil = answered ? 0 : Date.now() + DOWN_MS;
+		if (!answered) onFailed?.();
 		return toResults(events.map((e) => e.rawEvent()), limit);
 	} catch {
 		downUntil = Date.now() + DOWN_MS;
+		onFailed?.();
 		return [];
 	}
 }

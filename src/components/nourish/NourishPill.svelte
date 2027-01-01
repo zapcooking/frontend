@@ -115,7 +115,13 @@
               <span class="dim-icon">{dim.icon}</span>
               <span class="dim-label">{dim.label}</span>
               <div class="dim-track">
-                <div class="dim-fill" style="width: {val * 10}%;" />
+                <div
+                  class="dim-fill"
+                  class:dim-strong={val >= 7}
+                  class:dim-moderate={val >= 4 && val < 7}
+                  class:dim-light={val <= 3}
+                  style="width: {val * 10}%;"
+                />
               </div>
             </div>
           {/each}
@@ -142,8 +148,8 @@
     gap: 0.3rem;
     padding: 0.25rem 0.5rem;
     border-radius: 9999px;
-    border: 1px solid rgba(34, 197, 94, 0.25);
-    background: rgba(34, 197, 94, 0.06);
+    border: 1px solid color-mix(in srgb, var(--color-nourish) 25%, transparent);
+    background: color-mix(in srgb, var(--color-nourish) 8%, transparent);
     cursor: pointer;
     transition: background 150ms, border-color 150ms;
     font-family: inherit;
@@ -151,23 +157,23 @@
     white-space: nowrap;
   }
   .nourish-pill:hover {
-    background: rgba(34, 197, 94, 0.12);
-    border-color: rgba(34, 197, 94, 0.4);
+    background: color-mix(in srgb, var(--color-nourish) 10%, transparent);
+    border-color: color-mix(in srgb, var(--color-nourish) 40%, transparent);
   }
   .nourish-pill:focus-visible {
-    outline: 2px solid #22c55e;
+    outline: 2px solid var(--color-nourish);
     outline-offset: 2px;
   }
 
   .pill-leaf {
     display: flex;
-    color: #22c55e;
+    color: var(--color-nourish);
     flex-shrink: 0;
   }
   .pill-name {
     font-size: 0.6875rem;
     font-weight: 600;
-    color: #22c55e;
+    color: var(--color-nourish);
     letter-spacing: 0.01em;
   }
 
@@ -206,8 +212,8 @@
     font-weight: 500;
     padding: 0.125rem 0.375rem;
     border-radius: 9999px;
-    background: rgba(34, 197, 94, 0.08);
-    color: #22c55e;
+    background: color-mix(in srgb, var(--color-nourish) 10%, transparent);
+    color: var(--color-nourish);
     white-space: nowrap;
   }
 
@@ -245,9 +251,15 @@
   .dim-fill {
     height: 100%;
     border-radius: 2px;
-    background: #22c55e;
-    opacity: 0.7;
+    background: var(--color-nourish);
     transition: width 400ms ease-out;
+  }
+  .dim-fill.dim-moderate {
+    background: var(--color-nourish-mid);
+  }
+  .dim-fill.dim-light {
+    background: var(--color-caption);
+    opacity: 0.85;
   }
 
   /* Details link */
@@ -266,6 +278,6 @@
   }
   .profile-details:hover {
     opacity: 1;
-    color: #22c55e;
+    color: var(--color-nourish);
   }
 </style>

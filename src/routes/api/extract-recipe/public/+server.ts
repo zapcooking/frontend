@@ -33,12 +33,15 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { parseRecipe, MAX_URL_CHARS } from '$lib/parseRecipe.server';
-import { countRequest } from '$lib/rateCounter.server';
 import { EXTRACT_ERROR_FALLBACK } from '$lib/extractErrors';
 import { createAiClient, safeErrorSummary } from '$lib/server/ai';
+import {
+  EXTRACT_URL_LIMITS,
+  countAiRequest,
+  readBoundedBody
+} from '$lib/server/ai/rateLimits.server';
 
-const PER_HOUR = 8;
-const PER_DAY = 30;
+const MAX_PUBLIC_EXTRACT_BODY_BYTES = 64 * 1024;
 
 export const POST: RequestHandler = async ({ request, getClientAddress, platform }) => {
   try {
@@ -52,9 +55,22 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
       );
     }
 
+    const bodyRead = await readBoundedBody(request, MAX_PUBLIC_EXTRACT_BODY_BYTES);
+    if (!bodyRead.ok) {
+      return json(
+        {
+          success: false,
+          error:
+            bodyRead.reason === 'too-large' ? 'Request body is too large' : 'Invalid request body',
+          code: 'INVALID_REQUEST'
+        },
+        { status: 400 }
+      );
+    }
+
     let body: Record<string, unknown>;
     try {
-      body = (await request.json()) as Record<string, unknown>;
+      body = JSON.parse(new TextDecoder().decode(bodyRead.bytes)) as Record<string, unknown>;
     } catch {
       return json(
         { success: false, error: 'Invalid JSON body', code: 'INVALID_REQUEST' },
@@ -73,7 +89,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
       return json({ success: false, error: 'URL is too long', code: 'INVALID_URL' }, { status: 400 });
     }
 
-    // Per-IP cap. Each import costs money and this is open to anyone, so
+    // Per-IP + site-wide daily cap. Each import costs money and this is open to anyone, so
     // if it can't be counted it isn't done.
     let ip = '127.0.0.1';
     try {
@@ -81,19 +97,19 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
     } catch {
       // Local dev / missing CF headers. Use loopback sentinel.
     }
-    const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
-      ip,
-      scope: 'extract-url',
-      perHour: PER_HOUR,
-      perDay: PER_DAY
-    });
+    const refused = await countAiRequest(platform?.env?.SCHEDULER_DB, ip, EXTRACT_URL_LIMITS);
     if (refused === 'unavailable') {
       return json(
         { success: false, error: EXTRACT_ERROR_FALLBACK.AI_UNAVAILABLE, code: 'AI_UNAVAILABLE' },
         { status: 503 }
       );
     }
-    if (refused) return json(refused, { status: 429 });
+    if (refused) {
+      return json(refused, {
+        status: 429,
+        headers: { 'Retry-After': String(refused.retryAfter) }
+      });
+    }
 
     const result = await parseRecipe(ai, { type: 'url', url });
     if (!result.ok) {

@@ -27,16 +27,63 @@ import { parseKetoDinnerRequest, type KetoDinnerAsk } from '$lib/mealplan/ketoDr
 import {
   pickLine,
   looksLikeStructuredRecipe,
+  trimCheffyHistory,
   THINKING_LINES,
   COOKING_LINES,
   ERROR_LINES,
   type CheffyExpression
 } from '$lib/cheffy';
+import {
+  doesUrlMatchRecipeCoordinate,
+  parseCheffyRecipeContext,
+  shouldLockDownCheffyAnswer,
+  stripHiddenRecipeText,
+  validateRecipeCoordinate,
+  type CheffyRecipeContextInput,
+  type SanitizedCheffyRecipeContext
+} from '$lib/cheffyRecipeContext';
+import { lockedVaultPubkey } from '$lib/auth/lockedVault';
 import { earlierRequests } from '$lib/kitchenProfile/cheffy';
 import { askAboutPhoto, fileToBase64, isPhotoAskRetryable } from '$lib/photoAsk';
 
 export type ChatRole = 'user' | 'cheffy';
-export type ChatKind = 'text' | 'recipe' | 'pending' | 'error' | 'plan-draft';
+export type ChatKind = 'text' | 'recipe' | 'pending' | 'error' | 'plan-draft' | 'recipe-divider';
+
+export type CheffyRecipeSurface = 'recipe' | 'cook';
+
+export interface CheffyAttachedRecipe {
+  /** Public kind-30023 recipe coordinate (`30023:<pubkey>:<d-tag>`). */
+  a: string;
+  /** Visible recipe title (plain-text sanitized). */
+  title: string;
+  /** Surface currently driving the attached recipe ('recipe' or 'cook'). */
+  surface: CheffyRecipeSurface;
+  /** Sanitized context when within 12,000 chars; null when `tooLong` is true. */
+  context: SanitizedCheffyRecipeContext | null;
+  /** True when the recipe exceeds the 12,000-char (or 24,000-raw-char) cap. */
+  tooLong: boolean;
+  /** 1-based current step on the cooking page; omitted on recipe page and Prep view. */
+  activeStep?: number;
+  /** Total directions count (for "Step X of Y"). */
+  totalSteps: number;
+  /** Servings shown on screen; omitted when the recipe has no single fixed serving count. */
+  servings?: number;
+  /** True when the cook has approved meal-plan swaps on /souschef/cook. */
+  hasSwaps: boolean;
+  /** Normalized lowercase account pubkey that owns this attachment. Never empty. */
+  ownerAccount: string;
+  /** False until the cook sends their first message while this recipe is attached. */
+  hasAskedAboutThisRecipe: boolean;
+}
+
+export interface PendingRecipeSignIn {
+  input: CheffyRecipeContextInput;
+  surface: CheffyRecipeSurface;
+  hasSwaps: boolean;
+  /** Normalized coordinate (`30023:<pubkey>:<d-tag>`). */
+  a: string;
+  title: string;
+}
 
 export interface ChatMessage {
   id: string;
@@ -67,6 +114,16 @@ export interface ChatMessage {
   ask?: KetoDinnerAsk;
   localOnly?: boolean;
   /**
+   * Permanently true for any Cheffy answer produced while a recipe was
+   * attached OR while any message in the history sent with that turn was
+   * already stamped `fromRecipeContext` (Sous correction #4). Answers with
+   * this flag render without clickable links, images, embeds, or mentions
+   * even after removing the recipe or reopening Cheffy later.
+   */
+  fromRecipeContext?: boolean;
+  /** For `kind: 'recipe-divider'`, the coordinate of the recipe named in `content`. */
+  recipeCoordinate?: string;
+  /**
    * For an 'error' bubble: may the member press "Try again"?
    *
    * Undefined means yes — the chat error path never sets it, so its
@@ -90,6 +147,34 @@ export const cheffyDraft = writable('');
 export const cheffyAnnounce = writable('');
 /** What automatic memory saved from the cook's latest message (for the notice and Undo). */
 export const cheffyMemoryChange = writable<AutoMemoryChange | null>(null);
+/**
+ * Currently attached public recipe (signed-in / locked-vault account only;
+ * `ownerAccount` is NEVER empty). Cleared on ✕, leaving the recipe, sign-out,
+ * account switch, Start over, or opening Cheffy from the menu.
+ */
+export const cheffyAttachedRecipe = writable<CheffyAttachedRecipe | null>(null);
+/**
+ * Pending recipe captured when a signed-out visitor taps "Ask Cheffy".
+ * Kept separate from `cheffyAttachedRecipe` so an empty owner can never send
+ * or attach a recipe; promoted to `cheffyAttachedRecipe` only after sign-in
+ * succeeds with a real account pubkey.
+ */
+export const cheffyPendingSignInRecipe = writable<PendingRecipeSignIn | null>(null);
+/**
+ * True while Cheffy is open from a recipe or cooking step (attached or awaiting
+ * same-page sign-in), used by the recipe and cooking pages to reserve right
+ * clearance at ≥1280px only.
+ */
+export const cheffyRecipeDocked = derived(
+  [cheffyOpen, cheffyAttachedRecipe, cheffyPendingSignInRecipe],
+  ([$open, $recipe, $pending]) => $open && ($recipe !== null || $pending !== null)
+);
+
+function normPubkey(pk: string | null | undefined): string {
+  return String(pk || '')
+    .trim()
+    .toLowerCase();
+}
 // Bumped whenever the conversation is cleared (Start over, account change):
 // work started for an earlier conversation must not land in it.
 let conversationEpoch = 0;
@@ -181,19 +266,37 @@ let lastStatusLine = '';
  * silently ask a different question about a picture Cheffy never saw. So
  * it is a separate variant that carries its own file rather than a null.
  */
+type RetryRecipeTarget = { a: string; activeStep?: number } | null;
+
 type LastTurn =
-  | { kind: 'text'; prompt: string; mode: 'chat' | 'hungry'; trialRequestId: string }
+  | {
+      kind: 'text';
+      prompt: string;
+      mode: 'chat' | 'hungry';
+      trialRequestId: string;
+      /**
+       * Recipe coordinate + step snapshot for this turn (`null` when no recipe
+       * was attached). Captured when the turn starts and refreshed once
+       * `sessionReadyFor` settles, so even an early failure during the session
+       * wait keeps its original recipe/step and a general turn never picks up
+       * a recipe attached later (Sous correction #6).
+       */
+      retryRecipe: RetryRecipeTarget;
+    }
   | { kind: 'photo'; file: File; question: string };
 let lastTurn: LastTurn | null = null;
 
 // ── Open / close ────────────────────────────────────────────────
 export function openCheffy() {
+  cheffyAttachedRecipe.set(null);
+  cheffyPendingSignInRecipe.set(null);
   cheffyOpen.set(true);
   dismissCheffyHint();
 }
 
 export function closeCheffy() {
   cheffyOpen.set(false);
+  cheffyPendingSignInRecipe.set(null);
 }
 
 export function toggleCheffy() {
@@ -201,16 +304,281 @@ export function toggleCheffy() {
   else openCheffy();
 }
 
+// ── Attached recipe lifecycle ───────────────────────────────────
+
+function buildAttachedRecipeState(
+  input: CheffyRecipeContextInput,
+  opts: {
+    surface: CheffyRecipeSurface;
+    hasSwaps: boolean;
+    ownerAccount: string;
+    hasAskedAboutThisRecipe: boolean;
+  }
+): CheffyAttachedRecipe | null {
+  const parsed = parseCheffyRecipeContext(input);
+  if (parsed.ok) {
+    return {
+      a: parsed.context.a,
+      title: parsed.context.title,
+      surface: opts.surface,
+      context: parsed.context,
+      tooLong: false,
+      ...(parsed.context.activeStep !== undefined ? { activeStep: parsed.context.activeStep } : {}),
+      totalSteps: parsed.context.directions.length,
+      ...(parsed.context.servings !== undefined ? { servings: parsed.context.servings } : {}),
+      hasSwaps: opts.hasSwaps,
+      ownerAccount: opts.ownerAccount,
+      hasAskedAboutThisRecipe: opts.hasAskedAboutThisRecipe
+    };
+  }
+  if (parsed.reason === 'too-long') {
+    const a = validateRecipeCoordinate(input.a);
+    if (!a) return null;
+    const title =
+      stripHiddenRecipeText(typeof input.title === 'string' ? input.title : '', { markdown: false })
+        .replace(/\n+/g, ' ')
+        .trim() || 'Recipe';
+    return {
+      a,
+      title,
+      surface: opts.surface,
+      context: null,
+      tooLong: true,
+      ...(typeof input.activeStep === 'number' && Number.isInteger(input.activeStep)
+        ? { activeStep: input.activeStep }
+        : {}),
+      totalSteps: Array.isArray(input.directions) ? input.directions.length : 0,
+      ...(typeof input.servings === 'number' && Number.isFinite(input.servings) && input.servings > 0
+        ? { servings: Math.round(input.servings * 100) / 100 }
+        : {}),
+      hasSwaps: opts.hasSwaps,
+      ownerAccount: opts.ownerAccount,
+      hasAskedAboutThisRecipe: opts.hasAskedAboutThisRecipe
+    };
+  }
+  return null;
+}
+
+/**
+ * Attach a public recipe to Cheffy and open the messenger (or stage it for
+ * same-page sign-in when signed out, never attaching with an empty owner).
+ */
+export function attachCheffyRecipe(
+  input: CheffyRecipeContextInput,
+  opts: {
+    surface: CheffyRecipeSurface;
+    hasSwaps?: boolean;
+    open?: boolean;
+    forceOwner?: string;
+  }
+): boolean {
+  const a = validateRecipeCoordinate(input.a);
+  if (!a) return false;
+  const hasSwaps = Boolean(opts.hasSwaps);
+  const owner = normPubkey(opts.forceOwner || get(userPublickey) || get(lockedVaultPubkey) || '');
+
+  if (!owner) {
+    // Signed out with no locked vault: NEVER attach with an empty owner.
+    const title =
+      stripHiddenRecipeText(typeof input.title === 'string' ? input.title : '', { markdown: false })
+        .replace(/\n+/g, ' ')
+        .trim() || 'Recipe';
+    cheffyAttachedRecipe.set(null);
+    cheffyPendingSignInRecipe.set({
+      input: { ...input, a },
+      surface: opts.surface,
+      hasSwaps,
+      a,
+      title
+    });
+    if (opts.open !== false) {
+      cheffyOpen.set(true);
+      dismissCheffyHint();
+    }
+    return true;
+  }
+
+  const prev = get(cheffyAttachedRecipe);
+  const sameRecipe = prev !== null && prev.a === a && prev.ownerAccount === owner;
+  const next = buildAttachedRecipeState(
+    { ...input, a },
+    {
+      surface: opts.surface,
+      hasSwaps,
+      ownerAccount: owner,
+      hasAskedAboutThisRecipe: sameRecipe ? prev.hasAskedAboutThisRecipe : false
+    }
+  );
+  if (!next) return false;
+
+  if (!sameRecipe) {
+    // Check 16: after an earlier chat, keep the chat and add a quiet line
+    // showing only the recipe's name (localOnly so buildHistory skips it).
+    const thread = get(cheffyThread);
+    const hasPriorChat = thread.some((m) => m.kind !== 'recipe-divider');
+    const lastMsg = thread[thread.length - 1];
+    const alreadyDividedForThisRecipe =
+      lastMsg?.kind === 'recipe-divider' && lastMsg.recipeCoordinate === a;
+    if (hasPriorChat && !alreadyDividedForThisRecipe) {
+      cheffyThread.update((t) => [
+        ...t,
+        {
+          id: nextId(),
+          role: 'cheffy',
+          content: next.title,
+          kind: 'recipe-divider',
+          localOnly: true,
+          recipeCoordinate: a
+        }
+      ]);
+    }
+  }
+
+  cheffyPendingSignInRecipe.set(null);
+  cheffyAttachedRecipe.set(next);
+  if (opts.open !== false) {
+    cheffyOpen.set(true);
+    dismissCheffyHint();
+  }
+  return true;
+}
+
+/**
+ * Live-sync the attached (or pending sign-in) recipe when the cook presses
+ * Next/Back, switches Cook/Prep, or changes servings on the page.
+ * If another recipe is currently attached, drops it so a second recipe never
+ * sends the first one's text (Check 5).
+ */
+export function syncCheffyRecipe(
+  input: CheffyRecipeContextInput,
+  opts: { surface: CheffyRecipeSurface; hasSwaps?: boolean }
+): void {
+  const a = validateRecipeCoordinate(input.a);
+  if (!a) return;
+  const hasSwaps = Boolean(opts.hasSwaps);
+
+  const pending = get(cheffyPendingSignInRecipe);
+  if (pending) {
+    if (pending.a === a) {
+      const title =
+        stripHiddenRecipeText(typeof input.title === 'string' ? input.title : '', {
+          markdown: false
+        })
+          .replace(/\n+/g, ' ')
+          .trim() || pending.title;
+      cheffyPendingSignInRecipe.set({
+        input: { ...input, a },
+        surface: opts.surface,
+        hasSwaps,
+        a,
+        title
+      });
+    } else {
+      cheffyPendingSignInRecipe.set(null);
+    }
+  }
+
+  const current = get(cheffyAttachedRecipe);
+  if (!current) return;
+  if (current.a !== a) {
+    cheffyAttachedRecipe.set(null);
+    return;
+  }
+
+  const updated = buildAttachedRecipeState(
+    { ...input, a },
+    {
+      surface: opts.surface,
+      hasSwaps,
+      ownerAccount: current.ownerAccount,
+      hasAskedAboutThisRecipe: current.hasAskedAboutThisRecipe
+    }
+  );
+  cheffyAttachedRecipe.set(updated);
+}
+
+/** Detach the recipe (✕ on the chip, Pantry-only revocation, etc.). */
+export function detachCheffyRecipe(opts: { announce?: boolean } = {}): void {
+  const prev = get(cheffyAttachedRecipe);
+  cheffyAttachedRecipe.set(null);
+  cheffyPendingSignInRecipe.set(null);
+  if (opts.announce && prev?.title) {
+    cheffyAnnounce.set(
+      `Removed ${prev.title} from Cheffy. Later messages won't include this recipe.`
+    );
+  }
+}
+
+/**
+ * Promote a pending signed-out recipe attachment to the newly signed-in
+ * account (same-page `requireAuth`). Never attaches with an empty owner.
+ */
+export function completePendingRecipeSignIn(accountPubkey: string): boolean {
+  const owner = normPubkey(accountPubkey);
+  if (!owner) return false;
+  const pending = get(cheffyPendingSignInRecipe);
+  if (!pending) return false;
+  return attachCheffyRecipe(pending.input, {
+    surface: pending.surface,
+    hasSwaps: pending.hasSwaps,
+    open: true,
+    forceOwner: owner
+  });
+}
+
+/**
+ * Keep the attached recipe while the visitor stays on this recipe or moves
+ * between it and its own cooking page; drop it as soon as they leave.
+ */
+export function syncCheffyRecipeRoute(url: URL): void {
+  const attached = get(cheffyAttachedRecipe);
+  if (attached && !doesUrlMatchRecipeCoordinate(url, attached.a)) {
+    cheffyAttachedRecipe.set(null);
+  }
+  const pending = get(cheffyPendingSignInRecipe);
+  if (pending && !doesUrlMatchRecipeCoordinate(url, pending.a)) {
+    cheffyPendingSignInRecipe.set(null);
+  }
+}
+
+/**
+ * Sous correction #1: account binding runs on EVERY account or locked-vault
+ * change, outside the `trialAccount` clearing guard. Keep the recipe ONLY if:
+ *  - `ownerAccount` is non-empty AND equals the active account, OR
+ *  - the active account is empty (e.g. cancelled passkey unlock) AND the
+ *    locked vault belongs to `ownerAccount`.
+ * Otherwise clear immediately so another account can never inherit it.
+ */
+function reconcileAttachedRecipeOwner(): void {
+  const current = get(cheffyAttachedRecipe);
+  if (!current) return;
+  const active = normPubkey(get(userPublickey));
+  const locked = normPubkey(get(lockedVaultPubkey));
+  const keep =
+    current.ownerAccount !== '' &&
+    (active === current.ownerAccount || (active === '' && locked === current.ownerAccount));
+  if (!keep) {
+    cheffyAttachedRecipe.set(null);
+  }
+}
+
 // ── Engine ──────────────────────────────────────────────────────
+interface HistoryEntry {
+  role: 'user' | 'assistant';
+  content: string;
+  fromRecipeContext?: boolean;
+}
+
 // Map the visible thread to the API's history shape. Excludes
-// pending/error placeholders; optionally drops the trailing user turn
+// pending/error/divider placeholders; optionally drops the trailing user turn
 // (retry re-sends it as the fresh prompt).
-function buildHistory(excludeTrailingUser = false) {
-  const api = get(cheffyThread)
+function buildHistory(excludeTrailingUser = false): HistoryEntry[] {
+  const api: HistoryEntry[] = get(cheffyThread)
     .filter((m) => (m.kind === 'text' || m.kind === 'recipe') && !m.localOnly && m.content.trim())
     .map((m) => ({
       role: m.role === 'cheffy' ? ('assistant' as const) : ('user' as const),
-      content: m.content
+      content: m.content,
+      ...(m.fromRecipeContext ? { fromRecipeContext: true } : {})
     }));
   if (excludeTrailingUser && api.length && api[api.length - 1].role === 'user') {
     api.pop();
@@ -228,13 +596,64 @@ function looksLikeRecipeRequest(text: string): boolean {
   );
 }
 
+function resolveRecipeContextForRequest(
+  account: string,
+  mode: 'chat' | 'hungry',
+  retryRecipe?: RetryRecipeTarget
+): CheffyRecipeContextInput | undefined {
+  if (mode !== 'chat') return undefined;
+  // Explicit null means this is a retry of a turn that had no recipe attached:
+  // never pick up a recipe attached after the failure.
+  if (retryRecipe === null) return undefined;
+  const attached = get(cheffyAttachedRecipe);
+  const normalizedAccount = normPubkey(account);
+  if (!attached || attached.tooLong || !attached.context) return undefined;
+  // Sous correction #1: re-verify owner when building the request body.
+  if (!normalizedAccount || attached.ownerAccount !== normalizedAccount) return undefined;
+
+  if (retryRecipe !== undefined) {
+    // Sous correction #6: Try again never sends a recipe the cook removed or
+    // switched away from; when the same recipe is still attached, keep the
+    // original step while using the current servings on the chip now.
+    if (attached.a !== retryRecipe.a) return undefined;
+    const ctx = attached.context;
+    const keepStep =
+      retryRecipe.activeStep !== undefined &&
+      retryRecipe.activeStep >= 1 &&
+      retryRecipe.activeStep <= ctx.directions.length
+        ? retryRecipe.activeStep
+        : undefined;
+    return {
+      a: ctx.a,
+      title: ctx.title,
+      ...(ctx.servings !== undefined ? { servings: ctx.servings } : {}),
+      ingredients: ctx.ingredients,
+      directions: ctx.directions,
+      ...(ctx.notes ? { notes: ctx.notes } : {}),
+      ...(keepStep !== undefined ? { activeStep: keepStep } : {})
+    };
+  }
+
+  const ctx = attached.context;
+  return {
+    a: ctx.a,
+    title: ctx.title,
+    ...(ctx.servings !== undefined ? { servings: ctx.servings } : {}),
+    ingredients: ctx.ingredients,
+    directions: ctx.directions,
+    ...(ctx.notes ? { notes: ctx.notes } : {}),
+    ...(ctx.activeStep !== undefined ? { activeStep: ctx.activeStep } : {})
+  };
+}
+
 async function dispatchTurn(
   promptForApi: string,
   mode: 'chat' | 'hungry',
-  apiHistory: { role: 'user' | 'assistant'; content: string }[],
+  apiHistory: HistoryEntry[],
   earlier: string[],
   expectRecipe: boolean,
-  trialRequestId: string
+  trialRequestId: string,
+  retryRecipe?: RetryRecipeTarget
 ) {
   cheffyLoading.set(true);
   const account = get(userPublickey);
@@ -262,18 +681,50 @@ async function dispatchTurn(
     if (account !== get(userPublickey)) return;
     waitingFor = null;
     if (problem) throw new Error(problem);
+
+    // Sous correction #6: read the attached recipe AFTER sessionReadyFor
+    // settles, so tapping ✕ during the wait excludes the recipe cleanly.
+    const recipeContext = resolveRecipeContextForRequest(account, mode, retryRecipe);
+    if (retryRecipe === undefined && lastTurn && lastTurn.kind === 'text') {
+      lastTurn = {
+        ...lastTurn,
+        retryRecipe: recipeContext
+          ? {
+              a: recipeContext.a,
+              ...(recipeContext.activeStep !== undefined
+                ? { activeStep: recipeContext.activeStep }
+                : {})
+            }
+          : null
+      };
+    }
+
+    // Sous correction #4: lock down this answer whenever a recipe is attached
+    // OR any message inside the trimmed history window sent with this turn
+    // was itself produced with a recipe.
+    const maxHistory = isExperience ? 6 : 12;
+    const historyWindow = apiHistory.slice(-maxHistory);
+    const historyHasRecipeAnswer = historyWindow.some((m) => Boolean(m.fromRecipeContext));
+    const lockDownAnswer = shouldLockDownCheffyAnswer(
+      Boolean(recipeContext),
+      historyHasRecipeAnswer
+    );
+
     // Every message proves account ownership; trial retries retain their request id.
     // Cooking preferences beta: only applicable fields, only when the cook
     // turned it on; the key is absent otherwise (flag off → unchanged body).
-    // A one-time request earlier in this chat ("for 6 tonight") keeps winning
-    // over the saved value until the chat is cleared.
-    const kitchenProfile = cheffyProfileForRequest(promptForApi, mode, earlier);
+    // While the attached recipe carries servings on screen, those servings
+    // win so saved householdServings are neither sent nor listed (Check 15).
+    const kitchenProfile = cheffyProfileForRequest(promptForApi, mode, earlier, {
+      hasRecipeServings: recipeContext?.servings !== undefined
+    });
     const bodyString = JSON.stringify({
       prompt: promptForApi,
       mode,
-      messages: apiHistory,
+      messages: trimCheffyHistory(apiHistory, { isExperience }),
       ...(isExperience ? { experience: true, trialRequestId } : {}),
-      ...(kitchenProfile ? { kitchenProfile } : {})
+      ...(kitchenProfile ? { kitchenProfile } : {}),
+      ...(recipeContext ? { recipeContext } : {})
     });
     if (!get(userPublickey)) throw new Error('Sign in to use your free Cheffy messages.');
     const headers: Record<string, string> = {
@@ -321,7 +772,8 @@ async function dispatchTurn(
               ...m,
               kind: isRecipe ? 'recipe' : 'text',
               content: data.output,
-              expression: isRecipe ? 'happy' : 'neutral'
+              expression: isRecipe ? 'happy' : 'neutral',
+              ...(lockDownAnswer ? { fromRecipeContext: true } : {})
             }
           : m
       )
@@ -406,11 +858,33 @@ export async function sendCheffy(
     { id: nextId(), role: 'user', content: display, kind: 'text' }
   ]);
   cheffyStarted.set(true);
+  // Check 16: once the cook sends a message about this attached recipe,
+  // hide the recipe starter chips.
+  const currentAttached = get(cheffyAttachedRecipe);
+  if (mode === 'chat' && currentAttached && !currentAttached.tooLong && !currentAttached.hasAskedAboutThisRecipe) {
+    cheffyAttachedRecipe.set({ ...currentAttached, hasAskedAboutThisRecipe: true });
+  }
+  const activeOwner = normPubkey(get(userPublickey));
+  const initialRetryRecipe: RetryRecipeTarget =
+    mode === 'chat' &&
+    currentAttached &&
+    !currentAttached.tooLong &&
+    currentAttached.context &&
+    activeOwner &&
+    currentAttached.ownerAccount === activeOwner
+      ? {
+          a: currentAttached.a,
+          ...(currentAttached.activeStep !== undefined
+            ? { activeStep: currentAttached.activeStep }
+            : {})
+        }
+      : null;
   lastTurn = {
     kind: 'text',
     prompt: mode === 'hungry' ? '' : text,
     mode,
-    trialRequestId: crypto.randomUUID()
+    trialRequestId: crypto.randomUUID(),
+    retryRecipe: initialRetryRecipe
   };
   if (mode !== 'hungry') cheffyDraft.set('');
 
@@ -614,7 +1088,8 @@ export async function retryCheffy() {
     apiHistory,
     earlier,
     turn.mode === 'hungry' || looksLikeRecipeRequest(turn.prompt),
-    turn.trialRequestId
+    turn.trialRequestId,
+    turn.retryRecipe
   );
 }
 
@@ -622,6 +1097,8 @@ export function startOverCheffy() {
   if (get(cheffyLoading)) return;
   releasePhotoPreviews();
   cheffyMemoryChange.set(null);
+  cheffyAttachedRecipe.set(null);
+  cheffyPendingSignInRecipe.set(null);
   conversationEpoch++;
   cheffyThread.set([]);
   cheffyDraft.set('');
@@ -659,4 +1136,36 @@ userPublickey.subscribe((account) => {
   const held = account ? takeHeldCheffyMessage(account, 'messenger') : null;
   if (held) cheffyDraft.set(held);
   trialAccount = account;
+  // Sous correction #1: reconcile recipe owner on EVERY account change,
+  // independent of `trialAccount` (so `A -> '' (cancelled unlock) -> B`
+  // always clears A's recipe before B can see or send it).
+  reconcileAttachedRecipeOwner();
+  // If the visitor opened Cheffy's signed-out recipe gate and then signed in
+  // via the page's own Sign in button (not just Cheffy's button), promote the
+  // staged recipe to this account automatically while Cheffy stays open.
+  if (account && get(cheffyOpen) && get(cheffyPendingSignInRecipe) && !get(cheffyAttachedRecipe)) {
+    completePendingRecipeSignIn(account);
+  }
+});
+
+let prevLockedVault = normPubkey(get(lockedVaultPubkey));
+lockedVaultPubkey.subscribe((value) => {
+  const nextLocked = normPubkey(value);
+  const wasLocked = prevLockedVault;
+  prevLockedVault = nextLocked;
+  const current = get(cheffyAttachedRecipe);
+  if (
+    current &&
+    nextLocked === '' &&
+    wasLocked === current.ownerAccount &&
+    normPubkey(get(userPublickey)) === ''
+  ) {
+    // Passkey unlock may clear lockedVaultPubkey right before setting
+    // userPublickey in the same tick; wait one microtask so the same account
+    // keeps its recipe, while an account switch clears synchronously in
+    // userPublickey.subscribe and a genuine forget/sign-out clears before paint.
+    queueMicrotask(reconcileAttachedRecipeOwner);
+    return;
+  }
+  reconcileAttachedRecipeOwner();
 });

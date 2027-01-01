@@ -59,6 +59,7 @@ import {
   type HeldCredit
 } from '$lib/noteReviewCredits.server';
 import { createAiClient, safeErrorSummary } from '$lib/server/ai';
+import { isMembershipFlagEnabled } from '$lib/server/ai/rateLimits.server';
 import {
   NOTE_REVIEW_COMMENT_INSTRUCTION,
   NOTE_REVIEW_RECIPE_INSTRUCTION,
@@ -172,8 +173,20 @@ const draft: RequestHandler = async ({ request, platform }) => {
     // FAILS CLOSED on membership-service problems — see header comment
     // and issue #512 before "fixing" this to match the other endpoints.
     let needsCredit = false;
-    const MEMBERSHIP_ENABLED = platform?.env?.MEMBERSHIP_ENABLED || env.MEMBERSHIP_ENABLED;
-    if (MEMBERSHIP_ENABLED?.toLowerCase() === 'true') {
+    const membershipOn = isMembershipFlagEnabled(platform);
+    if (!membershipOn) {
+      if (!import.meta.env.DEV) {
+        console.error('[Note Review] MEMBERSHIP_ENABLED is not true');
+        return json(
+          {
+            ok: false,
+            code: 'MEMBERSHIP_UNAVAILABLE',
+            error: "Cheffy can't check your membership right now. Please try again shortly."
+          },
+          { status: 503 }
+        );
+      }
+    } else {
       const API_SECRET = platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET;
       let isMember = false;
       if (!API_SECRET) {
