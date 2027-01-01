@@ -2066,6 +2066,31 @@ describe('what Post sends', () => {
     timerSettings.set(before);
   });
 
+  it('options that no longer fit beside the tools become icons, and keep their names for a screen reader', async () => {
+    await mount({ tab: 'notes', live: true });
+    const row = el('opt-chips');
+    let fits = ''; // the first fold that fits the row; anything wider lands on the next one
+    vi.spyOn(row, 'getBoundingClientRect').mockImplementation(
+      () => ({ top: (row.dataset.fold ?? '0') >= fits ? 0 : 40 }) as DOMRect
+    );
+    const choose = () => {
+      tool('.mono-more-btn');
+      el('more-nsfw').click();
+    };
+    choose();
+    expect(row.dataset.fold).toBeUndefined();
+    for (fits of ['1', '2', '3']) {
+      choose();
+      choose();
+      expect(row.dataset.fold).toBe(fits === '1' ? '1' : '2');
+      expect(row.querySelector('.mono-opt-chip-open')!.getAttribute('aria-label')).toBe('Sensitive (NSFW)');
+    }
+    fits = '0';
+    choose();
+    choose();
+    expect(row.dataset.fold).toBeUndefined();
+  });
+
   it('names the pictures of the custom emoji in it, and shows them in the picker and the preview', async () => {
     const soup = { shortcode: 'soup', url: 'https://i.example/soup.png' };
     localStorage.setItem(`zapcooking_custom_emoji:${h.pubkey}`, JSON.stringify({
@@ -2588,6 +2613,18 @@ describe('what Post sends', () => {
     handle.destroy();
     expect(stored()).toHaveLength(1);
     expect(stored()[0]).toMatchObject({ text: 'Soup more', send: { pantryOnly: true, audienceAt: 5 } });
+  });
+
+  it('counts no characters once the draft being written is deleted from the list', async () => {
+    store({ id: 'n1', text: 'Just setting up' });
+    const handle = await mount({ tab: 'notes' });
+    expect(el('count').textContent).toBe('15');
+    handle.showDrafts();
+    const trash = () => container.querySelector<HTMLButtonElement>('.mono-draft-del')!;
+    trash().click();
+    trash().click();
+    expect(stored()).toEqual([]);
+    expect(el('count').textContent).toBe('0');
   });
 
   it('is not sent now because its time has passed, until that time is cleared', async () => {

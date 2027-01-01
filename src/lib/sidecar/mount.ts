@@ -689,6 +689,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px;
       min-width: 0; margin-inline-start: auto;
     }
+    .mono-opt-chip { white-space: nowrap; }
+    /* Where they don't fit beside the tools: icons, then icons without their ×. */
+    .mono-opt-chips[data-fold] { gap: 4px; }
+    .mono-opt-chips[data-fold] .mono-opt-chip-label { display: none; }
+    .mono-opt-chips[data-fold="2"] .mono-opt-chip { padding: 0; }
+    .mono-opt-chips[data-fold="2"] .mono-opt-chip-open { width: 28px; height: 28px; justify-content: center; }
+    .mono-opt-chips[data-fold="2"] .mono-opt-chip-x { display: none; }
     .mono-opt-chips:empty, .mono-opt-chips[hidden] { display: none; }
     .mono-opt-chip {
       display: inline-flex; align-items: center; gap: 5px;
@@ -1237,10 +1244,16 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-drafts-title { flex: 1; min-width: 0; margin: 0; font: inherit; font-size: 18px; font-weight: 600; line-height: 1.3;
       color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .mono-drafts-back, .mono-drafts-sync { flex: none; height: 44px; border: none; background: none; border-radius: 9999px; color: var(--text); }
-    .mono-drafts-back { width: 44px; padding: 0; margin-inline-start: -12px; }
-    .mono-drafts-back:focus-visible { outline-offset: -4px; }
+    /* The circle and arrow match the expanded composer's back button
+       (MonoComposerModal): a 24px circle inside the 44px target. */
+    .mono-drafts-back { position: relative; width: 44px; padding: 0; margin-inline: -10px -6px; }
+    .mono-drafts-back::before { content: ''; position: absolute; inset: 10px; border-radius: 9999px; transition: background-color 0.15s ease-out; }
+    .mono-drafts-back:hover { background: none; }
+    .mono-drafts-back:hover::before { background-color: color-mix(in srgb, var(--text) 8%, transparent); }
+    .mono-drafts-back svg, .mono-drafts-back:hover svg { color: var(--text); }
+    .mono-drafts-back:focus-visible { outline-offset: -9px; }
     .mono-drafts-sync { padding: 0 12px; gap: 8px; font-size: 13.5px; font-weight: 500; color: var(--text-2); white-space: nowrap; }
-    .mono-drafts-back:hover, .mono-drafts-sync:not(:disabled):hover { background-color: rgba(255, 255, 255, 0.06); color: var(--text); }
+    .mono-drafts-sync:not(:disabled):hover { background-color: rgba(255, 255, 255, 0.06); color: var(--text); }
     .mono-drafts-bar { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 12px; }
     .mono-drafts-new, .mono-drafts-new:not(:disabled):hover { flex: none; min-height: 40px; padding: 0 16px; gap: 8px; border-radius: 9999px;
       border-color: transparent; font-size: 14px; font-weight: 600; white-space: nowrap;
@@ -4391,7 +4404,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const back = document.createElement('button');
     back.type = 'button';
     back.className = 'tool-btn mono-icon-btn mono-drafts-back';
-    back.append(ph(ArrowLeftIcon, 20));
+    back.append(ph(ArrowLeftIcon, 16, 'bold'));
     back.title = label;
     back.setAttribute('aria-label', label);
     back.addEventListener('click', go);
@@ -7641,6 +7654,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return true;
     }
   });
+  // Text put in from here doesn't reach onChange: the count follows it all the same.
+  const putText = editorApi.setText;
+  editorApi.setText = (text: string) => {
+    putText(text);
+    paintCount();
+  };
 
   // ── the segment row (the kept icons) ─────────────────────────
   // Built once, before the poll editor: the core's poll editor paints at
@@ -7754,7 +7773,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const openBtn = document.createElement('button');
       openBtn.type = 'button';
       openBtn.className = 'mono-opt-chip-open';
-      openBtn.append(ph(Icon, 13, 'bold'), document.createTextNode(label));
+      const name = document.createElement('span');
+      name.className = 'mono-opt-chip-label';
+      name.textContent = label;
+      openBtn.append(ph(Icon, 13, 'bold'), name);
+      openBtn.title = label;
+      openBtn.setAttribute('aria-label', label); // it may be only its icon
       openBtn.addEventListener('click', onOpen);
       const xBtn = document.createElement('button');
       xBtn.type = 'button';
@@ -7829,6 +7853,18 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
 
     optChipsEl.hidden = optChipsEl.childElementCount === 0;
+    fitOptionChips();
+  }
+
+  /** Chosen options stay in the tools' row: they give up their names, then their ×, not push the page down. */
+  function fitOptionChips() {
+    delete optChipsEl.dataset.fold;
+    if (optChipsEl.hidden) return;
+    const below = () => optChipsEl.getBoundingClientRect().top > segs.more.getBoundingClientRect().bottom;
+    for (const fold of ['1', '2']) {
+      if (!below()) return;
+      optChipsEl.dataset.fold = fold;
+    }
   }
 
   // What opened the menu, which it opens above: ⋯, or the clock beside Post.
@@ -10699,6 +10735,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const dockStripObserver =
     typeof ResizeObserver !== 'undefined' ? new ResizeObserver(fitDockStrip) : null;
   dockStripObserver?.observe(dockStripEl);
+  // Only its width matters: folding the options changes the row's height itself.
+  let actionsWidth = -1;
+  const actionsObserver =
+    typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => {
+          if (actionsEl.clientWidth === actionsWidth) return;
+          actionsWidth = actionsEl.clientWidth;
+          fitOptionChips();
+        })
+      : null;
+  actionsObserver?.observe(actionsEl);
 
   // ── boot ───────────────────────────────────────────────────────
   restoreSavedDraft();
@@ -11057,6 +11104,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       unsubUnsent();
       sheetObserver?.disconnect();
       dockStripObserver?.disconnect();
+      actionsObserver?.disconnect();
       scrollTarget.removeEventListener('scroll', onScroll);
       document.removeEventListener('selectionchange', onSelectionChange);
       dialogEl?.removeEventListener('animationend', onZoomed);
