@@ -15,6 +15,7 @@ const TOKEN = 'github_pat_TEST_SECRET_do_not_leak';
 
 interface Sent {
   operation: string;
+  query: string;
   variables: Record<string, unknown>;
   headers: Record<string, string>;
 }
@@ -25,7 +26,7 @@ function fakeGithub(overrides: { listPage?: unknown } = {}) {
   const fetchImpl = (async (_url: string, init: RequestInit) => {
     const { query, variables } = JSON.parse(init.body as string);
     const operation = /query (\w+)/.exec(query)![1];
-    sent.push({ operation, variables, headers: init.headers as Record<string, string> });
+    sent.push({ operation, query, variables, headers: init.headers as Record<string, string> });
     let body: unknown;
     if (operation === 'PowMergedPrs') body = overrides.listPage ?? fixture.listPage;
     else if (operation === 'PowOnePr')
@@ -199,6 +200,98 @@ describe('fetchOne', () => {
     const pr = await fetchOne(client, 'zap_cooking_android', 11);
     expect(pr).toMatchObject(fixture.expected.big);
     expect(client.calls).toBe(2);
+  });
+});
+
+describe('COUNT_ONLY_REPOS record creation and queries', () => {
+  const SECRET_TITLE = 'SECRET_RELAY_TITLE_DO_NOT_LEAK';
+  const SECRET_URL = 'https://github.com/zapcooking/member-relay/pull/9876';
+  const SECRET_LABEL = 'SECRET_SECURITY_LABEL';
+  const SECRET_BRANCH = 'fix/secret-branch-name';
+  const SECRET_FILE = 'internal/secret_key_check.go';
+
+  it('drops title, url, number, labels, branch and file names when creating a relay record', () => {
+    const node = {
+      ...structuredClone(fixture.listPage.data.repository.pullRequests.nodes[0]),
+      id: 'PR_relay_1',
+      number: 9876,
+      title: SECRET_TITLE,
+      url: SECRET_URL,
+      headRefName: SECRET_BRANCH,
+      labels: { nodes: [{ name: SECRET_LABEL }] }
+    };
+    const files = [
+      { path: SECRET_FILE, additions: 50, deletions: 10 },
+      { path: 'pnpm-lock.yaml', additions: 70, deletions: 10 }
+    ];
+    for (const repo of ['member-relay', 'feed-relay'] as const) {
+      const rec = toPrRecord(repo, node, files);
+      expect(Object.keys(rec).sort()).toEqual(
+        [
+          'additions',
+          'author',
+          'countedAdditions',
+          'countedDeletions',
+          'deletions',
+          'id',
+          'mergedAt',
+          'repo'
+        ].sort()
+      );
+      expect(rec).toEqual({
+        id: 'PR_relay_1',
+        repo,
+        author: 'dmnyc',
+        mergedAt: '2026-09-20T09:00:00Z',
+        additions: 120,
+        deletions: 20,
+        countedAdditions: 50,
+        countedDeletions: 10
+      });
+      const serialized = JSON.stringify(rec);
+      for (const secret of [SECRET_TITLE, SECRET_URL, '9876', SECRET_LABEL, SECRET_BRANCH, SECRET_FILE]) {
+        expect(serialized).not.toContain(secret);
+      }
+    }
+  });
+
+  it('queries count-only repos without requesting title, url, labels, or branch refs', async () => {
+    const page = structuredClone(fixture.listPage);
+    page.data.repository.pullRequests.nodes[0].title = SECRET_TITLE;
+    page.data.repository.pullRequests.nodes[0].url = SECRET_URL;
+    page.data.repository.pullRequests.nodes[0].number = 9876;
+    page.data.repository.pullRequests.nodes[0].labels = { nodes: [{ name: SECRET_LABEL }] };
+    page.data.repository.pullRequests.nodes[0].files.nodes[0].path = SECRET_FILE;
+
+    const { client, sent } = fakeGithub({ listPage: page });
+    const res = await syncRepo(client, 'member-relay', FRESH, { pageBudget: 5 });
+
+    for (const s of sent) {
+      expect(s.query).not.toMatch(/\btitle\b/);
+      expect(s.query).not.toMatch(/\burl\b/);
+      expect(s.query).not.toMatch(/\blabels\b/);
+      expect(s.query).not.toMatch(/\bheadRefName\b/);
+      expect(s.query).not.toMatch(/\bbaseRefName\b/);
+    }
+    const serialized = JSON.stringify(res.records);
+    for (const secret of [SECRET_TITLE, SECRET_URL, '9876', SECRET_LABEL, SECRET_FILE]) {
+      expect(serialized).not.toContain(secret);
+    }
+    expect(res.records.every((r) => !('title' in r) && !('url' in r) && !('number' in r) && !('labels' in r))).toBe(true);
+  });
+
+  it('keeps PR numbers out of errors when fetchOne fails for a count-only repo', async () => {
+    const client = createGithubClient(TOKEN, (async () =>
+      new Response(
+        JSON.stringify({
+          errors: [{ message: 'Could not resolve to a PullRequest with the number of 9876.' }]
+        }),
+        { status: 200 }
+      )) as unknown as typeof fetch);
+    const err = await fetchOne(client, 'feed-relay', 9876).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(GithubError);
+    expect((err as Error).message).not.toContain('9876');
+    expect((err as Error).message).not.toContain(TOKEN);
   });
 });
 
