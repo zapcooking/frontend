@@ -6,12 +6,18 @@
  * characters, and validate public recipe coordinates identically.
  *
  * Key invariants:
- * - Total cap is 12,000 characters across title, servings, ingredients,
- *   directions, and notes, with no per-step or per-ingredient cap and no
- *   silent truncation.
- * - Hidden text the cook cannot see (HTML comments, invisible Unicode,
- *   hidden markdown link-reference definitions, markdown images, and link
- *   URLs/titles) is stripped before counting and before sending.
+ * - Total cap is 12,000 characters across sanitized title, servings,
+ *   ingredients, directions, and notes, with no per-step or per-ingredient
+ *   cap and no silent truncation. Oversized raw inputs (>24,000 chars) are
+ *   rejected before any cleaning runs.
+ * - Hidden text the cook cannot see (HTML comments, invisible Unicode, and
+ *   in markdown notes: hidden link-reference definitions, markdown images,
+ *   link URLs/titles, and code-fence info strings) is stripped in linear
+ *   time before counting and before sending.
+ * - Title, ingredients, and directions are rendered as plain text on our
+ *   pages, so markdown syntax is only stripped from chef's notes (parsed
+ *   with the same markdown-it CommonMark parser the page uses), preserving
+ *   visible text like `[Important]: ...` or `[or butter](about 2 tbsp)`.
  * - Unclosed `<!--` comments remove ONLY the `<!--` marker, never the
  *   visible recipe text after them (our pages render with HTML off).
  * - Public kind-30023 recipe coordinates are validated on the server and
@@ -20,6 +26,7 @@
  *   swaps are never included while the amounts match the servings on screen.
  */
 
+import MarkdownIt from 'markdown-it';
 import { isHiddenRecipeCoordinate } from '$lib/consts';
 import { parseCoordinate } from '$lib/coordinate';
 import { scaleIngredientLine } from '$lib/ingredientScaling';
@@ -29,6 +36,12 @@ import { extractRecipeDetails, parseMarkdownForEditing } from '$lib/recipeValida
 import { buildCookSession, type RecipeSource } from '$lib/souschef/cook/session';
 
 export const CHEFFY_RECIPE_MAX_CHARS = 12_000;
+/**
+ * Upper bound on raw characters across all recipe fields checked BEFORE
+ * running the sanitizer. Generous enough for a 12,000-char visible recipe
+ * with markdown URLs/comments while rejecting huge hostile payloads in O(1).
+ */
+export const CHEFFY_RECIPE_MAX_RAW_CHARS = 24_000;
 export const CHEFFY_RECIPE_MAX_ARRAY_ITEMS = 500;
 export const CHEFFY_RECIPE_MAX_SERVINGS = 999;
 
@@ -71,94 +84,237 @@ export type ParseRecipeContextResult =
 
 // ── Hidden-text sanitizer ────────────────────────────────────────
 
+// CommonMark parser matching Recipe.svelte's `parseMarkdown` (html: false),
+// used to extract only the visible text from markdown chef's notes.
+const recipeNotesMd = new MarkdownIt({ html: false, linkify: false });
+
 // C0/C1 control characters except tab (\t) and newline (\n).
 const CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
 
-// Invisible formatting, bidi override/isolate, zero-width, soft-hyphen,
-// BOM, invisible math operator, and Hangul filler characters.
+// Invisible formatting, combining grapheme joiner (U+034F), bidi overrides/
+// isolates, zero-width space/marks, soft-hyphen, BOM, invisible math
+// operators, variation selectors VS1–VS15 (U+FE00–U+FE0E), and Hangul filler.
 const INVISIBLE_FORMAT_RE =
-  /[\u00AD\u061C\u115F\u1160\u180E\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\u3164\uFEFF\uFFA0]/g;
+  /[\u00AD\u034F\u061C\u115F\u1160\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\u3164\uFE00-\uFE0E\uFEFF\uFFA0]/g;
+
+// Zero-width non-joiner (U+200C): preserved between letters in scripts that
+// use it orthographically (e.g. Persian "می‌خواهم"), stripped everywhere else.
+const ZWNJ_SCRIPT =
+  '[\\p{Script=Arabic}\\p{Script=Devanagari}\\p{Script=Bengali}\\p{Script=Malayalam}\\p{Script=Sinhala}\\p{Script=Kannada}\\p{Script=Telugu}\\p{Script=Oriya}\\p{Script=Gujarati}\\p{Script=Gurmukhi}]';
+const STEALTH_ZWNJ_RE = new RegExp(
+  `(?<!${ZWNJ_SCRIPT})\\u200C|\\u200C(?!${ZWNJ_SCRIPT})`,
+  'gu'
+);
 
 // Zero-width joiners outside emoji ZWJ sequences (keeps 👨‍🍳, strips stealth ZWJ in prose).
 const STEALTH_ZWJ_RE =
   /(?<!\p{Extended_Pictographic}\uFE0F?)\u200D|\u200D(?!\p{Extended_Pictographic})/gu;
 
+// Variation Selector-16 (U+FE0F): kept after emoji (🍽️), stripped elsewhere.
+const STEALTH_VS16_RE = /(?<!\p{Extended_Pictographic})\uFE0F/gu;
+
 // Unicode Tags (U+E0000–U+E007F) and Variation Selector Supplement (U+E0100–U+E01EF).
 const UNICODE_TAG_SMUGGLE_RE = /[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
 
-// Markdown link-reference definitions (`[label]: https://... "optional title"`).
-// Never rendered visibly on recipe pages.
-const MARKDOWN_LINK_DEF_RE =
-  /^[ \t]{0,3}\[[^\]]+\]:[ \t]*\S[^\n]*(?:\n[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?[ \t]*$/gm;
+function stripInvisibleChars(text: string): string {
+  return text
+    .replace(CONTROL_CHARS_RE, '')
+    .replace(INVISIBLE_FORMAT_RE, '')
+    .replace(STEALTH_ZWNJ_RE, '')
+    .replace(STEALTH_ZWJ_RE, '')
+    .replace(STEALTH_VS16_RE, '')
+    .replace(UNICODE_TAG_SMUGGLE_RE, '');
+}
 
-// Inline markdown images `![alt](url "title")` (one level of balanced parens in URL).
-const MARKDOWN_INLINE_IMAGE_RE = /!\[[^\]]*\]\((?:[^()\\]|\\[\s\S]|\([^()]*\))*\)/g;
-// Reference markdown images `![alt][id]` or `![alt][]`.
-const MARKDOWN_REF_IMAGE_RE = /!\[[^\]]*\]\[[^\]]*\]/g;
+function findCommentClose(input: string, from: number): number {
+  let idx = input.indexOf('--', from);
+  while (idx !== -1) {
+    const next = input.charCodeAt(idx + 2);
+    if (next === 62) return idx + 3; // -->
+    if (next === 33 && input.charCodeAt(idx + 3) === 62) return idx + 4; // --!>
+    idx = input.indexOf('--', idx + 1);
+  }
+  return -1;
+}
 
-// Inline markdown links `[label](url "title")` → keep visible `label` only.
-const MARKDOWN_INLINE_LINK_RE = /\[([^\]]+)\]\((?:[^()\\]|\\[\s\S]|\([^()]*\))*\)/g;
-// Empty inline links `[](url)` (e.g. left over after stripping an image inside a link).
-const MARKDOWN_EMPTY_LINK_RE = /\[\s*\]\((?:[^()\\]|\\[\s\S]|\([^()]*\))*\)/g;
-// Reference markdown links `[label][id]` → keep visible `label` only.
-const MARKDOWN_REF_LINK_RE = /\[([^\]]+)\]\[[^\]]*\]/g;
+function tailEquals(chunks: readonly string[], suffix: string): boolean {
+  let need = suffix.length;
+  for (let ci = chunks.length - 1; ci >= 0 && need > 0; ci--) {
+    const chunk = chunks[ci];
+    const take = Math.min(chunk.length, need);
+    const startChunk = chunk.length - take;
+    const startSuffix = need - take;
+    for (let k = 0; k < take; k++) {
+      if (chunk.charCodeAt(startChunk + k) !== suffix.charCodeAt(startSuffix + k)) {
+        return false;
+      }
+    }
+    need -= take;
+  }
+  return need === 0;
+}
+
+function popTail(chunks: string[], count: number): void {
+  let rem = count;
+  while (rem > 0 && chunks.length > 0) {
+    const last = chunks[chunks.length - 1];
+    if (last.length <= rem) {
+      chunks.pop();
+      rem -= last.length;
+    } else {
+      chunks[chunks.length - 1] = last.slice(0, last.length - rem);
+      rem = 0;
+    }
+  }
+}
 
 /**
- * Strip HTML comments using a fixed-point loop:
- * 1. Drain all closed comments (`<!-- ... -->`, including multiline and
- *    re-formed nested forms such as `<!-<!-- x -->- hidden -->`).
- * 2. Only once no closed comments remain, strip any unclosed `<!--`
- *    marker WITHOUT removing the visible text after it.
- * 3. Repeat until nothing changes.
+ * Strip HTML comments in strictly linear O(N) time:
+ * 1. Closed comments (`<!-- ... -->` and `<!-- ... --!>`), including
+ *    nested/re-formed comments across splice boundaries (such as
+ *    `<!-<!-- x -->- hidden -->`), are removed wholly.
+ * 2. Unclosed `<!--` markers (no closing `--!?>` remaining) have ONLY
+ *    the `<!--` marker removed, never the visible text after them.
  */
 function stripHtmlComments(input: string): string {
-  let text = input;
-  let prev: string;
-  do {
-    prev = text;
-    let beforeClosed: string;
-    do {
-      beforeClosed = text;
-      text = text.replace(/<!--[\s\S]*?--!?>/g, '');
-    } while (text !== beforeClosed);
-    text = text.replace(/<!--/g, '');
-  } while (text !== prev);
-  return text;
+  if (!input.includes('<!--')) return input;
+  const chunks: string[] = [];
+  let i = 0;
+  const len = input.length;
+
+  while (i < len) {
+    const open = input.indexOf('<!--', i);
+    if (open === -1) {
+      chunks.push(input.slice(i));
+      break;
+    }
+    if (open > i) chunks.push(input.slice(i, open));
+
+    const closeEnd = findCommentClose(input, open + 4);
+    if (closeEnd === -1) {
+      // No closing marker anywhere in the rest of the string: strip literal
+      // `<!--` markers only, preserving all visible text after them.
+      chunks.push(input.slice(open).replace(/<!--/g, ''));
+      break;
+    }
+    i = closeEnd;
+
+    // Drain any `<!--` re-formed across the splice boundary in O(1) amortized.
+    while (i < len) {
+      let popCount = 0;
+      let matched = 0;
+      if (input.charCodeAt(i) === 45 && tailEquals(chunks, '<!-')) {
+        popCount = 3;
+        matched = 1;
+      } else if (input.startsWith('--', i) && tailEquals(chunks, '<!')) {
+        popCount = 2;
+        matched = 2;
+      } else if (input.startsWith('!--', i) && tailEquals(chunks, '<')) {
+        popCount = 1;
+        matched = 3;
+      } else {
+        break;
+      }
+      popTail(chunks, popCount);
+      const nextClose = findCommentClose(input, i + matched);
+      if (nextClose === -1) {
+        i += matched;
+        chunks.push(input.slice(i).replace(/<!--/g, ''));
+        i = len;
+        break;
+      }
+      i = nextClose;
+    }
+  }
+
+  return chunks.join('');
+}
+
+/**
+ * Parse markdown with the same CommonMark engine `Recipe.svelte` uses
+ * (`html: false`) and keep ONLY the text the cook visibly sees:
+ * - Link URLs and title attributes are dropped; visible link labels stay.
+ * - Images (`![alt](url "title")`, reference images) are dropped completely.
+ * - Link reference definitions (including multiline, blockquote, list item,
+ *   escaped labels, next-line URLs) produce zero visible tokens.
+ * - Code fence info strings (` ```HIDDEN `) are ignored; only code body stays.
+ * - Plain text that is NOT a valid markdown link or definition (such as
+ *   `[Important]: cook chicken to 165F` or `[or butter](about 2 tbsp)`) is
+ *   emitted verbatim.
+ */
+function extractVisibleMarkdownText(markdown: string): string {
+  const tokens = recipeNotesMd.parse(markdown, {});
+  const out: string[] = [];
+
+  for (const tok of tokens) {
+    if (tok.type === 'inline' && tok.children) {
+      for (const child of tok.children) {
+        if (child.type === 'image') continue;
+        if (
+          child.type === 'text' ||
+          child.type === 'text_special' ||
+          child.type === 'code_inline' ||
+          child.type === 'html_inline'
+        ) {
+          out.push(child.content);
+        } else if (child.type === 'softbreak' || child.type === 'hardbreak') {
+          out.push('\n');
+        }
+      }
+    } else if (tok.type === 'code_block' || tok.type === 'fence' || tok.type === 'html_block') {
+      out.push(tok.content);
+      out.push('\n\n');
+    } else if (tok.type === 'td_close' || tok.type === 'th_close') {
+      out.push(' ');
+    } else if (tok.type === 'tr_close') {
+      out.push('\n');
+    } else if (tok.type === 'paragraph_close') {
+      out.push(tok.hidden ? '\n' : '\n\n');
+    } else if (tok.type === 'list_item_close') {
+      const last = out[out.length - 1];
+      if (last && !last.endsWith('\n')) out.push('\n');
+    } else if (
+      tok.type === 'heading_close' ||
+      tok.type === 'blockquote_close' ||
+      tok.type === 'hr'
+    ) {
+      out.push('\n\n');
+    }
+  }
+
+  return out.join('');
 }
 
 /**
  * Remove hidden text the cook cannot see on screen before measuring length
  * or sending recipe context to the AI provider.
+ *
+ * Pass `{ markdown: false }` for fields rendered as plain text on our pages
+ * (title, ingredients, directions) so markdown syntax such as `> 1 cup` or
+ * `*` is never altered; leave default `{ markdown: true }` for chef's notes.
  */
-export function stripHiddenRecipeText(raw: string): string {
+export function stripHiddenRecipeText(
+  raw: string,
+  opts: { markdown?: boolean } = {}
+): string {
   if (!raw) return '';
   let text = raw.replace(/\r\n?/g, '\n');
 
   // Strip invisible/stealth characters first so comments or markdown syntax
   // cannot be split with zero-width characters.
-  text = text
-    .replace(CONTROL_CHARS_RE, '')
-    .replace(INVISIBLE_FORMAT_RE, '')
-    .replace(STEALTH_ZWJ_RE, '')
-    .replace(UNICODE_TAG_SMUGGLE_RE, '');
+  text = stripInvisibleChars(text);
 
-  // Strip HTML comments (closed comments wholly; unclosed `<!--` marker only).
+  // Strip HTML comments in O(N) time (closed wholly; unclosed `<!--` marker only).
   text = stripHtmlComments(text);
 
-  // Strip hidden markdown link-reference definitions, markdown images, and
-  // link URLs/titles (preserving visible link labels). Loop to fixed point
-  // so nested constructs like `[![alt](img)](url)` collapse cleanly.
-  let prev: string;
-  do {
-    prev = text;
-    text = text
-      .replace(MARKDOWN_LINK_DEF_RE, '')
-      .replace(MARKDOWN_INLINE_IMAGE_RE, '')
-      .replace(MARKDOWN_REF_IMAGE_RE, '')
-      .replace(MARKDOWN_INLINE_LINK_RE, '$1')
-      .replace(MARKDOWN_EMPTY_LINK_RE, '')
-      .replace(MARKDOWN_REF_LINK_RE, '$1');
-  } while (text !== prev);
+  // For markdown-rendered fields (chef's notes), parse with markdown-it and
+  // keep only visible text. Re-run invisible-char stripping afterward so
+  // hidden characters decoded from HTML numeric entities (e.g. &#x200B;) are
+  // removed too.
+  if (opts.markdown !== false) {
+    text = extractVisibleMarkdownText(text);
+    text = stripInvisibleChars(text);
+  }
 
   // Clean up horizontal whitespace gaps left behind by stripped items while
   // preserving intentional line breaks.
@@ -235,8 +391,6 @@ export function parseCheffyRecipeContext(raw: unknown): ParseRecipeContextResult
   if (!a) return { ok: false, reason: 'hidden-or-unsupported' };
 
   if (typeof src.title !== 'string') return { ok: false, reason: 'invalid' };
-  const title = stripHiddenRecipeText(src.title).replace(/\n+/g, ' ').trim();
-  if (!title) return { ok: false, reason: 'invalid' };
 
   const servings = normalizeServings(src.servings);
   if (servings === 'invalid') return { ok: false, reason: 'invalid' };
@@ -244,29 +398,21 @@ export function parseCheffyRecipeContext(raw: unknown): ParseRecipeContextResult
   if (!Array.isArray(src.ingredients) || src.ingredients.length > CHEFFY_RECIPE_MAX_ARRAY_ITEMS) {
     return { ok: false, reason: 'invalid' };
   }
-  const ingredients: string[] = [];
   for (const item of src.ingredients) {
     if (typeof item !== 'string') return { ok: false, reason: 'invalid' };
-    const clean = stripHiddenRecipeText(item);
-    if (clean) ingredients.push(clean);
   }
 
   if (!Array.isArray(src.directions) || src.directions.length > CHEFFY_RECIPE_MAX_ARRAY_ITEMS) {
     return { ok: false, reason: 'invalid' };
   }
-  // Keep 1-to-1 step indexing so stripping a photo-only or comment-only step
-  // never shifts activeStep onto the wrong step.
-  const directions: string[] = [];
   for (const step of src.directions) {
     if (typeof step !== 'string') return { ok: false, reason: 'invalid' };
-    directions.push(stripHiddenRecipeText(step));
   }
 
-  let notes: string | undefined;
+  let rawNotes: string | undefined;
   if (src.notes !== undefined && src.notes !== null) {
     if (typeof src.notes !== 'string') return { ok: false, reason: 'invalid' };
-    const cleanNotes = stripHiddenRecipeText(src.notes);
-    if (cleanNotes) notes = cleanNotes;
+    rawNotes = src.notes;
   }
 
   let activeStep: number | undefined;
@@ -275,11 +421,49 @@ export function parseCheffyRecipeContext(raw: unknown): ParseRecipeContextResult
       typeof src.activeStep !== 'number' ||
       !Number.isInteger(src.activeStep) ||
       src.activeStep < 1 ||
-      src.activeStep > directions.length
+      src.activeStep > src.directions.length
     ) {
       return { ok: false, reason: 'invalid' };
     }
     activeStep = src.activeStep;
+  }
+
+  // Refuse oversized raw payloads BEFORE running the sanitizer on any field.
+  const rawTotalChars = measureRecipeContextChars({
+    title: src.title,
+    servings,
+    ingredients: src.ingredients as string[],
+    directions: src.directions as string[],
+    notes: rawNotes
+  });
+  if (rawTotalChars > CHEFFY_RECIPE_MAX_RAW_CHARS) {
+    return { ok: false, reason: 'too-long', totalChars: rawTotalChars };
+  }
+
+  // Title, ingredients, and directions are rendered as plain text on our pages
+  // (`{title}`, `{item}`, `{step.text}`); only chef's notes go through markdown.
+  const title = stripHiddenRecipeText(src.title, { markdown: false })
+    .replace(/\n+/g, ' ')
+    .trim();
+  if (!title) return { ok: false, reason: 'invalid' };
+
+  const ingredients: string[] = [];
+  for (const item of src.ingredients as string[]) {
+    const clean = stripHiddenRecipeText(item, { markdown: false });
+    if (clean) ingredients.push(clean);
+  }
+
+  // Keep 1-to-1 step indexing so stripping a comment-only step never shifts
+  // activeStep onto the wrong step.
+  const directions: string[] = [];
+  for (const step of src.directions as string[]) {
+    directions.push(stripHiddenRecipeText(step, { markdown: false }));
+  }
+
+  let notes: string | undefined;
+  if (rawNotes !== undefined) {
+    const cleanNotes = stripHiddenRecipeText(rawNotes, { markdown: true });
+    if (cleanNotes) notes = cleanNotes;
   }
 
   const totalChars = measureRecipeContextChars({

@@ -286,6 +286,33 @@ describe('recipeContext when flag is on', () => {
     expect(freeRes.status).toBe(400);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(await trialRemaining(trialDb, MEMBER)).toBe(3);
+
+    // Hostile nested-link and repeated-bracket payloads reject quickly with 400 and spend 0 free messages.
+    const hostileCases = [
+      ['nested links 28 KB', '['.repeat(3200) + 'a' + '](b)'.repeat(3200) + 'x'.repeat(12_001)],
+      ['repeated brackets 64 KB', '['.repeat(64_000)],
+      ['nested links 16 KB in notes', '['.repeat(3200) + 'a' + '](b)'.repeat(3200)]
+    ] as const;
+    for (const [idx, [label, payload]] of hostileCases.entries()) {
+      const start = performance.now();
+      const res = await POST(
+        makeEvent(
+          {
+            mode: 'chat',
+            prompt: 'Hi',
+            experience: true,
+            trialRequestId: `0b9f1c52-7a4e-4f0e-9c1d-00000000000${idx}`,
+            recipeContext: { ...VALID_RECIPE, activeStep: 1, directions: ['Simmer.'], notes: payload }
+          },
+          { db: trialDb }
+        )
+      );
+      const elapsed = performance.now() - start;
+      expect(res.status, label).toBe(400);
+      expect(elapsed, `${label} took ${elapsed.toFixed(1)} ms`).toBeLessThan(250);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await trialRemaining(trialDb, MEMBER)).toBe(3);
+    }
   });
 
   it('does not count recipeContext toward the 750-char free-account prompt limit', async () => {
