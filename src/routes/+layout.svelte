@@ -89,7 +89,7 @@
   import UserSidePanel from '../components/UserSidePanel.svelte';
   import MobileNavDrawer from '../components/MobileNavDrawer.svelte';
   import MobileSearchOverlay from '../components/MobileSearchOverlay.svelte';
-  import { cheffyOpen, closeCheffy } from '$lib/stores/cheffyChat';
+  import { cheffyOpen, closeCheffy, syncCheffyRecipeRoute } from '$lib/stores/cheffyChat';
   // Import platform detection to initialize early
   import { detectPlatform } from '$lib/platform';
   // Startup coordination — defer non-critical services until feed renders
@@ -343,6 +343,9 @@
   $: tasteTestFlag.set(data?.tasteTestEnabled === 'true');
   // Ask Cheffy about this recipe: off unless PUBLIC_ASK_CHEFFY_RECIPE_ENABLED is 'true'.
   $: askCheffyRecipeFlag.set(data?.askCheffyRecipeEnabled === 'true');
+  // Drop an attached recipe as soon as the cook leaves it (keeping it while
+  // moving between a recipe and its own Sous Chef cooking page).
+  $: if (browser && $page?.url) syncCheffyRecipeRoute($page.url);
   // Cooks' public pages: off unless KITCHEN_PAGES_ENABLED is 'true'.
   $: kitchenPagesFlag.set(data?.kitchenPagesEnabled === true);
 
