@@ -249,6 +249,8 @@ export class AuthManager {
     }
     // Before listeners too: they may start work for this account straight away.
     if (updates.isAuthenticated && this.authState.publicKey) {
+      // Signed in: a pairing still waiting for its approval is over.
+      this.dropPendingPairing();
       noteTabAccount(this.authState.publicKey);
       guardSigner(this.signerSwap?.signer ?? this.ndk?.signer);
     } else if (updates.publicKey === '') {
@@ -1147,7 +1149,7 @@ export class AuthManager {
     // Start listening for NIP-46 responses immediately
     // This handles the case where user approves and returns before app is backgrounded
     console.log('[NIP-46] Starting to listen for signer responses...');
-    this.startNip46ResponseListener(localPubkey);
+    if (this.isPendingPairing(localPubkey)) this.startNip46ResponseListener(localPubkey);
 
     // Watchdog: re-arm listener once shortly after startup to avoid missed initial relay subscription races.
     setTimeout(() => {
@@ -1279,21 +1281,16 @@ export class AuthManager {
         return;
       }
 
-      // Validate the connect response. Per NIP-46 the signer returns the
-      // secret the client passed in, or 'ack' for looser-spec signers.
-      // Anything else is either an unrelated response or a spoof — don't
-      // initiate pairing based on it.
-      const result = response.result;
-      const isAckOnly = result === 'ack';
-      const isSecretMatch = typeof result === 'string' && result === pendingInfo.secret;
-      if (!isAckOnly && !isSecretMatch) {
-        console.warn(
-          '[NIP-46] Connect response result did not match expected secret — ignoring',
-          { got: result }
-        );
+      // Per NIP-46 the answer to a link made here is that link's secret. (A
+      // pasted bunker:// link is the other way round: authenticateWithNIP46.)
+      if (!pendingInfo.secret || response.result !== pendingInfo.secret) {
+        console.warn('[NIP-46] Connect response did not match this pairing, ignoring');
         return;
       }
       console.log('[NIP-46] Secret validated successfully');
+
+      // Decrypting took a moment: the pairing may have ended meanwhile.
+      if (!this.isPendingPairing(localPubkey)) return;
 
       try {
         isProcessingPairing = true;
@@ -1365,6 +1362,28 @@ export class AuthManager {
     }
   }
 
+  /**
+   * Is this the pairing still being waited for? It isn't once another one was
+   * started, someone signed in another way, or signed out, in any tab. Doesn't
+   * mind its age: one approved in time may finish a little late.
+   */
+  private isPendingPairing(localPubkey: string): boolean {
+    try {
+      const pending = JSON.parse(localStorage.getItem('nostrcooking_nip46_pending') ?? 'null');
+      return pending?.localPubkey === localPubkey;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Forget the pairing that waits for approval, and stop listening for it. */
+  private dropPendingPairing(): void {
+    if (!browser) return;
+    this.nip46ResponseSub?.stop();
+    this.nip46ResponseSub = null;
+    localStorage.removeItem('nostrcooking_nip46_pending');
+  }
+
   // Check if there's a pending NIP-46 pairing
   hasPendingNip46Pairing(): boolean {
     return this.readPendingNip46() !== null;
@@ -1427,19 +1446,18 @@ export class AuthManager {
 
       console.log('[NIP-46] Creating NIP-46 signer...');
       const signerToken = pendingInfo.secret ? `${signerPubkey}#${pendingInfo.secret}` : signerPubkey;
-      this.nip46Signer = new NDKNip46Signer(this.ndk, signerToken, localSigner);
+      // Not the session's signer until this has worked: someone may be signed
+      // in, or sign in another way meanwhile, and keeps theirs.
+      const signer = new NDKNip46Signer(this.ndk, signerToken, localSigner);
 
       // Same relay scoping as the other two construction paths — see the
       // comment in authenticateWithNIP46.
       if (pendingInfo.relays?.length) {
-        (this.nip46Signer as any).rpc.relaySet = NDKRelaySet.fromRelayUrls(
+        (signer as any).rpc.relaySet = NDKRelaySet.fromRelayUrls(
           pendingInfo.relays,
           this.ndk
         );
       }
-
-      // Set signer on NDK BEFORE blockUntilReady
-      this.ndk.signer = this.nip46Signer;
 
       // Try to establish session first so we can get user pubkey
       console.log('[NIP-46] Attempting to establish NIP-46 session (15s timeout)...');
@@ -1447,7 +1465,7 @@ export class AuthManager {
         const timeoutPromise = new Promise<never>((_, reject) => {
           setTimeout(() => reject(new Error('Session establishment timeout')), 15000);
         });
-        await Promise.race([this.nip46Signer.blockUntilReady(), timeoutPromise]);
+        await Promise.race([signer.blockUntilReady(), timeoutPromise]);
         console.log('[NIP-46] Session established successfully!');
       } catch (e) {
         console.warn(
@@ -1462,7 +1480,7 @@ export class AuthManager {
       // pubkey — if we can't learn the user's identity we fail the auth
       // rather than log the session in as the signer service.
       console.log('[NIP-46] Calling get_public_key to get actual user pubkey...');
-      const userPubkey = await this.fetchNip46UserPubkey();
+      const userPubkey = await fetchNip46UserPubkey(signer);
       console.log('[NIP-46] Got user pubkey via get_public_key:', userPubkey);
       console.log('[NIP-46] Signer pubkey:', signerPubkey);
       if (signerPubkey !== userPubkey) {
@@ -1471,8 +1489,15 @@ export class AuthManager {
         );
       }
 
+      // Nothing below waits, so this holds until the session is saved.
+      if (!this.isPendingPairing(pendingInfo.localPubkey)) {
+        throw new Error('No pending NIP-46 pairing found');
+      }
+
       const user = this.ndk.getUser({ pubkey: userPubkey });
+      this.nip46Signer = signer;
       this.bindUserToSigner(user);
+      this.ndk.signer = signer;
 
       const nip46Info: NIP46ConnectionInfo = {
         signerPubkey,
@@ -1485,7 +1510,6 @@ export class AuthManager {
       localStorage.setItem('nostrcooking_loggedInPublicKey', userPubkey);
       localStorage.setItem('nostrcooking_authMethod', 'nip46');
       localStorage.setItem('nostrcooking_nip46', JSON.stringify(nip46Info));
-      localStorage.removeItem('nostrcooking_nip46_pending');
 
       console.log('[NIP-46] Auth info saved, authenticated as user:', userPubkey);
 
@@ -1500,16 +1524,16 @@ export class AuthManager {
       });
     } catch (error) {
       console.error('[NIP-46] Pairing failed:', error);
-      this.nip46Signer = null;
-      this.ndk.signer = undefined;
-      this.updateState({
-        isAuthenticated: false,
-        user: null,
-        publicKey: '',
-        authMethod: null,
-        isLoading: false,
-        error: error instanceof Error ? error.message : 'Failed to complete pairing'
-      });
+      // Whoever is signed in stays signed in. A pairing that was already over
+      // has nothing to tell them either.
+      if (this.isPendingPairing(pendingInfo.localPubkey)) {
+        this.updateState({
+          isLoading: false,
+          error: error instanceof Error ? error.message : 'Failed to complete pairing'
+        });
+      } else if (this.authState.isLoading) {
+        this.updateState({ isLoading: false });
+      }
       throw error;
     }
   }
@@ -1536,6 +1560,8 @@ export class AuthManager {
     }
 
     await this.ndk.connect();
+
+    if (!this.isPendingPairing(pendingInfo.localPubkey)) return;
 
     // Start listening for NIP-46 responses using shared listener method
     this.startNip46ResponseListener(pendingInfo.localPubkey);
@@ -2361,10 +2387,6 @@ export class AuthManager {
     if (this.nip46Signer) {
       this.nip46Signer = null;
     }
-    if (this.nip46ResponseSub) {
-      this.nip46ResponseSub.stop();
-      this.nip46ResponseSub = null;
-    }
 
     this.updateState({
       isAuthenticated: false,
@@ -2392,15 +2414,11 @@ export class AuthManager {
       // An unconfirmed vault must never outlive the plaintext key it backs
       // up: nothing has shown this provider can unlock it.
       if (isVaultUnconfirmed()) deleteVaultRecord();
-      if (this.nip46ResponseSub) {
-        this.nip46ResponseSub.stop();
-        this.nip46ResponseSub = null;
-      }
+      this.dropPendingPairing();
       localStorage.removeItem('nostrcooking_loggedInPublicKey');
       localStorage.removeItem('nostrcooking_privateKey');
       localStorage.removeItem('nostrcooking_authMethod');
       localStorage.removeItem('nostrcooking_nip46');
-      localStorage.removeItem('nostrcooking_nip46_pending');
       localStorage.removeItem(NIP46_BUNKER_PENDING_KEY);
     }
   }

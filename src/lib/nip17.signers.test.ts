@@ -17,7 +17,8 @@ interface Harness {
   ndk: { signer: unknown; fetchEvents: unknown };
   authMethod: string | null;
   user: string;
-  sign: (event: Template) => Raw;
+  setUser: (pubkey: string) => void;
+  sign: (event: Template) => Raw | Promise<Raw>;
   published: Raw[];
   sentTo: string[][];
   nip46Encrypt: (to: string, text: string) => Promise<string>;
@@ -30,11 +31,13 @@ const h: Harness = vi.hoisted(
 
 vi.mock('$app/environment', () => ({ browser: true, dev: false }));
 vi.mock('$lib/nostr', async () => {
-  const { readable, writable } = await import('svelte/store');
+  const { writable } = await import('svelte/store');
+  const user = writable('');
+  h.setUser = (pubkey) => user.set((h.user = pubkey));
   return {
     ndk: writable(h.ndk),
     ndkReady: Promise.resolve(),
-    userPublickey: readable('', (set) => set(h.user)),
+    userPublickey: user,
     ensureNdkConnected: async () => {}
   };
 });
@@ -60,7 +63,7 @@ vi.mock('@nostr-dev-kit/ndk', async () => {
     }
     async sign() {
       const { kind, content, tags, created_at } = this;
-      this.raw = h.sign({ kind, content, tags, created_at });
+      this.raw = await h.sign({ kind, content, tags, created_at });
     }
     async publish(relaySet?: { urls: string[] }) {
       h.published.push(this.raw as Raw);
@@ -83,11 +86,14 @@ import {
   clearUnwrapCache,
   decryptNip04Event,
   isNip17Supported,
+  LOGIN_SILENT,
+  LOOKUP_SILENT,
   PRIVATE_FORMAT_FAILED,
   sendDirectMessage,
   sendNip04DirectMessage,
   unwrapGiftWrap
 } from './nip17';
+import { ownCopiesDone, retryOwnCopy, saveOwnCopy, unsavedCopies } from './ownCopy';
 import { noteTabAccount, watchOtherTabs } from './otherTabAccount';
 
 const meKey = generateSecretKey();
@@ -139,7 +145,8 @@ async function defaultFormat() {
 }
 
 beforeEach(() => {
-  h.user = ME;
+  h.setUser(''); // forgets the last test's unsaved copies
+  h.setUser(ME);
   noteTabAccount(ME);
   h.published = [];
   h.sentTo = [];
@@ -151,7 +158,8 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
-afterEach(() => {
+afterEach(async () => {
+  await ownCopiesDone(1000); // or it lands in the next test
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -162,6 +170,7 @@ describe('extension', () => {
     expect(await defaultFormat()).toBe('nip17');
     await sendDirectMessage(ALICE, 'hello');
     expect(aliceReads()).toEqual(['hello']);
+    await ownCopiesDone(1000);
     expect(h.published.length).toBe(2); // Alice's, and the sender's own copy
   });
 
@@ -173,9 +182,12 @@ describe('extension', () => {
     expect(h.published).toEqual([]);
   });
 
-  it('that refuses NIP-44: sends nothing and tells the sender', async () => {
-    useExtension({ nip44: { encrypt: refuse }, nip04: { encrypt: encrypt04 } });
+  it("that can't manage NIP-44: sends nothing and tells the sender", async () => {
+    const older = vi.fn(encrypt04);
+    const fails = () => Promise.reject(new Error('something broke'));
+    useExtension({ nip44: { encrypt: fails }, nip04: { encrypt: older } });
     await expect(sendDirectMessage(ALICE, 'hello')).rejects.toThrow(PRIVATE_FORMAT_FAILED);
+    expect(older).not.toHaveBeenCalled(); // no second question for an answer we can't use
     expect(h.published).toEqual([]);
   });
 });
@@ -204,8 +216,221 @@ describe('remote signer', () => {
   it("still sends the recipient's message when only the sender's own copy fails", async () => {
     useRemoteSigner((to, text) => (to === ME ? refuse() : encrypt44(to, text)), encrypt04);
     await sendDirectMessage(ALICE, 'hello');
+    await ownCopiesDone(1000);
     expect(aliceReads()).toEqual(['hello']);
     expect(h.published.length).toBe(1);
+  });
+});
+
+describe("the sender's own copy", () => {
+  const never = new Promise<never>(() => {});
+  const lookup = (f: { kinds: number[] }) =>
+    Promise.resolve(
+      new Set(f.kinds.includes(10050) ? [{ tags: [['relay', 'wss://inbox.example']] }] : [])
+    );
+  /** Who each published event is addressed to. */
+  const addressedTo = () => h.published.map((e) => (e.tags[0][1] === ALICE ? 'Alice' : 'me'));
+  const states = () => [...get(unsavedCopies).values()].map((c) => c.state);
+  /** What a send comes to within `ms`. */
+  async function after(ms: number, sending: Promise<unknown>): Promise<string> {
+    let result = 'waiting';
+    void sending.then(
+      () => (result = 'sent'),
+      (e) => (result = e.message)
+    );
+    await vi.advanceTimersByTimeAsync(ms);
+    return result;
+  }
+  /** An extension that answers only the first `n` requests. `wakeUp` answers the rest. */
+  function extensionAnswering(n: number) {
+    const late: (() => void)[] = [];
+    const asked: string[] = [];
+    let limit = n;
+    const answer = <T>(what: string, make: () => T): T => {
+      asked.push(what);
+      if (asked.length <= limit) return make();
+      return new Promise((resolve) => late.push(() => resolve(make()))) as T;
+    };
+    const sign = h.sign;
+    h.sign = (event) => answer('sign', () => sign(event));
+    useExtension({
+      nip44: {
+        encrypt: (to: string, text: string) => answer('encrypt', () => encrypt44(to, text))
+      },
+      nip04: { encrypt: (to: string, text: string) => answer('nip04', () => encrypt04(to, text)) }
+    });
+    return {
+      asked,
+      wakeUp: () => {
+        limit = Infinity;
+        late.splice(0).forEach((f) => f());
+      }
+    };
+  }
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(async () => {
+    await vi.advanceTimersByTimeAsync(300_000);
+    vi.useRealTimers();
+  });
+
+  for (const answers of [2, 3]) {
+    it(`doesn't hold up the send when the extension stops after ${answers} answers`, async () => {
+      extensionAnswering(answers);
+      expect(await after(0, sendDirectMessage(ALICE, 'hello'))).toBe('sent');
+      expect(aliceReads()).toEqual(['hello']);
+      expect(states()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(states()).toEqual(['failed']);
+    });
+  }
+
+  it("doesn't hold up the send when the sender's relay lookup never ends", async () => {
+    const extension = extensionAnswering(Infinity);
+    h.ndk.fetchEvents = (f: { kinds: number[]; authors: string[] }) =>
+      f.authors[0] === ME ? never : lookup(f);
+    expect(await after(0, sendDirectMessage(ALICE, 'hello'))).toBe('sent');
+    await vi.advanceTimersByTimeAsync(21_000);
+    expect(states()).toEqual(['failed']);
+
+    // The copy was already made, so trying again asks the extension for nothing.
+    h.ndk.fetchEvents = lookup;
+    retryOwnCopy([...get(unsavedCopies).keys()][0]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(extension.asked).toHaveLength(4);
+    expect(addressedTo()).toEqual(['Alice', 'me']);
+    expect(states()).toEqual([]);
+  });
+
+  it('is all that a retry sends, however often it takes', async () => {
+    const extension = extensionAnswering(2);
+    await after(61_000, sendDirectMessage(ALICE, 'hello'));
+    const [id] = get(unsavedCopies).keys();
+
+    retryOwnCopy(id);
+    retryOwnCopy(id); // a second tap
+    expect(states()).toEqual(['saving']);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(states()).toEqual(['failed']);
+    expect(extension.asked).toHaveLength(4);
+    expect(addressedTo()).toEqual(['Alice']);
+
+    extension.wakeUp(); // its late answers come to nothing
+    await vi.advanceTimersByTimeAsync(0);
+    expect(addressedTo()).toEqual(['Alice']);
+
+    retryOwnCopy(id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(states()).toEqual([]);
+    expect(addressedTo()).toEqual(['Alice', 'me']);
+    const open = (from: string, text: string) =>
+      JSON.parse(nip44.v2.decrypt(text, nip44.v2.utils.getConversationKey(meKey, from)));
+    const seal = open(h.published[1].pubkey, h.published[1].content);
+    expect(open(seal.pubkey, seal.content)).toMatchObject({ id, content: 'hello' });
+  });
+
+  it('is forgotten when someone else signs in', async () => {
+    extensionAnswering(2);
+    await after(61_000, sendDirectMessage(ALICE, 'hello'));
+    expect(states()).toEqual(['failed']);
+    h.setUser(BOB);
+    expect(states()).toEqual([]);
+  });
+
+  it("isn't reported to the next account when it fails later", async () => {
+    extensionAnswering(2);
+    await after(0, sendDirectMessage(ALICE, 'hello'));
+    h.setUser(BOB);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(states()).toEqual([]);
+  });
+
+  it("isn't published when the account changes during its relay lookup", async () => {
+    extensionAnswering(Infinity);
+    h.ndk.fetchEvents = (f: { kinds: number[]; authors: string[] }) => {
+      if (f.authors[0] === ME) anotherTabSignsInAs(BOB);
+      return lookup(f);
+    };
+    await after(1_000, sendDirectMessage(ALICE, 'hello'));
+    expect(addressedTo()).toEqual(['Alice']);
+  });
+
+  it('waits its turn behind another copy, and goes ahead when that one fails', async () => {
+    let fail = (_: Error) => {};
+    const second = vi.fn(async () => {});
+    void saveOwnCopy('one', ME, () => new Promise((_, reject) => (fail = reject)));
+    void saveOwnCopy('two', ME, second);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(second).not.toHaveBeenCalled();
+    fail(new Error('silent'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  for (const [format, send] of [
+    ['nip17', sendDirectMessage],
+    ['nip04', sendNip04DirectMessage]
+  ] as const) {
+    it(`is finished before the next ${format} message asks the extension, unless it takes long`, async () => {
+      const extension = extensionAnswering(2);
+      await after(0, sendDirectMessage(ALICE, 'one'));
+      expect(extension.asked).toHaveLength(3);
+      const two = send(ALICE, 'two');
+      await vi.advanceTimersByTimeAsync(4_900);
+      expect(extension.asked).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(extension.asked).toHaveLength(4);
+      extension.wakeUp();
+      expect(await after(0, two)).toBe('sent');
+    });
+  }
+});
+
+describe('a message that gets no answer before it is delivered', () => {
+  const never = new Promise<never>(() => {});
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  for (const [format, send] of [
+    ['nip17', sendDirectMessage],
+    ['nip04', sendNip04DirectMessage]
+  ] as const) {
+    for (const step of ['encrypt', 'sign']) {
+      it(`${format}: says so and never goes out, when the login is silent on ${step}`, async () => {
+        let answer = () => {};
+        const slow =
+          <A extends unknown[], T>(f: (...a: A) => T) =>
+          (...a: A) =>
+            new Promise((resolve) => (answer = () => resolve(f(...a)))) as T;
+        const maybe = step === 'encrypt' ? slow : <F>(f: F) => f;
+        useExtension({
+          nip44: { encrypt: maybe(encrypt44) },
+          nip04: { encrypt: maybe(encrypt04) }
+        });
+        if (step === 'sign') h.sign = slow(h.sign);
+        const failed = expect(send(ALICE, 'hello')).rejects.toThrow(LOGIN_SILENT);
+        await vi.advanceTimersByTimeAsync(61_000);
+        await failed;
+        answer();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(h.published).toEqual([]);
+      });
+    }
+  }
+
+  it('says the same when a remote signer is silent', async () => {
+    useRemoteSigner(() => never, encrypt04);
+    const failed = expect(sendDirectMessage(ALICE, 'hello')).rejects.toThrow(LOGIN_SILENT);
+    await vi.advanceTimersByTimeAsync(61_000);
+    await failed;
+  });
+
+  it("says so when the recipient's relays can't be looked up", async () => {
+    useExtension({ nip44: { encrypt: encrypt44 }, nip04: { encrypt: encrypt04 } });
+    h.ndk.fetchEvents = () => never;
+    const failed = expect(sendDirectMessage(ALICE, 'hello')).rejects.toThrow(LOOKUP_SILENT);
+    await vi.advanceTimersByTimeAsync(21_000);
+    await failed;
+    expect(h.published).toEqual([]);
   });
 });
 
@@ -229,6 +454,7 @@ describe('when auth.nostr1.com is the only inbox', () => {
       expect(await defaultFormat()).toBe('nip17');
       await sendDirectMessage(ALICE, 'hello');
       expect(aliceReads()).toEqual(['hello']);
+      await ownCopiesDone(1000);
       expect(h.sentTo).toEqual([['wss://alice.example'], ['wss://me.example']]);
     } finally {
       vi.useRealTimers();
@@ -263,7 +489,7 @@ describe('when the account changes while a message is being sent', () => {
     'someone else signed in here': () => noteTabAccount(BOB),
     'this account signed out here': () => {
       noteTabAccount('');
-      h.user = '';
+      h.setUser('');
     }
   };
   for (const [format, send] of formats) {
@@ -327,6 +553,7 @@ describe('when the account changes while a message is being sent', () => {
       return push.apply(h.published, events);
     };
     await sendDirectMessage(ALICE, 'hello');
+    await ownCopiesDone(1000);
     expect(aliceReads()).toEqual(['hello']);
     expect(encrypt).toHaveBeenCalledTimes(1);
   });
@@ -354,6 +581,7 @@ describe('a message that arrives while this tab is stopped', () => {
       nip04: { decrypt: (from: string, text: string) => nip04.decrypt(meKey, from, text) }
     });
     await sendDirectMessage(ALICE, 'hello');
+    await ownCopiesDone(1000);
     const wrap = h.published.find((e) => e.tags[0][1] === ME) as never;
     const old = finalizeEvent(
       {

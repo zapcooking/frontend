@@ -1,8 +1,8 @@
 /**
  * These flags reach the page as strings; the root layout turns each on only
  * for exactly 'true'. Missing or any other value: off. wrangler.jsonc keeps
- * automatic memory, Keepers, Dinner changes and Taste Test on in production and
- * previews, and the Nourish carb line and usual swaps on for previews only.
+ * automatic memory, Keepers, Dinner changes, Taste Test and the Nourish carb line
+ * on in production and previews, and usual swaps on for previews only.
  */
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -133,11 +133,11 @@ describe('PUBLIC_NOURISH_CARB_LINE_ENABLED', () => {
     }
   });
 
-  it('wrangler.jsonc: false in production, true for previews', () => {
+  it('wrangler.jsonc: true in production and previews', () => {
     const src = readFileSync('wrangler.jsonc', 'utf8');
     const preview = src.indexOf('"preview"');
     const found = [...src.matchAll(/"PUBLIC_NOURISH_CARB_LINE_ENABLED":\s*"(\w+)"/g)];
-    expect(found.map((m) => m[1])).toEqual(['false', 'true']);
+    expect(found.map((m) => m[1])).toEqual(['true', 'true']);
     expect(found[0].index).toBeLessThan(preview);
     expect(found[1].index).toBeGreaterThan(preview);
   });
@@ -175,5 +175,24 @@ describe('PUBLIC_COOKING_SYNC_ENABLED', () => {
     const src = readFileSync('wrangler.jsonc', 'utf8');
     const found = [...src.matchAll(/"PUBLIC_COOKING_SYNC_ENABLED":\s*"(\w+)"/g)];
     expect(found.map((m) => m[1])).toEqual(['false', 'false']);
+  });
+});
+
+describe('PUBLIC_ASK_CHEFFY_RECIPE_ENABLED', () => {
+  it('on only for "true"', async () => {
+    for (const v of ['true', undefined, '', 'false', 'TRUE', '1', ' true']) {
+      env.PUBLIC_ASK_CHEFFY_RECIPE_ENABLED = v;
+      const data = await (load as unknown as () => Promise<Record<string, string>>)();
+      expect(data.askCheffyRecipeEnabled === 'true', String(v)).toBe(v === 'true');
+    }
+  });
+
+  it('wrangler.jsonc: true in production and previews', () => {
+    const src = readFileSync('wrangler.jsonc', 'utf8');
+    const preview = src.indexOf('"preview"');
+    const found = [...src.matchAll(/"PUBLIC_ASK_CHEFFY_RECIPE_ENABLED":\s*"(\w+)"/g)];
+    expect(found.map((m) => m[1])).toEqual(['true', 'true']);
+    expect(found[0].index).toBeLessThan(preview);
+    expect(found[1].index).toBeGreaterThan(preview);
   });
 });

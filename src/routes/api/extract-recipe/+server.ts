@@ -34,18 +34,26 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-import { parseRecipe, type ParseInput } from '$lib/parseRecipe.server';
+import {
+  parseRecipe,
+  MAX_TEXT_INPUT_CHARS,
+  MAX_URL_CHARS,
+  type ParseInput
+} from '$lib/parseRecipe.server';
 import { EXTRACT_ERROR_FALLBACK } from '$lib/extractErrors';
-import { countRequest } from '$lib/rateCounter.server';
 import { verifyNip98 } from '$lib/nip98.server';
 import { createAiClient, safeErrorSummary } from '$lib/server/ai';
+import {
+  EXTRACT_MEMBER_LIMITS,
+  EXTRACT_URL_LIMITS,
+  countAiRequest,
+  isMembershipFlagEnabled,
+  readBoundedBody
+} from '$lib/server/ai/rateLimits.server';
 
-// URL imports on this endpoint share the same per-IP cap as the public
-// sibling so a caller can't route around /public/'s rate limit by
-// hitting this route without a pubkey. Image/text don't need a cap
-// here — they're already gated to active members above.
-const URL_PER_HOUR = 8;
-const URL_PER_DAY = 30;
+// Image cap matches ~20 MB base64 so released mobile and web clients stay compatible.
+const MAX_IMAGE_DATA_CHARS = 28_000_000;
+const MAX_EXTRACT_BODY_BYTES = 29 * 1024 * 1024;
 
 export const POST: RequestHandler = async ({ request, getClientAddress, platform }) => {
   try {
@@ -59,15 +67,19 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
       );
     }
 
-    let bodyBytes: Uint8Array;
-    try {
-      bodyBytes = new Uint8Array(await request.arrayBuffer());
-    } catch {
+    const bodyRead = await readBoundedBody(request, MAX_EXTRACT_BODY_BYTES);
+    if (!bodyRead.ok) {
       return json(
-        { success: false, error: 'Invalid request body', code: 'INVALID_REQUEST' },
+        {
+          success: false,
+          error:
+            bodyRead.reason === 'too-large' ? 'Request body is too large' : 'Invalid request body',
+          code: 'INVALID_REQUEST'
+        },
         { status: 400 }
       );
     }
+    const bodyBytes = bodyRead.bytes;
 
     let body: Record<string, unknown>;
     try {
@@ -93,9 +105,8 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
     }
 
     // Gate — image/text remain premium, URL is free for everyone.
+    let authPubkey: string | null = null;
     if (type === 'image' || type === 'text') {
-      let authPubkey: string;
-
       if (request.headers.get('Authorization')) {
         const verification = await verifyNip98(request, { bodyBytes });
         if (!verification.ok) {
@@ -115,25 +126,50 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
         );
       }
 
-      const MEMBERSHIP_ENABLED =
-        platform?.env?.MEMBERSHIP_ENABLED || env.MEMBERSHIP_ENABLED;
-      if (MEMBERSHIP_ENABLED?.toLowerCase() === 'true') {
+      const membershipOn = isMembershipFlagEnabled(platform);
+      if (!membershipOn) {
+        if (!import.meta.env.DEV) {
+          console.error('[Extract Recipe] MEMBERSHIP_ENABLED is not true');
+          return json(
+            {
+              success: false,
+              error: EXTRACT_ERROR_FALLBACK.AI_UNAVAILABLE,
+              code: 'AI_UNAVAILABLE'
+            },
+            { status: 503 }
+          );
+        }
+      } else {
         const API_SECRET = platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET;
-        if (API_SECRET) {
-          try {
-            const { hasActiveMembership } = await import('$lib/membershipApi.server');
-            const isActive = await hasActiveMembership(authPubkey, API_SECRET);
-            if (!isActive) {
-              return json(
-                { success: false, error: 'Premium membership required for AI recipe extraction' },
-                { status: 403 }
-              );
-            }
-          } catch (err) {
-            console.error('[Extract Recipe] Error checking membership:', safeErrorSummary(err));
-            // Fail open on membership-API outage — better than stranding
-            // legitimate paid members.
-          }
+        if (!API_SECRET) {
+          console.error('[Extract Recipe] MEMBERSHIP_ENABLED=true without RELAY_API_SECRET');
+          return json(
+            {
+              success: false,
+              error: EXTRACT_ERROR_FALLBACK.AI_UNAVAILABLE,
+              code: 'AI_UNAVAILABLE'
+            },
+            { status: 503 }
+          );
+        }
+        const { checkMembership } = await import('$lib/membershipApi.server');
+        const membership = await checkMembership(authPubkey, API_SECRET);
+        if (membership.state === 'unknown') {
+          console.error('[Extract Recipe] Membership check unavailable');
+          return json(
+            {
+              success: false,
+              error: EXTRACT_ERROR_FALLBACK.AI_UNAVAILABLE,
+              code: 'AI_UNAVAILABLE'
+            },
+            { status: 503 }
+          );
+        }
+        if (membership.state !== 'active') {
+          return json(
+            { success: false, error: 'Premium membership required for AI recipe extraction' },
+            { status: 403 }
+          );
         }
       }
     }
@@ -145,6 +181,16 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
           {
             success: false,
             error: 'Image data is required for image extraction',
+            code: 'INVALID_REQUEST'
+          },
+          { status: 400 }
+        );
+      }
+      if (imageData.length > MAX_IMAGE_DATA_CHARS) {
+        return json(
+          {
+            success: false,
+            error: 'Image is too large. Please use an image under 20MB.',
             code: 'INVALID_REQUEST'
           },
           { status: 400 }
@@ -162,28 +208,33 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
           { status: 400 }
         );
       }
+      if (url.length > MAX_URL_CHARS) {
+        return json(
+          { success: false, error: 'URL is too long', code: 'INVALID_URL' },
+          { status: 400 }
+        );
+      }
 
-      // Per-IP cap — prevents this endpoint from being used as a
-      // quieter bypass of /api/extract-recipe/public's rate limit.
+      // Per-IP + site-wide daily cap shared with /api/extract-recipe/public.
       let ip = '127.0.0.1';
       try {
         ip = getClientAddress();
       } catch {
         // Local dev / missing CF headers.
       }
-      const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
-        ip,
-        scope: 'extract-url',
-        perHour: URL_PER_HOUR,
-        perDay: URL_PER_DAY
-      });
+      const refused = await countAiRequest(platform?.env?.SCHEDULER_DB, ip, EXTRACT_URL_LIMITS);
       if (refused === 'unavailable') {
         return json(
           { success: false, error: EXTRACT_ERROR_FALLBACK.AI_UNAVAILABLE, code: 'AI_UNAVAILABLE' },
           { status: 503 }
         );
       }
-      if (refused) return json(refused, { status: 429 });
+      if (refused) {
+        return json(refused, {
+          status: 429,
+          headers: { 'Retry-After': String(refused.retryAfter) }
+        });
+      }
 
       input = { type: 'url', url };
     } else {
@@ -193,7 +244,42 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
           { status: 400 }
         );
       }
+      if (textData.trim().length > MAX_TEXT_INPUT_CHARS) {
+        return json(
+          {
+            success: false,
+            error: EXTRACT_ERROR_FALLBACK.TEXT_TOO_LONG,
+            code: 'TEXT_TOO_LONG'
+          },
+          { status: 400 }
+        );
+      }
       input = { type: 'text', textData };
+    }
+
+    if (type === 'image' || type === 'text') {
+      const refused = await countAiRequest(
+        platform?.env?.SCHEDULER_DB,
+        authPubkey ?? 'dev',
+        EXTRACT_MEMBER_LIMITS
+      );
+      if (refused === 'unavailable') {
+        return json(
+          { success: false, error: EXTRACT_ERROR_FALLBACK.AI_UNAVAILABLE, code: 'AI_UNAVAILABLE' },
+          { status: 503 }
+        );
+      }
+      if (refused) {
+        return json(
+          {
+            success: false,
+            code: 'RATE_LIMITED',
+            error: 'You have reached the recipe import limit for now. Please try again later.',
+            retryAfter: refused.retryAfter
+          },
+          { status: 429, headers: { 'Retry-After': String(refused.retryAfter) } }
+        );
+      }
     }
 
     const result = await parseRecipe(ai, input);

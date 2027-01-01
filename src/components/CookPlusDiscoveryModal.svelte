@@ -24,7 +24,7 @@
   import Modal from './Modal.svelte';
   import Button from './Button.svelte';
   import CheffyAvatar from './CheffyAvatar.svelte';
-  import MagicWandIcon from 'phosphor-svelte/lib/MagicWand';
+  import CookingPotIcon from 'phosphor-svelte/lib/CookingPot';
   import LeafIcon from 'phosphor-svelte/lib/Leaf';
   import XIcon from 'phosphor-svelte/lib/X';
   import { COOK_PLUS_HEADLINE, COOK_PLUS_TOOLS } from '$lib/cookPlusCopy';
@@ -272,7 +272,7 @@
         <li class="discovery-tool tool-{tool.key}">
           <span class="discovery-icon" aria-hidden="true">
             {#if tool.key === 'souschef'}
-              <MagicWandIcon size={20} weight="fill" />
+              <CookingPotIcon size={20} weight="fill" />
             {:else if tool.key === 'nourish'}
               <LeafIcon size={20} weight="fill" />
             {:else}
@@ -362,10 +362,10 @@
     border: 1px solid var(--color-input-border);
   }
   .tool-souschef {
-    --tool-accent: #a855f7;
+    --tool-accent: var(--color-primary);
   }
   .tool-nourish {
-    --tool-accent: #22c55e;
+    --tool-accent: var(--color-nourish);
   }
 
   .discovery-icon {

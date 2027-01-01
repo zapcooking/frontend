@@ -2,14 +2,14 @@
   import { onMount, tick } from 'svelte';
   import {
     FILTERS,
-    REPO_LABELS,
+    GROUP_LABELS,
+    REPO_GROUPS,
     formatDay,
     formatNumber,
     heatCells,
     type HeatCell,
     type RepoFilter
   } from '$lib/shipped/viewModel';
-  import { REPOS } from '$lib/shipped/config';
   import type { PowPayload } from '$lib/shipped/types';
 
   export let summary: PowPayload;
@@ -38,8 +38,8 @@
     }));
 
   function describe(c: HeatCell): string {
-    const parts = REPOS.filter((r) => c.byRepo[r] > 0).map((r) => `${REPO_LABELS[r]} ${c.byRepo[r]}`);
-    const total = REPOS.reduce((n, r) => n + c.byRepo[r], 0);
+    const parts = REPO_GROUPS.filter((g) => c.byGroup[g] > 0).map((g) => `${GROUP_LABELS[g]} ${c.byGroup[g]}`);
+    const total = REPO_GROUPS.reduce((n, g) => n + c.byGroup[g], 0);
     const noun = total === 1 ? 'pull request' : 'pull requests';
     return `${formatDay(c.date)}: ${total === 0 ? 'no' : formatNumber(total)} ${noun} merged${
       parts.length ? ` (${parts.join(', ')})` : ''

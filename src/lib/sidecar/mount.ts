@@ -252,6 +252,8 @@ import { composerDraftSync } from '$lib/composerDraftsIO';
 import { showToast } from '$lib/toast';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
 import { addClientTagToEvent, ZAP_COOKING_HANDLER_ADDRESS } from '$lib/nip89';
+import { emojiImage, emojifyElement, type CustomEmoji } from '$lib/customEmoji';
+import { allCustomEmoji, customEmojiTags, emojiPacks, loadCustomEmoji } from '$lib/customEmojiStore';
 import type { ComponentType, SvelteComponent } from 'svelte';
 import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
 import ChartBarHorizontalIcon from 'phosphor-svelte/lib/ChartBarHorizontal';
@@ -263,7 +265,6 @@ import SmileyIcon from 'phosphor-svelte/lib/Smiley';
 import GlobeIcon from 'phosphor-svelte/lib/Globe';
 import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
 import SparkleIcon from 'phosphor-svelte/lib/Sparkle';
-import ZapIcon from '../../components/icons/ZapIcon.svelte';
 import ClockIcon from 'phosphor-svelte/lib/Clock';
 import CalendarBlankIcon from 'phosphor-svelte/lib/CalendarBlank';
 import FolderSimpleIcon from 'phosphor-svelte/lib/FolderSimple';
@@ -563,7 +564,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       // as an argument rather than reading deps.
       publishToRelays(o: Record<string, unknown>): Promise<PublishReport>;
       buildPollEditor(o: Record<string, unknown>): { wrap: HTMLElement; addBtn: HTMLButtonElement; paint(): void };
-      buildEmojiPicker(o: Record<string, unknown>): { wrap: HTMLElement; addBtn: HTMLButtonElement; close(): void };
+      buildEmojiPicker(o: Record<string, unknown>): {
+        wrap: HTMLElement;
+        addBtn: HTMLButtonElement;
+        close(): void;
+        isOpen(): boolean;
+      };
       buildGifPicker(o: Record<string, unknown>): { wrap: HTMLElement; addBtn: HTMLButtonElement };
       newPollDraft(): unknown;
       pollDraftIsPostable(p: unknown): boolean;
@@ -842,6 +848,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         to { transform: none; opacity: 1; }
       }
     }
+    /* The name of one whose picture is gone fits its place. */
+    .mono-own-emoji, .mono-own-tab { overflow: hidden; font-size: 10px; line-height: 1.1; overflow-wrap: anywhere; color: var(--muted, #999); }
+    .mono-own-emoji img { width: 26px; height: 26px; object-fit: contain; }
+    .emoji-tabs.mono-has-own { overflow-x: auto; }
+    .emoji-tabs.mono-has-own .emoji-tab { flex: 1 0 34px; }
+    .mono-own-tab { order: -1; opacity: 0.8; }
+    .mono-own-tab img { width: 20px; height: 20px; object-fit: contain; vertical-align: middle; pointer-events: none; }
     .gif-picker, .emoji-picker { scroll-margin-bottom: calc(96px + var(--mono-pad-b, 2rem)); }
     /* The poll's "some clients cannot show polls" line: a footnote, not a
        warning box. */
@@ -1016,21 +1029,22 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .compose-modes.mono-kinds { display: flex; align-self: stretch; }
     .mono-kinds .compose-mode { flex: 1 1 0; justify-content: center; }
     .compose-mode .mono-ico { color: inherit; }
-    /* Which kind is being written, at a glance, in one color: the others
-       recede (the page's ink at --quiet-ink, since this app's muted ink is
-       near-white in the dark themes), and the chosen one is full-strength
-       ink on a raised neutral fill. */
-    .mono-kinds .compose-mode { color: color-mix(in srgb, var(--text) var(--quiet-ink, 74%), transparent); transition: color 0.15s, background-color 0.15s; }
+    /* Which kind is being written, at a glance: the others in the theme's
+       secondary ink, the chosen one tinted with the theme's accent. */
+    .mono-kinds .compose-mode { color: var(--text-2); transition: color 0.15s, background-color 0.15s; }
     .mono-kinds .compose-mode:hover:not(.active) { color: var(--text); background: rgba(255, 255, 255, 0.04); }
     .mono-subrow .compose-tab:not(.active) { color: color-mix(in srgb, var(--text) var(--quiet-ink, 74%), transparent); }
     .mono-subrow .compose-tab:not(.active):hover { color: var(--text); }
-    /* Sidecar's own active tab (a raised fill sitting on a 1px ledge), in
-       the page's ink rather than the accent. */
+    /* The tint is mixed into the sheet's own color, so the label keeps its
+       contrast in every theme. The line under it is a background, so it
+       takes no room and the tabs keep their height. */
     .mono-kinds .compose-mode.active {
       color: var(--text);
-      background: color-mix(in srgb, var(--text) 12%, transparent);
-      box-shadow: 0 1px 0 var(--border-strong);
+      background: linear-gradient(var(--lav), var(--lav)) center bottom 3px / calc(100% - 24px) 2px no-repeat
+        color-mix(in srgb, var(--lav) 20%, var(--bg-2));
+      box-shadow: none;
     }
+    .mono-kinds .compose-mode.active .mono-ico { color: var(--accent-ink); }
     /* Write / Preview: underline tabs, Sidecar's own .compose-tabs. */
     .mono-subrow { display: flex; align-items: flex-end; gap: 10px; border-bottom: 1px solid var(--border); }
     .mono-subrow .compose-tabs { border-bottom: none; margin: 0 0 -1px; }
@@ -2114,67 +2128,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       font-size: 12px;
       color: var(--muted, #999);
       line-height: 1.4;
-    }
-    .mono-zap-poll-card {
-      margin: 0 0 10px;
-      padding: 10px 12px;
-      border-radius: 10px;
-      border: 1px solid var(--border, #333);
-      background: var(--bg-2, #191a1c);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .mono-zap-poll-card.is-on {
-      border-color: color-mix(in srgb, #f59e0b 55%, var(--border, #333));
-      background: color-mix(in srgb, #f59e0b 8%, var(--bg-2, #191a1c));
-    }
-    .mono-zap-poll-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      cursor: pointer;
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--text, #fff);
-    }
-    .mono-zap-poll-label {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .mono-zap-poll-label .mono-ico {
-      color: #f59e0b;
-    }
-    .mono-zap-poll-sub {
-      margin: 0;
-      font-size: 12px;
-      color: var(--muted, #999);
-    }
-    .mono-zap-poll-sats {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-    }
-    .mono-zap-poll-sats label {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--muted, #999);
-    }
-    .mono-zap-poll-sats input {
-      width: 100%;
-      box-sizing: border-box;
-      padding: 6px 8px;
-      border-radius: 8px;
-      border: 1px solid var(--border, #333);
-      background: var(--bg, #111);
-      color: var(--text, #fff);
-      font: inherit;
-      font-size: 13px;
     }
     .mono-poll-opt-img-btn {
       flex: 0 0 auto;
@@ -3334,11 +3287,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       .map((m) => ({ ...(m as unknown as DraftMedia) }));
   }
 
-  /** The poll of a saved reply, as it was written: zap settings, "1 day" and all. */
+  /** The poll of a saved reply, as it was written, "1 day" and all. */
   const replyPollDraft = (rec: ReplyDraftRecord, nowSecs: number): PollDraft | null =>
     rec.pollDraft
       ? (JSON.parse(JSON.stringify(rec.pollDraft)) as PollDraft)
-      : pollDraftFromRestore(rec.poll, null, nowSecs);
+      : pollDraftFromRestore(rec.poll, nowSecs);
 
   /** The words and pictures of a saved reply. */
   function replyDraftContent(rec: ReplyDraftRecord): { text: string; media: DraftMedia[] } {
@@ -7012,6 +6965,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
     }
     const hashtagTags = buildHashtagTags(proseWithQuotes);
+    // The person's own emoji (NIP-30), wherever a poll or a note can show one.
+    const withEmoji = [text, ...(asPoll ? (pollDraft as PollDraft).options : [])].join('\n');
+    const known = new Set(allCustomEmoji().map((e) => e.shortcode));
+    if ([...withEmoji.matchAll(/:([\w-]+):/g)].some((m) => !known.has(m[1]))) {
+      // Posted before they were read: a moment for them, not more.
+      await Promise.race([loadCustomEmoji(), new Promise((res) => setTimeout(res, 3000))]);
+      assertStillHere();
+    }
+    const emojiTags = customEmojiTags(withEmoji);
     const pollRelays =
       activeRelayMode === 'pantry'
         ? [PANTRY_RELAY_URL]
@@ -7023,7 +6985,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           poll: pollDraft as PollDraft,
           nowSecs,
           scheduleTime,
-          pubkey: me(),
           relays: pollRelays,
           configuredAt: pollConfiguredAt
         })
@@ -7036,6 +6997,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         ...pTags,
         ...qTags,
         ...hashtagTags,
+        ...emojiTags,
         ...SidecarCore.imetaTagsForMedia(media),
         ...(replyContext.extraTags || [])
       ];
@@ -7183,6 +7145,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         ...pTags,
         ...qTags,
         ...hashtagTags,
+        ...emojiTags,
         ...(pollData
           ? pollData.tags
           : // NIP-92: each described picture's words, and what the file says
@@ -8298,7 +8261,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function decoratePollOptions() {
     const p = pollDraft as PollDraft | null;
     if (!p) return;
-    const isZap = !!p.zapPoll?.enabled;
     const listEl = pollEditor.wrap.querySelector<HTMLElement>('.poll-options');
     if (!listEl) return;
     const rows = Array.from(listEl.querySelectorAll<HTMLElement>('.poll-option'));
@@ -8325,7 +8287,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           true
         );
       }
-      if (isZap) return;
       const imgUrl = p.optionImages?.[idx];
       if (imgUrl) {
         const wrap = document.createElement('div');
@@ -8403,81 +8364,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function decoratePollEditor() {
     const p = pollDraft as PollDraft | null;
     if (!p) return;
-    pollEditor.wrap.querySelector('.mono-zap-poll-card')?.remove();
-    const isZap = !!p.zapPoll?.enabled;
-    const card = document.createElement('div');
-    card.className = 'mono-zap-poll-card' + (isZap ? ' is-on' : '');
-    const head = document.createElement('label');
-    head.className = 'mono-zap-poll-head';
-    const left = document.createElement('span');
-    left.className = 'mono-zap-poll-label';
-    left.append(ph(ZapIcon, 16, 'fill'), document.createTextNode('Zap Poll'));
-    const toggle = document.createElement('input');
-    toggle.type = 'checkbox';
-    toggle.checked = isZap;
-    toggle.setAttribute('data-mono', 'zap-poll-toggle');
-    toggle.addEventListener('change', () => {
-      if (toggle.checked) {
-        p.zapPoll = {
-          enabled: true,
-          minSats: p.zapPoll?.minSats ?? 21,
-          maxSats: p.zapPoll?.maxSats ?? 21000
-        };
-      } else {
-        delete p.zapPoll;
-      }
-      draftSaveSoon();
-      refreshPostState();
-      decoratePollEditor();
-    });
-    head.append(left, toggle);
-    card.appendChild(head);
-
-    const sub = document.createElement('p');
-    sub.className = 'mono-zap-poll-sub';
-    sub.textContent = isZap
-      ? 'Voters cast votes by zapping sats (kind 6969).'
-      : 'Turn on to let voters vote with Lightning zaps instead of a standard NIP-88 poll.';
-    card.appendChild(sub);
-
-    if (isZap && p.zapPoll) {
-      const satsRow = document.createElement('div');
-      satsRow.className = 'mono-zap-poll-sats';
-      const minLbl = document.createElement('label');
-      minLbl.textContent = 'Min sats';
-      const minInp = document.createElement('input');
-      minInp.type = 'number';
-      minInp.min = '1';
-      minInp.value = String(p.zapPoll.minSats ?? 21);
-      minInp.setAttribute('data-mono', 'zap-poll-min');
-      minInp.addEventListener('input', () => {
-        if (!p.zapPoll) return;
-        p.zapPoll.minSats = Math.max(1, parseInt(minInp.value, 10) || 1);
-        draftSaveSoon();
-      });
-      minLbl.appendChild(minInp);
-
-      const maxLbl = document.createElement('label');
-      maxLbl.textContent = 'Max sats (optional)';
-      const maxInp = document.createElement('input');
-      maxInp.type = 'number';
-      maxInp.min = '0';
-      maxInp.placeholder = 'No max';
-      maxInp.value = p.zapPoll.maxSats ? String(p.zapPoll.maxSats) : '';
-      maxInp.setAttribute('data-mono', 'zap-poll-max');
-      maxInp.addEventListener('input', () => {
-        if (!p.zapPoll) return;
-        const parsed = parseInt(maxInp.value, 10);
-        p.zapPoll.maxSats = Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-        draftSaveSoon();
-      });
-      maxLbl.appendChild(maxInp);
-
-      satsRow.append(minLbl, maxLbl);
-      card.appendChild(satsRow);
-    }
-
-    pollEditor.wrap.prepend(card);
     const addOptBtn = pollEditor.wrap.querySelector<HTMLButtonElement>('.poll-add-option');
     if (addOptBtn && !addOptBtn.dataset.monoImgHooked) {
       addOptBtn.dataset.monoImgHooked = '1';
@@ -8496,6 +8382,64 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const emojiPicker = SidecarCore.buildEmojiPicker({
     onPick: (ch: string) => editorApi.insertText(ch),
     onClose: () => editorApi.focus()
+  });
+  // The person's own packs (NIP-30): a tab each, before the standard ones, and in search.
+  const ownTabs: HTMLButtonElement[] = [];
+  const emojiTabsEl = emojiPicker.wrap.querySelector('.emoji-tabs') as HTMLElement | null;
+  const emojiGridEl = emojiPicker.wrap.querySelector('.emoji-grid') as HTMLElement | null;
+  const emojiSearchEl = emojiPicker.wrap.querySelector('.emoji-picker-search') as HTMLInputElement | null;
+  function ownEmojiCell(e: CustomEmoji): HTMLButtonElement {
+    const name = `:${e.shortcode}:`;
+    const cell = document.createElement('button');
+    cell.type = 'button';
+    cell.className = 'emoji-cell mono-own-emoji';
+    cell.title = name;
+    cell.setAttribute('aria-label', name);
+    cell.append(emojiImage(name, e.url));
+    cell.addEventListener('mousedown', (ev) => ev.preventDefault()); // keeps the caret
+    cell.addEventListener('click', () => {
+      editorApi.insertText(name);
+      emojiPicker.close();
+    });
+    return cell;
+  }
+  const unsubPacks = emojiPacks.subscribe((packs) => {
+    const open = ownTabs.findIndex((tab) => tab.classList.contains('active'));
+    for (const tab of ownTabs.splice(0)) tab.remove();
+    for (const pack of packs) {
+      const tab = document.createElement('button');
+      tab.type = 'button';
+      tab.className = 'emoji-tab mono-own-tab';
+      tab.title = pack.title;
+      tab.setAttribute('aria-label', pack.title);
+      tab.append(emojiImage(pack.title, pack.emojis[0].url));
+      tab.addEventListener('click', () => {
+        if (emojiSearchEl) emojiSearchEl.value = '';
+        for (const other of emojiTabsEl?.children ?? []) other.classList.toggle('active', other === tab);
+        emojiGridEl?.replaceChildren(...pack.emojis.map(ownEmojiCell));
+      });
+      ownTabs.push(tab);
+    }
+    // After the standard ones in the page (the picker counts its tabs), before them on screen.
+    emojiTabsEl?.append(...ownTabs);
+    emojiTabsEl?.classList.toggle('mono-has-own', packs.length > 0);
+    ownTabs[open]?.click();
+  });
+  let ownSearch: ReturnType<typeof setTimeout> | null = null;
+  emojiSearchEl?.addEventListener('input', () => {
+    if (ownSearch) clearTimeout(ownSearch);
+    // Just after the picker has shown its own answer (120 ms).
+    ownSearch = setTimeout(() => {
+      const q = emojiSearchEl.value.trim().toLowerCase().replace(/:/g, '');
+      if (!q || !emojiPicker.isOpen()) return;
+      const hits = allCustomEmoji().filter((e) => e.shortcode.toLowerCase().includes(q)).slice(0, 40);
+      if (!hits.length) return;
+      emojiGridEl?.querySelector('.emoji-none')?.remove();
+      emojiGridEl?.prepend(...hits.map(ownEmojiCell));
+    }, 140);
+  });
+  void loadCustomEmoji().then(() => {
+    if (!destroyed && showPreview && (currentTab === 'notes' || currentTab === 'polls')) setPreview('preview');
   });
   const gifPicker = SidecarCore.buildGifPicker({
     onPick: (gif: { url: string; title?: string }) => {
@@ -10197,6 +10141,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         body.className = 'preview-body';
         preview.appendChild(body);
         composer.renderNotePreview(body, SidecarCore.previewNoteContent(editorApi.getText(), currentTab === 'polls' ? [] : media));
+        emojifyElement(body, new Map(allCustomEmoji().map((e) => [e.shortcode, e.url])));
       } else if (currentTab === 'reads') {
         renderArticlePreview(preview);
       } else {
@@ -10761,7 +10706,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           rawMedia.map((a) => a.url).filter(Boolean)
         )
       : restoredContent;
-    const restoredPoll = pollDraftFromRestore(restore.poll, restore.zapPoll, nowSecs);
+    const restoredPoll = pollDraftFromRestore(restore.poll, nowSecs);
     rescheduling = restore.rescheduling ?? parseReschedulingTarget(restoredDraft?.rescheduling);
     replacesUnsent =
       restore.replacesUnsent ||
@@ -11070,6 +11015,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       unsubRecipeDrafts();
       unsubConverted();
       unsubMentions();
+      unsubPacks();
+      if (ownSearch) clearTimeout(ownSearch);
       unsubArticleDraftId();
       unsubArticleDrafts();
       unsubUploaded();

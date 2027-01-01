@@ -404,8 +404,8 @@ and the Nourish cache are untouched. `nourishKitchenProfileParity.test.ts` prove
 
 ### Carb limit line
 
-Needs `PUBLIC_NOURISH_CARB_LINE_ENABLED` as well (`'true'` only; false in production, true for
-previews). When a carb limit is saved, a recipe's Nourish card adds one line: "About 14 g total
+Needs `PUBLIC_NOURISH_CARB_LINE_ENABLED` as well (`'true'` only; true in production and previews).
+When a carb limit is saved, a recipe's Nourish card adds one line: "About 14 g total
 carbs a serving. Your limit is under 20 g." It follows the keto draft's rules (`evidence.ts`): total
 carbs, whole grams, "under" is < and "at most" is ≤. If the estimate is missing, rough, made for
 an earlier version of the recipe or an earlier Nourish version, or based on assumed servings, the
@@ -414,6 +414,11 @@ line says it can't be compared. The text gives the two numbers and no verdict.
 It's worked out in `NourishCarbLimitNote.svelte`. Nothing is sent, saved or published, and the
 score doesn't change. The keto default of 20 g is never used here, so no saved limit means no line.
 Scans on `/nourish` have no recipe to check, so they never show it.
+
+To turn it off, set `PUBLIC_NOURISH_CARB_LINE_ENABLED` to `"false"` in the top-level `vars` in
+`wrangler.jsonc`, update `layoutFlags.test.ts` to match, and deploy. The line and its sentence in My
+Kitchen disappear. Saved carb limits stay and keep working everywhere else. The same line under
+`env.preview.vars` is for previews.
 
 ## Turning it on
 

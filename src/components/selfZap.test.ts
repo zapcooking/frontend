@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-/** Your own posts, polls and streams show their zaps, with no way to add one. */
+/** Your own posts and streams show their zaps, with no way to add one. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import NDK, { NDKEvent } from '@nostr-dev-kit/ndk';
 import { tick } from 'svelte';
@@ -58,22 +58,6 @@ vi.mock('$lib/oneTapZap', () => ({
   sendOneTapZap: vi.fn(),
   getOneTapAmount: () => 21
 }));
-vi.mock('$lib/zapPollCache', async () => {
-  const { writable } = await import('svelte/store');
-  return {
-    getZapPollResults: () => ({
-      results: writable({
-        satsByOption: new Map(),
-        totalSats: 0,
-        totalVoters: 0,
-        voters: new Set(),
-        votesByPubkey: new Map()
-      }),
-      cleanup: vi.fn(),
-      addLocalZap: vi.fn()
-    })
-  };
-});
 vi.mock('$lib/wallet', async () => {
   const { writable } = await import('svelte/store');
   return { activeWallet: writable({ id: 's', kind: 4, name: 'W' }), getWalletKindName: () => 'W' };
@@ -219,20 +203,6 @@ describe('zapping yourself', () => {
   it("does not stop the zap sheet for someone else's note", async () => {
     await mount(import('./ZapModal.svelte'), { open: true, event: note(OTHER) });
     expect(document.body.textContent).toContain('Send 21 sats');
-  });
-
-  it('shows the results of your own zap poll in place of its votes', async () => {
-    const poll = (by: string) =>
-      note(by, 6969, [
-        ['poll_option', '0', 'Soup'],
-        ['poll_option', '1', 'Stew']
-      ]);
-    await mount(import('./ZapPollDisplay.svelte'), { event: poll(ME) });
-    expect(document.querySelectorAll('.zp-row-result')).toHaveLength(2);
-    mounted.splice(0).forEach((c) => c.$destroy());
-    await mount(import('./ZapPollDisplay.svelte'), { event: poll(OTHER) });
-    expect(document.querySelectorAll('.zp-row')).toHaveLength(2);
-    expect(document.querySelectorAll('.zp-row-result')).toHaveLength(0);
   });
 
   it("shows a stream's host the total, and no Zap button", async () => {

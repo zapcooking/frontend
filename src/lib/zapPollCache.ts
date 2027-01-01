@@ -22,7 +22,6 @@ import { countZapVotes, type ZapPollResults, type ParsedZapVote } from '$lib/pol
 
 export interface ZapPollHandle {
   results: Readable<ZapPollResults>;
-  addLocalZap: (optionId: string, amountSats: number, pubkey: string) => void;
   cleanup: () => void;
 }
 
@@ -72,14 +71,6 @@ export function getZapPollResults(pollId: string): ZapPollHandle {
 
   return {
     results: { subscribe: store.subscribe },
-
-    addLocalZap(optionId: string, amountSats: number, pubkey: string) {
-      const votes = votesByPoll.get(pollId);
-      if (!votes) return;
-      const localId = `local-${Date.now()}-${Math.random()}`;
-      votes.push({ zapperPubkey: pubkey, optionId, amountSats, receiptId: localId });
-      recount(pollId);
-    },
 
     cleanup() {
       const count = (refCounts.get(pollId) || 0) - 1;

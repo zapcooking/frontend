@@ -67,6 +67,8 @@ html:root {
   --zap-orange: var(--color-primary);
   color-scheme: light;
   --color-success: #166534;
+  --color-nourish: var(--color-success);
+  --color-nourish-mid: color-mix(in srgb, var(--color-nourish) 85%, var(--color-bg-primary));
   --color-warning: #92400e;
   --color-info: #1d4ed8;
   --color-danger: #b91c1c;
@@ -113,14 +115,14 @@ html:root[data-explore-theme='original'] {
   --color-action: #d43f00;
   --color-action-hover: #c2410c;
   /* These were distinct before themes: orange/amber tabs and compose button,
-     a warmer active navigation icon, and a purple profile halo. */
+     and a warmer active navigation icon. */
   --color-feed-tab-start: var(--color-orange-500);
   --color-feed-tab-end: var(--color-amber-500);
   --color-nav-active: #ea580c;
   --color-create-start: #d43f00;
   --color-create-end: #ea580c;
-  --color-profile-glow: #a855f7;
-  --color-profile-highlight: #a855f7;
+  --color-nourish: #0b664e;
+  --color-nourish-mid: #108565;
   --zap-orange: #ec4700;
   --color-auth-action: #d43f00;
   --color-auth-action-hover: #c2410c;
@@ -138,7 +140,8 @@ html:root.dark[data-explore-theme='original'] {
   --explore-accent-text: #ff5722;
   --explore-action-bg: #ff5722;
   --zap-orange: #ff7a3d;
-  --color-profile-highlight: #c084fc;
+  --color-nourish: #3ee0a5;
+  --color-nourish-mid: #2ab887;
   /* A small lift within the original gray palette, with notes on a raised surface. */
   --color-bg-primary: color-mix(in srgb, #111827 70%, #1f2937);
   /* Stronger here: at 6% it all but matches the cards. */
@@ -218,7 +221,7 @@ html:root:not(.dark)[data-explore-theme='after-hours'] {
   --explore-masthead-bg: #3a1f4a;
   --explore-masthead-ink: #fff3ea;
   --explore-masthead-muted: #f0d9e6;
-  --color-success: #0e6d4f;
+  --color-success: #0a6145;
   --color-warning: #8a4f00;
   --color-info: #2e4fa8;
   --color-danger: #b0233f;
@@ -426,7 +429,7 @@ html:root:not(.dark)[data-explore-theme='sunday-market'] {
   --explore-label-bg: var(--explore-tomato);
   --explore-label-ink: #ffffff;
   --explore-masthead-ink: var(--explore-berry);
-  --color-success: #3f6b22;
+  --color-success: #355c1b;
   --color-warning: #7a5000;
   --color-info: #2f5f86;
   --color-danger: #a3261c;
@@ -529,7 +532,7 @@ html:root:not(.dark)[data-explore-theme='izakaya'] {
   --color-explore-sage: #e3e4d2;
   --explore-label-bg: #24408f;
   --explore-label-ink: #f8f4ea;
-  --color-success: #2f6b4a;
+  --color-success: #265d3f;
   --color-warning: #865300;
   --color-info: #24408f;
   --color-danger: #ad2a14;
@@ -578,7 +581,7 @@ html:root:not(.dark)[data-explore-theme='sakura'] {
   --color-card-sunken: #f4d4de;
   --color-explore-peach: #ffe0e6;
   --color-explore-sage: #e3efe6;
-  --color-success: #3d6b55;
+  --color-success: #315d48;
   --color-warning: #8a5300;
   --color-info: #3f5d9a;
   --color-danger: #a8243f;
@@ -804,7 +807,6 @@ html:root.dark[data-explore-theme='cast-iron'] {
     --explore-accent-text: #ff5722;
     --explore-action-bg: #ff5722;
     --zap-orange: #ff7a3d;
-    --color-profile-highlight: #c084fc;
     --color-auth-link: #f9a03f;
     --color-hashtag-bg: #37302d;
     --color-hashtag-text: #fb923c;
@@ -823,6 +825,8 @@ html:root.dark[data-explore-theme='cast-iron'] {
     --color-explore-sage: var(--color-card-sunken);
     color-scheme: dark;
     --color-success: #4ade80;
+    --color-nourish: #3ee0a5;
+    --color-nourish-mid: #2ab887;
     --color-warning: #fbbf24;
     --color-info: #93c5fd;
     --color-danger: #fca5a5;
@@ -841,6 +845,8 @@ html:root.dark[data-explore-theme='cast-iron'] {
     --color-accent-gray: #777777;
     --color-card-sunken: #ffffff;
     --color-success: #166534;
+    --color-nourish: #0b664e;
+    --color-nourish-mid: #108565;
     --color-warning: #92400e;
     --color-info: #1d4ed8;
     --color-danger: #b91c1c;

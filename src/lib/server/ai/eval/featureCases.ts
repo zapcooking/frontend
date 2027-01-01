@@ -11,6 +11,7 @@
  * provider URL with mocked completions.
  */
 
+import { finalizeEvent } from 'nostr-tools';
 import type { AiFeature } from '../types';
 
 export const MARK = {
@@ -37,6 +38,54 @@ export const ALL_MARKERS: string[] = Object.values(MARK);
 
 /** A plausible 1×1 JPEG prefix + marker, base64. */
 export const SYNTHETIC_IMAGE_B64 = `/9j/4AAQSkZJRgABAQ${MARK.image}AAAQABAAD`;
+
+/** Synthetic signed kind-30023 recipe event carrying privacy markers. */
+const SYNTHETIC_RECIPE_SK = Uint8Array.from({ length: 32 }, (_, i) => i + 41);
+export const SYNTHETIC_RECIPE_EVENT = finalizeEvent(
+  {
+    kind: 30023,
+    created_at: 1700000100,
+    tags: [
+      ['d', MARK.recipeId],
+      ['title', `Private recipe ${MARK.prompt}`],
+      ['t', 'breakfast']
+    ],
+    content: [
+      '## Details',
+      '- 🍽️ Servings: 2',
+      '',
+      '## Ingredients',
+      '- 1 cup oats',
+      `- 1 tbsp ${MARK.pantry}`,
+      '',
+      '## Directions',
+      '1. Simmer until tender.'
+    ].join('\n')
+  },
+  SYNTHETIC_RECIPE_SK
+);
+
+/** In-memory relay WebSocket stub: answers REQ with EOSE and EVENT/AUTH with OK. */
+export class MockEoseRelaySocket {
+  static readonly OPEN = 1;
+  readyState = 1;
+  onopen: (() => void) | null = null;
+  onmessage: ((msg: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  constructor() {
+    queueMicrotask(() => this.onopen?.());
+  }
+  send(raw: string) {
+    const [type, second] = JSON.parse(raw);
+    if (type === 'REQ') {
+      queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(['EOSE', second]) }));
+    } else if (type === 'EVENT' || type === 'AUTH') {
+      queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(['OK', second.id, true, '']) }));
+    }
+  }
+  close() {}
+}
 
 export interface FeatureCase {
   /** Unique label (a feature can have more than one case). */
@@ -270,7 +319,8 @@ export const FEATURE_CASES: FeatureCase[] = [
     url: 'https://zap.cooking/api/nourish',
     nip98: true,
     body: () => ({
-      eventId: 'e'.repeat(64),
+      eventId: SYNTHETIC_RECIPE_EVENT.id,
+      recipeEvent: SYNTHETIC_RECIPE_EVENT,
       title: `Private recipe ${MARK.prompt}`,
       ingredients: ['1 cup oats', `1 tbsp ${MARK.pantry}`],
       tags: ['breakfast'],

@@ -22,12 +22,15 @@
   /** Goes up with each choice, so a slow one can't replace a later one. */
   let pick = 0;
 
-  const MAX_SIZE = 20 * 1024 * 1024; // 20MB
+  const MAX_SIZE = 10 * 1024 * 1024; // 10MB
   const ACCEPT = 'image/jpeg,image/png,image/webp,image/gif';
 
   async function handleFile(file: File) {
     if (!file.type.startsWith('image/')) return;
-    if (file.size > MAX_SIZE) return;
+    if (file.size > MAX_SIZE) {
+      error = 'Image is too large. Please use an image under 10MB.';
+      return;
+    }
 
     const current = ++pick;
     error = '';

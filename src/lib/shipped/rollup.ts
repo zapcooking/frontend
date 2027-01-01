@@ -7,8 +7,17 @@
  * is done on the calendar string itself, which a DST shift cannot skew.
  */
 
-import { BOT_AUTHORS, REPOS, START, START_MS, TIME_ZONE, isPowRepo, type PowRepo } from './config';
-import type { ContributorEntry, LineTotals, PrRecord, Summary } from './types';
+import {
+  BOT_AUTHORS,
+  REPOS,
+  START,
+  START_MS,
+  TIME_ZONE,
+  isPowRepo,
+  isPublicPowRepo,
+  type PowRepo
+} from './config';
+import type { ContributorEntry, LineTotals, PrRecord, PublicPrRecord, Summary } from './types';
 
 const dayFormatter = new Intl.DateTimeFormat('en-US', {
   timeZone: TIME_ZONE,
@@ -167,6 +176,11 @@ export function rollup(input: readonly PrRecord[], now: Date): Summary {
   if (automation.prs > 0) contributors.push(automation);
 
   const activeDays = new Set(Object.keys(daily));
+  // Filter to PUBLIC_REPOS BEFORE slicing to 20 so "Recently shipped" stays
+  // full even when the newest merges are all from COUNT_ONLY_REPOS.
+  const recent = records
+    .filter((r): r is PublicPrRecord => isPublicPowRepo(r.repo))
+    .slice(0, 20);
 
   return {
     tz: TIME_ZONE,
@@ -179,6 +193,6 @@ export function rollup(input: readonly PrRecord[], now: Date): Summary {
     monthly: [...monthly.values()],
     contributors,
     streak: computeStreak(activeDays, today),
-    recent: records.slice(0, 20)
+    recent
   };
 }

@@ -13,7 +13,7 @@
   import { hapticSuccess } from '$lib/haptics';
 
   const dispatch = createEventDispatcher<{
-    'zap-complete': { amount: number; pollOptionId?: string; comment?: string };
+    'zap-complete': { amount: number; comment?: string };
   }>();
   import { activeWallet, getWalletKindName } from '$lib/wallet';
   import {
@@ -54,11 +54,6 @@
 
   export let open = false;
   export let event: NDKEvent | NDKUser;
-  export let pollOptionId: string | undefined = undefined;
-  export let pollOptionLabel: string | undefined = undefined;
-  export let pollMinSats: number | undefined = undefined;
-  export let pollMaxSats: number | undefined = undefined;
-  export let pollEventKind: number | undefined = undefined;
   /** Extra zap request tags, e.g. the theme a Theme Gallery unlock pays for. */
   export let extraTags: string[][] | undefined = undefined;
   /** Charge exactly this many sats: hides the presets and the amount field. */
@@ -78,34 +73,7 @@
 
   let amount: number = 21;
 
-  // Generate dynamic presets for zap polls — linear interpolation (matches Primal)
-  function getZapPollPresets(min: number, max: number | undefined): { amount: number; label: string }[] {
-    const lo = min || 21;
-    const hi = max && max > 0 ? max : 21_000;
-    let count = 6;
-    if (hi - lo < 6) count = hi - lo + 1;
-    if (count <= 0) count = 1;
-
-    const presets: number[] = count === 1
-      ? [lo]
-      : Array.from({ length: count }, (_, i) => Math.round(lo + (i * (hi - lo)) / (count - 1)));
-
-    return presets.map(a => ({
-      amount: a,
-      label: a >= 1_000_000 ? `${(a / 1_000_000).toFixed(1)}M`
-           : a >= 1_000 ? `${a % 1_000 === 0 ? `${a / 1_000}K` : a.toLocaleString()}`
-           : String(a)
-    }));
-  }
-
-  $: isPollMode = pollOptionId != null;
   $: if (fixedAmount) amount = fixedAmount;
-  $: pollPresets = isPollMode ? getZapPollPresets(pollMinSats || 1, pollMaxSats) : [];
-
-  // Set default amount to min sats when entering poll mode
-  $: if (isPollMode && pollMinSats && amount === 21) {
-    amount = pollMinSats;
-  }
   // Pre-fill from the user's saved default zap message (set in Settings →
   // Zap Settings → Default zap message). The user can still edit or clear
   // this in the textarea before sending; the override doesn't affect the
@@ -294,13 +262,7 @@
   }
 
   function zapRequestTags(): string[][] | undefined {
-    const tags = [
-      ...(pollOptionId
-        ? [['poll_option', pollOptionId], ...(pollEventKind ? [['k', String(pollEventKind)]] : [])]
-        : []),
-      ...(extraTags ?? [])
-    ];
-    return tags.length ? tags : undefined;
+    return extraTags?.length ? extraTags : undefined;
   }
 
   async function submitZap() {
@@ -380,7 +342,7 @@
         }),
       onStep: (step) => (zapStep = step),
       onCompleted: () => {
-        dispatch('zap-complete', { amount, pollOptionId, comment: message || undefined });
+        dispatch('zap-complete', { amount, comment: message || undefined });
         hapticSuccess();
         showToast('success', `⚡ Sent ${amount.toLocaleString()} sats`);
       },
@@ -456,7 +418,7 @@
         invoice: zapResult.invoice,
         verify: zapResult.verify,
         onPaid: () => {
-          dispatch('zap-complete', { amount, pollOptionId, comment: message || undefined });
+          dispatch('zap-complete', { amount, comment: message || undefined });
         },
         onCancelled: () => {
           // User cancelled - reopen our modal
@@ -499,53 +461,24 @@
   <div class="flex flex-col gap-3">
     {#if state == 'pre'}
       <div class="flex flex-col gap-3">
-        {#if pollOptionLabel}
-          <div class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium" style="background: rgba(250, 204, 21, 0.1); color: var(--color-text-primary); border: 1px solid rgba(250, 204, 21, 0.3);">
-            <span>⚡</span>
-            <span>Voting for: <strong>{pollOptionLabel}</strong></span>
-          </div>
-          {#if pollMinSats || pollMaxSats}
-            <p class="text-xs text-caption px-1">
-              {#if pollMinSats}Min: {pollMinSats} sats{/if}
-              {#if pollMinSats && pollMaxSats} · {/if}
-              {#if pollMaxSats}Max: {pollMaxSats} sats{/if}
-            </p>
-          {/if}
-        {/if}
         {#if purposeLabel}
           <p class="text-sm" style="color: var(--color-text-secondary)">{purposeLabel}</p>
         {/if}
         {#if !fixedAmount}
         <div class="grid grid-cols-4 gap-2">
-          {#if isPollMode && pollPresets.length > 0}
-            {#each pollPresets as preset}
-              <button
-                on:click={() => handlePresetClick(preset.amount)}
-                class="flex flex-col items-center justify-center py-3 px-2 rounded-xl transition-all duration-200 cursor-pointer
-                  {amount === preset.amount
-                  ? 'bg-gradient-to-r from-yellow-500 to-amber-500 text-white shadow-md scale-105'
-                  : 'bg-input hover:bg-accent-gray'}"
-                style={amount !== preset.amount ? 'color: var(--color-text-primary)' : ''}
-              >
-                <span class="text-xl">⚡</span>
-                <span class="text-sm font-semibold">{preset.label}</span>
-              </button>
-            {/each}
-          {:else}
-            {#each defaultZapSatsAmounts as zapOption}
-              <button
-                on:click={() => handlePresetClick(zapOption.amount)}
-                class="flex flex-col items-center justify-center py-3 px-2 rounded-xl transition-all duration-200 cursor-pointer
-                  {amount === zapOption.amount
-                  ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-md scale-105'
-                  : 'bg-input hover:bg-accent-gray'}"
-                style={amount !== zapOption.amount ? 'color: var(--color-text-primary)' : ''}
-              >
-                <span class="text-xl">{zapOption.emoji}</span>
-                <span class="text-sm font-semibold">{zapOption.label}</span>
-              </button>
-            {/each}
-          {/if}
+          {#each defaultZapSatsAmounts as zapOption}
+            <button
+              on:click={() => handlePresetClick(zapOption.amount)}
+              class="flex flex-col items-center justify-center py-3 px-2 rounded-xl transition-all duration-200 cursor-pointer
+                {amount === zapOption.amount
+                ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-md scale-105'
+                : 'bg-input hover:bg-accent-gray'}"
+              style={amount !== zapOption.amount ? 'color: var(--color-text-primary)' : ''}
+            >
+              <span class="text-xl">{zapOption.emoji}</span>
+              <span class="text-sm font-semibold">{zapOption.label}</span>
+            </button>
+          {/each}
         </div>
         <input type="text" class="input" bind:value={amount} />
         {/if}
@@ -562,9 +495,7 @@
             class="w-full py-2.5 rounded-xl text-sm font-medium bg-input hover:bg-accent-gray transition-colors disabled:opacity-50"
             style="color: var(--color-text-primary)"
             on:click={() => submitWithExternalWallet(true)}
-            disabled={isCreatingInvoice ||
-              (pollMinSats != null && amount < pollMinSats) ||
-              (pollMaxSats != null && pollMaxSats > 0 && amount > pollMaxSats)}
+            disabled={isCreatingInvoice}
           >
             {isCreatingInvoice
               ? 'Creating invoice…'
@@ -601,7 +532,7 @@
             <p class="text-xs text-caption mt-1">Scan QR code or connect wallet</p>
           </div>
         {/if}
-        <Button class="w-full py-3 text-lg" on:click={submitZap} disabled={isSendingInApp || isCreatingInvoice || (pollMinSats != null && amount < pollMinSats) || (pollMaxSats != null && pollMaxSats > 0 && amount > pollMaxSats)}>
+        <Button class="w-full py-3 text-lg" on:click={submitZap} disabled={isSendingInApp || isCreatingInvoice}>
           {#if isSendingInApp}
             <span class="flex items-center justify-center gap-2">
               <svg class="animate-spin h-5 w-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
@@ -623,7 +554,7 @@
               Creating Invoice...
             </span>
           {:else}
-            ⚡ {pollOptionId ? 'Zap Vote' : fixedAmount ? 'Pay' : 'Send'} {amount.toLocaleString()} sats
+            ⚡ {fixedAmount ? 'Pay' : 'Send'} {amount.toLocaleString()} sats
           {/if}
         </Button>
       </div>

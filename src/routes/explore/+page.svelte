@@ -79,7 +79,7 @@
   <div class="landing-body">
     <main id="main" class="magazine">
       <section class="masthead" aria-labelledby="community-headline">
-        <p class="tagline">Food. Friends. Freedom.</p>
+        <p class="tagline">Food is Open Source</p>
         <h1 id="community-headline">{d.headline || DEFAULT_HEADLINE}</h1>
         <p class="intro">
           {EDITORIAL_SUPPORTING_LINE}

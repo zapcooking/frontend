@@ -9,7 +9,7 @@
   import { nip19 } from 'nostr-tools';
   import { NDKRelaySet, type NDKEvent, type NDKSubscription } from '@nostr-dev-kit/ndk';
   import { ndk } from '$lib/nostr';
-  import { SEARCH_RELAY } from '$lib/nameSearch';
+  import { SEARCH_OPTIONS, SEARCH_RELAY } from '$lib/nameSearch';
   import { recipeSearchResult, type RecipeSearchResult } from '$lib/recipeSearch';
   import { advancedSearchFilters, containsSecretKey } from '$lib/advancedSearch';
   import { mutedPubkeys } from '$lib/muteListStore';
@@ -234,7 +234,7 @@
       if (current !== generation) return;
 
       const relaySet = NDKRelaySet.fromRelayUrls([SEARCH_RELAY], $ndk, false);
-      const sub = $ndk.subscribe(filters, { closeOnEose: true, groupable: false }, relaySet);
+      const sub = $ndk.subscribe(filters, SEARCH_OPTIONS, relaySet);
       activeSub = sub;
 
       const seen = new Set<string>();

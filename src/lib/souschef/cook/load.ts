@@ -24,6 +24,13 @@ import {
 } from '$lib/nourish/types';
 import { COOKABLE_RECIPE_KIND } from './context';
 
+export type CookLoadedEvent = Pick<NDKEvent, 'content' | 'tags' | 'pubkey' | 'kind'> & {
+  id?: string;
+  relay?: { url?: string };
+  onRelays?: Array<{ url?: string }>;
+  _pantryRepost?: true;
+};
+
 export interface LoadedRecipe {
   title: string;
   content: string;
@@ -31,6 +38,8 @@ export interface LoadedRecipe {
   /** naddr-free link back to the recipe page is built by the page. */
   pubkey: string;
   identifier: string;
+  /** Preserved so callers can run `isPantryOnly(recipe.event)` live at tap time. */
+  event?: CookLoadedEvent;
 }
 
 export type RecipeLoadResult =
@@ -44,7 +53,7 @@ export interface RecipeLoadDeps {
     kinds: number[];
     authors: string[];
     '#d': string[];
-  }): Promise<Pick<NDKEvent, 'content' | 'tags' | 'pubkey' | 'kind'> | null>;
+  }): Promise<CookLoadedEvent | null>;
 }
 
 export async function loadRecipeForCooking(
@@ -76,7 +85,8 @@ export async function loadRecipeForCooking(
       content: event.content || '',
       image: tag('image'),
       pubkey: c.pubkey,
-      identifier: c.identifier
+      identifier: c.identifier,
+      event
     }
   };
 }

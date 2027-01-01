@@ -205,14 +205,7 @@
     </button>
   {/if}
 
-  <!-- Member banner + disclaimer -->
-  {#if !hasMembership}
-    <div class="member-banner">
-      <LockIcon size={14} weight="fill" />
-      <span>Nourish is for <a href="/membership" class="banner-link">Zap Cooking members</a>.</span>
-      <a href="/membership" class="banner-cta">Unlock Cook+</a>
-    </div>
-  {/if}
+  <!-- Disclaimer -->
   <div class="page-footer">
     <p>Profiles are estimates based on ingredients. Not medical advice.</p>
   </div>
@@ -237,7 +230,7 @@
     gap: 0.125rem;
   }
   .hero-icon {
-    color: var(--color-primary);
+    color: var(--color-nourish);
     margin-bottom: 0.125rem;
   }
   .hero-title {
@@ -259,17 +252,21 @@
   .explore-link {
     font-size: 0.75rem;
     font-weight: 500;
-    color: var(--color-primary);
+    color: var(--color-nourish);
     text-decoration: none;
     margin-top: 0.25rem;
     padding: 0.25rem 0.625rem;
     border-radius: 9999px;
-    border: 1px solid color-mix(in srgb, var(--color-primary) 20%, transparent);
+    border: 1px solid color-mix(in srgb, var(--color-nourish) 25%, transparent);
     transition: background 150ms, border-color 150ms;
   }
   .explore-link:hover {
-    background: color-mix(in srgb, var(--color-primary) 8%, transparent);
-    border-color: color-mix(in srgb, var(--color-primary) 35%, transparent);
+    background: color-mix(in srgb, var(--color-nourish) 10%, transparent);
+    border-color: color-mix(in srgb, var(--color-nourish) 40%, transparent);
+  }
+  .explore-link:focus-visible {
+    outline: 2px solid var(--color-nourish);
+    outline-offset: 2px;
   }
 
   /* Lock */
@@ -333,41 +330,6 @@
   .analyze-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
-  }
-
-  /* Member banner */
-  .member-banner {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.625rem 0.75rem;
-    border-radius: 0.5rem;
-    background: var(--color-input-bg);
-    border: 1px solid var(--color-input-border);
-    font-size: 0.75rem;
-    color: var(--color-text-secondary);
-  }
-  .banner-link {
-    color: var(--color-primary);
-    text-decoration: none;
-  }
-  .banner-link:hover {
-    text-decoration: underline;
-  }
-  .banner-cta {
-    margin-left: auto;
-    font-size: 0.75rem;
-    font-weight: 600;
-    color: var(--color-primary);
-    text-decoration: none;
-    padding: 0.25rem 0.625rem;
-    border-radius: 9999px;
-    border: 1px solid color-mix(in srgb, var(--color-primary) 30%, transparent);
-    transition: background 150ms;
-    white-space: nowrap;
-  }
-  .banner-cta:hover {
-    background: color-mix(in srgb, var(--color-primary) 10%, transparent);
   }
 
   /* Footer */
