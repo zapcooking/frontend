@@ -618,6 +618,12 @@
   $: if ($payer && openedWith && $payer !== openedWith && (showSendModal || showReceiveModal) && !sendBusy) {
     closeOverlayView();
   }
+  // The offer of an address is for one account and one wallet: it ends when either changes.
+  // Before `dashboardView` too.
+  $: endOffer(`${$userPublickey} ${$activeWallet?.id}`);
+  function endOffer(_whose: string) {
+    if (settingsView === 'zaps') backToActivity();
+  }
   // Order matters: more specific overlays win over the dashboard.
   $: dashboardView = (
     showSendModal

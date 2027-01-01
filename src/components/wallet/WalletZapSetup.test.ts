@@ -15,6 +15,10 @@ vi.mock('$lib/nostr', async () => {
   const { writable } = await import('svelte/store');
   return { ndk: writable({}), userPublickey: writable('a'.repeat(64)) };
 });
+vi.mock('$lib/wallet', async () => {
+  const { writable } = await import('svelte/store');
+  return { activeWallet: writable({ id: 1 }) };
+});
 vi.mock('$lib/spark', () => ({
   checkLightningAddressAvailable: m.free,
   getLightningAddress: m.existing,
@@ -29,9 +33,11 @@ vi.mock('$lib/ownKind0', () => ({}));
 
 import type { Writable } from 'svelte/store';
 import { userPublickey } from '$lib/nostr';
+import { activeWallet } from '$lib/wallet';
 import WalletZapSetup from './WalletZapSetup.svelte';
 
 const ME = 'a'.repeat(64);
+const useWallet = (id: number) => (activeWallet as unknown as Writable<object>).set({ id });
 let shown: WalletZapSetup;
 const published = vi.fn();
 const done = vi.fn();
@@ -54,6 +60,7 @@ async function show(walletAddress: string | null = null) {
 beforeEach(() => {
   for (const f of [...Object.values(m), published, done]) f.mockReset();
   (userPublickey as Writable<string>).set(ME);
+  useWallet(1);
   m.profile.mockResolvedValue({ address: null, older: false, names: ['Zoe'] });
   m.existing.mockResolvedValue(null);
   m.free.mockResolvedValue(true);
@@ -92,7 +99,9 @@ it('registered but not published: says so, and trying again registers nothing ne
 it('an address of another wallet is shown before it is replaced', async () => {
   m.profile.mockResolvedValue({ address: 'zoe@other.com', older: false, names: [] });
   await show('zoe@this.com');
-  expect(text()).toContain('Your profile says zoe@other.com');
+  expect(text()).toContain(
+    "Your profile has zoe@other.com. It will be replaced with this wallet's address: zoe@this.com"
+  );
   await press('Keep my other address');
   expect(done).toHaveBeenCalled();
   expect(m.sync).not.toHaveBeenCalled();
@@ -101,9 +110,12 @@ it('an address of another wallet is shown before it is replaced', async () => {
 it('the profile could not be read at first: the same, before anything is changed', async () => {
   m.profile.mockRejectedValueOnce(new Error('timeout'));
   await show('zoe@this.com');
+  expect(text()).toContain("We couldn't read your profile, so it may already have an address");
   m.profile.mockResolvedValue({ address: 'zoe@other.com', older: false, names: [] });
   await press('Turn on zaps');
   expect(m.sync).not.toHaveBeenCalled();
+  expect(text()).toContain('It will be replaced');
+  expect(text()).not.toContain("couldn't read your profile");
   await press('Use this address');
   expect(m.sync).toHaveBeenCalledWith('zoe@this.com', ME, {});
 });
@@ -126,5 +138,38 @@ it('another account by now: nothing is registered or published', async () => {
   (userPublickey as Writable<string>).set('b'.repeat(64));
   await press('Turn on zaps');
   expect(m.register).not.toHaveBeenCalled();
+  expect(m.sync).not.toHaveBeenCalled();
+});
+
+it('nothing is registered or published until it is accepted', async () => {
+  await show();
+  await press('Not now');
+  expect(done).toHaveBeenCalled();
+  expect(m.register).not.toHaveBeenCalled();
+  expect(m.sync).not.toHaveBeenCalled();
+});
+
+it('a profile that still cannot be read: says so, and nothing is registered or published', async () => {
+  m.profile.mockRejectedValue(new Error("Couldn't load your profile"));
+  await show();
+  await press('Turn on zaps');
+  expect(document.querySelector('[role=alert]')!.textContent).toContain("Couldn't load your profile");
+  expect(m.register).not.toHaveBeenCalled();
+  expect(m.sync).not.toHaveBeenCalled();
+});
+
+it('another wallet pays by now: nothing is registered, or what was is not published', async () => {
+  await show();
+  useWallet(2);
+  await press('Turn on zaps');
+  expect(text()).toContain("You switched wallets, so your profile wasn't changed.");
+  expect(m.register).not.toHaveBeenCalled();
+  useWallet(1);
+  m.register.mockImplementation(async () => {
+    useWallet(2);
+    return 'zoe@sats.zap.cooking';
+  });
+  await press('Turn on zaps');
+  expect(m.register).toHaveBeenCalledTimes(1);
   expect(m.sync).not.toHaveBeenCalled();
 });

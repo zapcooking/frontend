@@ -11,6 +11,7 @@
     getLightningAddress,
     registerLightningAddress
   } from '$lib/spark';
+  import { activeWallet } from '$lib/wallet';
   import { syncLightningAddressToProfile } from '$lib/spark/profileSync';
   import {
     addressNameIdeas,
@@ -35,6 +36,10 @@
   /** On their profile now. Undefined until it has been read. */
   let published: string | null | undefined = undefined;
   let preparing = true;
+  /** The profile couldn't be read: it may well have an address. */
+  let unread = false;
+  /** The offer is for this wallet. */
+  const wallet = get(activeWallet)?.id;
   let error = '';
   let finished = '';
   let gone = false;
@@ -48,6 +53,7 @@
     const profile = await readZapProfile(get(ndk), pubkey).catch(() => null);
     if (gone) return;
     if (profile) published = profile.address;
+    else unread = true;
     if (!address) {
       // A restored wallet may turn out to have one already.
       registered = await getLightningAddress();
@@ -89,9 +95,11 @@
     }, 400);
   }
 
+  class Switched extends Error {}
   /** The wallet and the signer are the signed-in account's, whoever that is by now. */
   function stillThem() {
-    if (get(userPublickey) !== pubkey) throw new Error('You switched accounts, so nothing was changed.');
+    const what = get(userPublickey) !== pubkey ? 'accounts' : get(activeWallet)?.id !== wallet ? 'wallets' : '';
+    if (what) throw new Switched(`You switched ${what}, so your profile wasn't changed.`);
   }
 
   async function publish() {
@@ -102,6 +110,7 @@
     try {
       if (published === undefined) {
         published = (await readZapProfile(get(ndk), pubkey)).address;
+        unread = false;
         // They haven't seen that this replaces an address: show it first.
         if (published && !sameAddress(published, mine)) return;
       }
@@ -113,7 +122,7 @@
       dispatch('published', { address: mine, pubkey });
     } catch (e) {
       const why = e instanceof Error ? e.message : 'Something went wrong. Try again.';
-      error = mine ? `It isn't on your profile yet, so you can't get zapped. ${why}` : why;
+      error = mine && !(e instanceof Switched) ? `It isn't on your profile yet, so you can't get zapped. ${why}` : why;
     } finally {
       busy = false;
     }
@@ -146,7 +155,7 @@
     <h3>{replaces ? 'Zaps go to another wallet' : 'Get zapped for your recipes'}</h3>
     <p>
       {#if replaces}
-        Your profile says <strong>{replaces}</strong>. Use this wallet's address to get zaps here.
+        Your profile has <strong>{replaces}</strong>. It will be replaced with this wallet's address:
       {:else}
         Put a Lightning address on your profile so people can zap you.
       {/if}
@@ -173,6 +182,9 @@
       <p id="zap-name-status" class="status" class:free={available === true} class:taken={available === false} role="status">
         {status}
       </p>
+    {/if}
+    {#if unread}
+      <p>We couldn't read your profile, so it may already have an address. We'll check again before changing it.</p>
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <button type="submit" class="wallet-big-btn main" disabled={busy || preparing || !canPublish}>

@@ -297,7 +297,7 @@ it("it doesn't ask about a backup nobody has found, and offers to look again", a
   vi.mocked(hasNwcBackupInNostr).mockResolvedValueOnce(null);
   panel = new WalletPanel({ target: document.body });
   await new Promise((r) => setTimeout(r, 20));
-  expect(text()).toContain('Used a wallet here before? Check again');
+  expect(text()).toContain("Some relays didn't answer. Used a wallet here before? Check again");
   await press('Create a new wallet');
   expect(text()).not.toContain(NEW_WALLET);
 });
@@ -333,6 +333,13 @@ it('a new wallet can be opened without a backup, and home says there is none', a
   await press('Not now');
   // The relays can't be asked here, but it was made a moment ago.
   await vi.waitFor(() => expect(text()).toContain('Not backed up'));
+  // Removing it still asks about the phrase.
+  document.querySelector<HTMLElement>('[title="Wallet settings"]')!.click();
+  await new Promise((r) => setTimeout(r, 20));
+  await press('Remove wallet');
+  expect(text()).toContain('I saved the recovery phrase. Without it, the money in this wallet is lost.');
+  const remove = [...document.querySelectorAll('button')].find((b) => b.textContent!.trim() === 'Remove')!;
+  expect(remove.disabled).toBe(true);
   (wallets as Writable<Wallet[]>).set([]);
   (activeWallet as Writable<Wallet | null>).set(null);
   vi.unstubAllEnvs();
@@ -374,6 +381,13 @@ it("says nobody can zap them only when their profile has no address for certain"
   expect(text()).toContain(YET);
   await press(YET);
   expect(text()).toContain(address);
+  // The offer was for that wallet: it ends when another one pays.
+  expect(text()).toContain('Turn on zaps');
+  const other: Wallet = { id: 2, kind: 3, name: 'Second', data: own, active: true };
+  (wallets as Writable<Wallet[]>).set([other]);
+  (activeWallet as Writable<Wallet | null>).set(other);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(text()).not.toContain('Turn on zaps');
   (wallets as Writable<Wallet[]>).set([]);
   (activeWallet as Writable<Wallet | null>).set(null);
 });
