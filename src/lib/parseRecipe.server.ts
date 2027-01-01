@@ -102,15 +102,111 @@ export const MAX_PROMPT_CONTENT_CHARS = 15000;
 export const MAX_TEXT_INPUT_CHARS = 10000;
 export const MAX_URL_CHARS = 2048;
 
+// Caps on untrusted structured-data work before handing extracted JSON-LD
+// blocks to `blogRecipe.ts`. Anything over a cap falls back to AI extraction
+// so a crafted page cannot exhaust Worker CPU or the 128 MB memory limit.
+export const MAX_STRUCTURED_DATA_CHARS = 256 * 1024; // 256 KB across all JSON-LD blocks
+export const MAX_STRUCTURED_BLOCKS = 25;
+export const MAX_STRUCTURED_JSON_DEPTH = 32;
+export const MAX_STRUCTURED_JSON_NODES = 5000;
+export const MAX_STRUCTURED_RECIPES = 10;
+export const MAX_STRUCTURED_INGREDIENTS = 200;
+export const MAX_STRUCTURED_STEPS = 200;
+export const MAX_STRUCTURED_SECTIONS = 50;
+export const MAX_STRUCTURED_RECIPE_TEXT_CHARS = 64 * 1024;
+export const MAX_STRUCTURED_HTML_TAGS = 500;
+export const MAX_STRUCTURED_HTML_TAG_CHARS = 1024;
+
+const MAX_TAG_SCAN_CHARS = 4096;
+const LD_JSON_TYPE_ATTR =
+  /(?:^|\s)type\s*=\s*(?:"\s*application\/ld\+json(?:[;\s"][^"]*)?"|'\s*application\/ld\+json(?:[;\s'][^']*)?'|application\/ld\+json(?=[\s/>]))/i;
+const META_OG_IMAGE_PROP =
+  /(?:^|\s)property\s*=\s*(?:"\s*og:image\s*"|'\s*og:image\s*'|og:image(?=[\s/>]))/i;
+const META_CONTENT_ATTR = /(?:^|\s)content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+
 // SSRF guard lives in urlGuard.server.ts — shared with link-preview and
 // image-dimension probing so all three enforce the same rules.
+
+function resolveHttpUrl(raw: string, baseUrl: string): string | null {
+  const trimmed = raw.trim().replace(/&amp;/g, '&');
+  if (!trimmed) return null;
+  try {
+    const resolved = new URL(trimmed, baseUrl);
+    return /^https?:$/.test(resolved.protocol) ? resolved.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Find the closing `>` of an HTML opening tag starting at `start` within a
+ * bounded window, respecting single/double quoted attribute values.
+ */
+function findTagEnd(html: string, start: number, maxChars = MAX_TAG_SCAN_CHARS): number {
+  const limit = Math.min(html.length, start + maxChars);
+  let quote = 0;
+  for (let i = start; i < limit; i++) {
+    const ch = html.charCodeAt(i);
+    if (quote) {
+      if (ch === quote) quote = 0;
+    } else if (ch === 34 || ch === 39) {
+      quote = ch;
+    } else if (ch === 62) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function isTagNameBoundary(code: number): boolean {
+  return (
+    code === 62 || // >
+    code === 47 || // /
+    code === 32 || // space
+    code === 9 || // \t
+    code === 10 || // \n
+    code === 13 || // \r
+    code === 12 // \f
+  );
+}
+
+/**
+ * Extract the first valid http(s) `og:image` URL from `<meta>` tags in strict
+ * O(n) time, resolving relative addresses against `baseUrl`.
+ */
+function extractOgImageUrl(html: string, baseUrl: string): string | null {
+  const lower = html.toLowerCase();
+  let pos = 0;
+  while (pos < lower.length) {
+    const metaIdx = lower.indexOf('<meta', pos);
+    if (metaIdx === -1) break;
+    if (!isTagNameBoundary(lower.charCodeAt(metaIdx + 5))) {
+      pos = metaIdx + 5;
+      continue;
+    }
+    const tagEnd = findTagEnd(html, metaIdx + 5);
+    if (tagEnd === -1) {
+      pos = Math.min(html.length, metaIdx + 5 + MAX_TAG_SCAN_CHARS);
+      continue;
+    }
+    pos = tagEnd + 1;
+    const attrEnd = html.charCodeAt(tagEnd - 1) === 47 ? tagEnd - 1 : tagEnd;
+    const attrs = html.slice(metaIdx + 5, attrEnd);
+    if (!META_OG_IMAGE_PROP.test(attrs)) continue;
+    const contentMatch = attrs.match(META_CONTENT_ATTR);
+    const rawContent = contentMatch?.[1] ?? contentMatch?.[2] ?? contentMatch?.[3];
+    if (!rawContent) continue;
+    const resolved = resolveHttpUrl(rawContent, baseUrl);
+    if (resolved) return resolved;
+  }
+  return null;
+}
 
 function extractImageUrls(html: string, baseUrl: string): string[] {
   const imageUrls: string[] = [];
 
-  let urlBase: URL;
   try {
-    urlBase = new URL(baseUrl);
+    new URL(baseUrl);
   } catch {
     return imageUrls;
   }
@@ -118,36 +214,29 @@ function extractImageUrls(html: string, baseUrl: string): string[] {
   const imgRegex = /<img[^>]+src=["']([^"']+)["'][^>]*>/gi;
   let match;
   while ((match = imgRegex.exec(html)) !== null) {
-    let src = match[1];
-    if (src.includes('1x1') || src.includes('pixel') || src.includes('spacer') || src.includes('icon')) continue;
+    const rawSrc = match[1];
+    if (
+      rawSrc.includes('1x1') ||
+      rawSrc.includes('pixel') ||
+      rawSrc.includes('spacer') ||
+      rawSrc.includes('icon')
+    ) {
+      continue;
+    }
 
-    try {
-      if (src.startsWith('//')) {
-        src = urlBase.protocol + src;
-      } else if (src.startsWith('/')) {
-        src = urlBase.origin + src;
-      } else if (!src.startsWith('http')) {
-        src = new URL(src, baseUrl).href;
-      }
-
-      if (src.match(/\.(jpg|jpeg|png|webp|gif)/i) || src.includes('image')) {
-        imageUrls.push(src);
-      }
-    } catch {
-      // skip invalid
+    const resolved = resolveHttpUrl(rawSrc, baseUrl);
+    if (resolved && (resolved.match(/\.(jpg|jpeg|png|webp|gif)/i) || resolved.includes('image'))) {
+      imageUrls.push(resolved);
     }
   }
 
-  const ogImageMatch = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
-  if (ogImageMatch && ogImageMatch[1]) {
-    const ogImage = ogImageMatch[1];
-    if (!imageUrls.includes(ogImage)) imageUrls.unshift(ogImage);
-  }
+  const ogImage = extractOgImageUrl(html, baseUrl);
+  if (ogImage && !imageUrls.includes(ogImage)) imageUrls.unshift(ogImage);
 
   const schemaImageMatch = html.match(/"image"\s*:\s*"([^"]+)"/);
   if (schemaImageMatch && schemaImageMatch[1]) {
-    const schemaImage = schemaImageMatch[1];
-    if (!imageUrls.includes(schemaImage)) imageUrls.unshift(schemaImage);
+    const schemaImage = resolveHttpUrl(schemaImageMatch[1], baseUrl);
+    if (schemaImage && !imageUrls.includes(schemaImage)) imageUrls.unshift(schemaImage);
   }
 
   return [...new Set(imageUrls)].slice(0, 5);
@@ -383,6 +472,343 @@ function extractJsonLdTags(node: Record<string, unknown> | undefined): string[] 
   return tags;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasSchemaType(node: Record<string, unknown>, type: string): boolean {
+  const rawType = node['@type'];
+  const types = Array.isArray(rawType) ? rawType : rawType == null ? [] : [rawType];
+  return types.some(
+    (entry) => typeof entry === 'string' && entry.replace(/^(https?:\/\/)?schema\.org\//, '') === type
+  );
+}
+
+/**
+ * Extract `<script type="application/ld+json">` bodies in strict O(n) time
+ * without running `parse5` over the full 5 MB HTML document. Returns `null`
+ * when block count or total size caps are exceeded so the caller falls back
+ * to AI extraction.
+ */
+function extractJsonLdBlocks(html: string): string[] | null {
+  const lower = html.toLowerCase();
+  const blocks: string[] = [];
+  let totalChars = 0;
+  let pos = 0;
+  let nextScript = lower.indexOf('<script', 0);
+  let noMoreComments = false;
+
+  while (nextScript !== -1) {
+    if (!noMoreComments) {
+      const commentIdx = lower.indexOf('<!--', pos);
+      if (commentIdx === -1) {
+        noMoreComments = true;
+      } else if (commentIdx < nextScript) {
+        const commentEnd = lower.indexOf('-->', commentIdx + 4);
+        if (commentEnd === -1) break;
+        pos = commentEnd + 3;
+        if (nextScript < pos) nextScript = lower.indexOf('<script', pos);
+        continue;
+      }
+    }
+
+    const scriptIdx = nextScript;
+    if (!isTagNameBoundary(lower.charCodeAt(scriptIdx + 7))) {
+      pos = scriptIdx + 7;
+      nextScript = lower.indexOf('<script', pos);
+      continue;
+    }
+
+    const tagEnd = findTagEnd(html, scriptIdx + 7);
+    if (tagEnd === -1) {
+      pos = Math.min(html.length, scriptIdx + 7 + MAX_TAG_SCAN_CHARS);
+      nextScript = lower.indexOf('<script', pos);
+      continue;
+    }
+
+    if (html.charCodeAt(tagEnd - 1) === 47) {
+      pos = tagEnd + 1;
+      nextScript = lower.indexOf('<script', pos);
+      continue;
+    }
+
+    const closeIdx = lower.indexOf('</script', tagEnd + 1);
+    if (closeIdx === -1) break;
+    const closeEnd = lower.indexOf('>', closeIdx + 8);
+    pos = closeEnd === -1 ? lower.length : closeEnd + 1;
+    nextScript = lower.indexOf('<script', pos);
+
+    const openTagAttrs = html.slice(scriptIdx + 7, tagEnd);
+    if (!LD_JSON_TYPE_ATTR.test(openTagAttrs)) continue;
+
+    if (blocks.length >= MAX_STRUCTURED_BLOCKS) return null;
+    const body = html.slice(tagEnd + 1, closeIdx);
+    totalChars += body.length;
+    if (totalChars > MAX_STRUCTURED_DATA_CHARS) return null;
+    blocks.push(body);
+  }
+
+  return blocks;
+}
+
+/** Check raw JSON nesting depth iteratively before JSON.parse or recursion runs. */
+function exceedsJsonDepth(text: string, maxDepth: number): boolean {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === 92) {
+        // \
+        escaped = true;
+      } else if (ch === 34) {
+        // "
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === 34) {
+      inString = true;
+    } else if (ch === 91 || ch === 123) {
+      // [ or {
+      depth++;
+      if (depth > maxDepth) return true;
+    } else if (ch === 93 || ch === 125) {
+      // ] or }
+      if (depth > 0) depth--;
+    }
+  }
+  return false;
+}
+
+function parseJsonLdLenient(text: string): unknown {
+  const json = text
+    .trim()
+    .replace(/^(<!--|\/\*\s*<!\[CDATA\[\s*\*\/)|(-->|\/\*\s*\]\]>\s*\*\/)$/g, '');
+  try {
+    return JSON.parse(json);
+  } catch {
+    // eslint-disable-next-line no-control-regex
+    return JSON.parse(json.replace(/[\u0000-\u001f]+/g, ' '));
+  }
+}
+
+function isHtmlTagStartChar(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    code === 47 || // /
+    code === 33 || // !
+    code === 63 // ?
+  );
+}
+
+/**
+ * Inspect HTML-like markup inside a JSON-LD string so an attacker cannot hide
+ * thousands of tags or a huge attribute list inside a recipe string passed to
+ * `parseFragment`.
+ */
+function scanEmbeddedHtml(
+  text: string,
+  state: { htmlTags: number }
+): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (ch === 60) {
+      // '<'
+      if (!isHtmlTagStartChar(text.charCodeAt(i + 1))) continue;
+      state.htmlTags++;
+      if (state.htmlTags > MAX_STRUCTURED_HTML_TAGS) return false;
+      const close = text.indexOf('>', i + 1);
+      const tagLen = close === -1 ? text.length - i : close - i;
+      if (tagLen > MAX_STRUCTURED_HTML_TAG_CHARS) return false;
+    } else if (ch === 38) {
+      // '&lt;', '&#60;', '&#x3c;' (text.ts runs a second parseFragment pass when entities decode to HTML)
+      let afterEntity = -1;
+      if (
+        (text.charCodeAt(i + 1) === 108 || text.charCodeAt(i + 1) === 76) &&
+        (text.charCodeAt(i + 2) === 116 || text.charCodeAt(i + 2) === 84) &&
+        text.charCodeAt(i + 3) === 59
+      ) {
+        afterEntity = i + 4;
+      } else if (text.charCodeAt(i + 1) === 35) {
+        const semi = text.indexOf(';', i + 2);
+        if (semi !== -1 && semi - i <= 10) {
+          const num = text.slice(i + 2, semi).toLowerCase();
+          const code = num.startsWith('x') ? parseInt(num.slice(1), 16) : parseInt(num, 10);
+          if (code === 60) afterEntity = semi + 1;
+        }
+      }
+      if (afterEntity === -1 || !isHtmlTagStartChar(text.charCodeAt(afterEntity))) continue;
+      state.htmlTags++;
+      if (state.htmlTags > MAX_STRUCTURED_HTML_TAGS) return false;
+      const lowerSlice = text
+        .slice(afterEntity, afterEntity + MAX_STRUCTURED_HTML_TAG_CHARS + 10)
+        .toLowerCase();
+      const closeRel = lowerSlice.search(/&(?:gt|#0*62|#x0*3e);/);
+      const remaining = text.length - afterEntity;
+      if (closeRel === -1 && remaining > MAX_STRUCTURED_HTML_TAG_CHARS) return false;
+    }
+  }
+  return true;
+}
+
+function countNonEmptyLines(text: string): number {
+  let count = 0;
+  for (const part of text.split(/[\n\r\u2028\u2029]+/)) {
+    if (part.trim().length > 0) count++;
+  }
+  return count;
+}
+
+/**
+ * Iteratively verify that extracted JSON-LD blocks stay within strict node,
+ * recipe, ingredient, step, section, text, and embedded-HTML budgets before
+ * handing them to `readPage` / `importPage`.
+ */
+function structuredBlocksWithinLimits(blocks: string[]): boolean {
+  const counts = {
+    nodes: 0,
+    recipes: 0,
+    ingredients: 0,
+    steps: 0,
+    sections: 0,
+    recipeTextChars: 0,
+    htmlTags: 0
+  };
+
+  for (const block of blocks) {
+    if (exceedsJsonDepth(block, MAX_STRUCTURED_JSON_DEPTH)) return false;
+
+    let parsed: unknown;
+    try {
+      parsed = parseJsonLdLenient(block);
+    } catch {
+      // Invalid JSON-LD block; readPage ignores it cleanly too.
+      continue;
+    }
+
+    // 1. Count total JSON nodes across the whole block so huge non-Recipe
+    //    structures cannot tie up readPage.
+    const allStack: unknown[] = [parsed];
+    while (allStack.length > 0) {
+      const cur = allStack.pop();
+      if (Array.isArray(cur)) {
+        counts.nodes++;
+        if (counts.nodes > MAX_STRUCTURED_JSON_NODES) return false;
+        for (let i = cur.length - 1; i >= 0; i--) allStack.push(cur[i]);
+      } else if (isPlainObject(cur)) {
+        counts.nodes++;
+        if (counts.nodes > MAX_STRUCTURED_JSON_NODES) return false;
+        for (const val of Object.values(cur)) {
+          if (val !== null && typeof val === 'object') allStack.push(val);
+        }
+      }
+    }
+
+    // 2. Walk the exact places `readPage` searches for Recipe nodes and budget
+    //    each Recipe's ingredients, steps, sections, text volume, and HTML.
+    const lookStack: unknown[] = [parsed];
+    while (lookStack.length > 0) {
+      const cur = lookStack.pop();
+      if (Array.isArray(cur)) {
+        for (let i = cur.length - 1; i >= 0; i--) lookStack.push(cur[i]);
+        continue;
+      }
+      if (!isPlainObject(cur)) continue;
+
+      if (cur.mainEntity !== undefined) lookStack.push(cur.mainEntity);
+      if (cur['@graph'] !== undefined) lookStack.push(cur['@graph']);
+
+      if (!hasSchemaType(cur, 'Recipe')) continue;
+      counts.recipes++;
+      if (counts.recipes > MAX_STRUCTURED_RECIPES) return false;
+
+      // Ingredients budget (including newline-split single-string lists).
+      const rawIngredients = cur.recipeIngredient ?? cur.ingredients;
+      const ingredientItems = Array.isArray(rawIngredients)
+        ? rawIngredients
+        : rawIngredients == null
+          ? []
+          : [rawIngredients];
+      if (ingredientItems.length === 1 && typeof ingredientItems[0] === 'string') {
+        counts.ingredients += Math.max(1, countNonEmptyLines(ingredientItems[0]));
+      } else {
+        counts.ingredients += ingredientItems.length;
+      }
+      if (counts.ingredients > MAX_STRUCTURED_INGREDIENTS) return false;
+
+      // Directions & sections budget (iterative walk over recipeInstructions).
+      const rawDirections = cur.recipeInstructions;
+      if (typeof rawDirections === 'string') {
+        counts.steps += Math.max(1, countNonEmptyLines(rawDirections));
+      } else if (
+        Array.isArray(rawDirections) &&
+        rawDirections.length === 1 &&
+        typeof rawDirections[0] === 'string'
+      ) {
+        counts.steps += Math.max(1, countNonEmptyLines(rawDirections[0]));
+      } else if (rawDirections != null) {
+        const dirStack: unknown[] = [rawDirections];
+        while (dirStack.length > 0) {
+          const item = dirStack.pop();
+          if (item == null) continue;
+          if (Array.isArray(item)) {
+            for (let i = item.length - 1; i >= 0; i--) dirStack.push(item[i]);
+            continue;
+          }
+          if (!isPlainObject(item)) {
+            counts.steps++;
+            if (counts.steps > MAX_STRUCTURED_STEPS) return false;
+            continue;
+          }
+          if (
+            hasSchemaType(item, 'HowToSection') ||
+            (!hasSchemaType(item, 'HowToStep') && item.itemListElement && !item.text)
+          ) {
+            counts.sections++;
+            if (counts.sections > MAX_STRUCTURED_SECTIONS) return false;
+            const nested = item.itemListElement ?? item.steps ?? item.text;
+            if (nested != null) dirStack.push(nested);
+          } else {
+            counts.steps++;
+            if (counts.steps > MAX_STRUCTURED_STEPS) return false;
+          }
+        }
+      }
+      if (counts.steps > MAX_STRUCTURED_STEPS) return false;
+
+      // Recipe text size and embedded HTML budget.
+      const textStack: unknown[] = [cur];
+      while (textStack.length > 0) {
+        const item = textStack.pop();
+        if (typeof item === 'string') {
+          counts.recipeTextChars += item.length;
+          if (counts.recipeTextChars > MAX_STRUCTURED_RECIPE_TEXT_CHARS) return false;
+          if (!scanEmbeddedHtml(item, counts)) return false;
+        } else if (Array.isArray(item)) {
+          for (let i = item.length - 1; i >= 0; i--) textStack.push(item[i]);
+        } else if (isPlainObject(item)) {
+          for (const val of Object.values(item)) textStack.push(val);
+        }
+      }
+    }
+  }
+
+  return true;
+}
+
+function isEmptyRecipeStub(entry: Imported): boolean {
+  return (
+    entry.recipe.ingredients.length === 0 &&
+    entry.recipe.directions.length === 0 &&
+    !entry.reasons.includes('unreadable')
+  );
+}
+
 function isCompleteBlogImport(entry: Imported): boolean {
   return (
     entry.recipe.title.length > 0 &&
@@ -395,31 +821,51 @@ function isCompleteBlogImport(entry: Imported): boolean {
 /**
  * Read a page's schema.org/Recipe structured data via the shared blogRecipe
  * reader before calling the AI model. Returns null when structured data is
- * missing or incomplete so the caller falls back to AI extraction.
+ * missing, incomplete, over safety caps, or fails to parse so the caller
+ * falls back to AI extraction.
  */
 function extractFromStructuredData(rawHtml: string, finalUrl: string): NormalizedRecipe | null {
-  const page = readPage(rawHtml);
-  if (page.recipes.length === 0) return null;
+  try {
+    const blocks = extractJsonLdBlocks(rawHtml);
+    if (!blocks || blocks.length === 0) return null;
+    if (!structuredBlocksWithinLimits(blocks)) return null;
 
-  const imported = importPage(page, finalUrl);
-  const index = imported.findIndex(isCompleteBlogImport);
-  if (index === -1) return null;
+    // Pass only the bounded JSON-LD blocks to readPage so parse5 never builds
+    // a DOM over up to 5 MB of untrusted page HTML.
+    const minimalHtml = blocks
+      .map((block) => `<script type="application/ld+json">${block}</script>`)
+      .join('\n');
+    const page = readPage(minimalHtml);
+    if (page.recipes.length === 0) return null;
 
-  const { recipe } = imported[index];
-  const imageUrls = recipe.image ? [recipe.image] : extractImageUrls(rawHtml, finalUrl);
+    const imported = importPage(page, finalUrl);
+    // Skip bare teaser stubs (neither ingredients nor steps), but never skip
+    // an incomplete or unreadable main recipe to pick a secondary one.
+    const index = imported.findIndex((entry) => !isEmptyRecipeStub(entry));
+    if (index === -1) return null;
 
-  return {
-    title: recipe.title,
-    summary: recipe.summary,
-    chefsnotes: '',
-    preptime: recipe.preptime,
-    cooktime: recipe.cooktime,
-    servings: recipe.servings,
-    ingredients: recipe.ingredients,
-    directions: recipe.directions,
-    tags: extractJsonLdTags(page.recipes[index]),
-    imageUrls
-  };
+    const chosen = imported[index];
+    if (!isCompleteBlogImport(chosen)) return null;
+
+    const { recipe } = chosen;
+    const fallbackImage = recipe.image ? null : extractOgImageUrl(rawHtml, finalUrl);
+    const imageUrls = recipe.image ? [recipe.image] : fallbackImage ? [fallbackImage] : [];
+
+    return {
+      title: recipe.title,
+      summary: recipe.summary,
+      chefsnotes: '',
+      preptime: recipe.preptime,
+      cooktime: recipe.cooktime,
+      servings: recipe.servings,
+      ingredients: recipe.ingredients,
+      directions: recipe.directions,
+      tags: extractJsonLdTags(page.recipes[index]),
+      imageUrls
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Collapse 3+ consecutive double quotes so untrusted text cannot close a `"""` fence. */
