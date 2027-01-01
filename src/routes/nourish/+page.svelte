@@ -205,14 +205,7 @@
     </button>
   {/if}
 
-  <!-- Member banner + disclaimer -->
-  {#if !hasMembership}
-    <div class="member-banner">
-      <LockIcon size={14} weight="fill" />
-      <span>Nourish is for <a href="/membership" class="banner-link">Zap Cooking members</a>.</span>
-      <a href="/membership" class="banner-cta">Unlock Cook+</a>
-    </div>
-  {/if}
+  <!-- Disclaimer -->
   <div class="page-footer">
     <p>Profiles are estimates based on ingredients. Not medical advice.</p>
   </div>
@@ -333,41 +326,6 @@
   .analyze-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
-  }
-
-  /* Member banner */
-  .member-banner {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.625rem 0.75rem;
-    border-radius: 0.5rem;
-    background: var(--color-input-bg);
-    border: 1px solid var(--color-input-border);
-    font-size: 0.75rem;
-    color: var(--color-text-secondary);
-  }
-  .banner-link {
-    color: var(--color-primary);
-    text-decoration: none;
-  }
-  .banner-link:hover {
-    text-decoration: underline;
-  }
-  .banner-cta {
-    margin-left: auto;
-    font-size: 0.75rem;
-    font-weight: 600;
-    color: var(--color-primary);
-    text-decoration: none;
-    padding: 0.25rem 0.625rem;
-    border-radius: 9999px;
-    border: 1px solid color-mix(in srgb, var(--color-primary) 30%, transparent);
-    transition: background 150ms;
-    white-space: nowrap;
-  }
-  .banner-cta:hover {
-    background: color-mix(in srgb, var(--color-primary) 10%, transparent);
   }
 
   /* Footer */
