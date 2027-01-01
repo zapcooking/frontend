@@ -22,6 +22,7 @@ vi.mock('$app/stores', async () => {
 vi.mock('$app/navigation', async () => {
   const { page } = await import('$app/stores');
   return {
+    afterNavigate: () => {},
     goto: vi.fn(async (path: string) => {
       net.sent.push({ to: 'address', what: decodeURIComponent(path) });
       const url = new URL(path, 'https://zap.cooking');
@@ -235,15 +236,15 @@ it('takes a key out of the address, and keeps the rest of it', async () => {
   expect(document.body.textContent).not.toMatch(/sec1/i);
 });
 
-it('offers no Advanced search button for a key', async () => {
+it('offers no results or Advanced search link for a key', async () => {
   const props = { placeholderString: 'Search', action: openTag, onSubmitQuery: openSearch };
   shown.push(new TagsSearchAutocomplete({ target: target(), props }));
   await type(input('input'), 'sourdough');
-  expect(document.body.textContent).toContain('Advanced search for “sourdough”');
+  expect(document.body.textContent).toContain('See all results for “sourdough”');
   await type(input('input'), `sourdough ${KEYS.nsec}`);
   input('input').dispatchEvent(new FocusEvent('focus'));
   await wait();
-  expect(document.body.textContent).not.toContain('Advanced search for');
+  expect(document.body.textContent).not.toMatch(/See all results|Advanced/);
 });
 
 it('runs no Advanced search while another field holds a key', async () => {
