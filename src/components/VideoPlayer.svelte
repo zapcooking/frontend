@@ -8,9 +8,9 @@
    * video rendering.
    *
    * With `feed` (/bites) it fills its box instead, has no browser controls,
-   * and plays only while `active` and after a tap on this clip. It says
-   * `unplayable` when no URL works, nothing has loaded in LOAD_TIMEOUT_MS after
-   * the tap, or the video is longer than a Bite.
+   * and plays only while `active`: after a tap on this clip, or by itself with
+   * `playOn`. It says `unplayable` when no URL works, nothing has loaded in
+   * LOAD_TIMEOUT_MS after it was to play, or the video is longer than a Bite.
    */
   import { createEventDispatcher, onDestroy, tick } from 'svelte';
   import { tooLong } from '$lib/bites/rules';
@@ -22,6 +22,8 @@
   export let feed = false;
   export let active = false;
   export let muted = true;
+  /** Start without a tap when the clip becomes `active`. */
+  export let playOn = false;
   /** Crop the picture to fill the box, instead of showing all of it. */
   export let crop = false;
 
@@ -29,12 +31,14 @@
   const dispatch = createEventDispatcher<{
     unplayable: void;
     mutedByBrowser: void;
+    tapped: void;
     size: { width: number; height: number };
   }>();
   let paused = true;
   /** Waiting for a tap: the first one, or another if the browser refused to play. */
   let blocked = false;
-  let tapped = false;
+  /** It may play: tapped, or started by `playOn`. */
+  let started = false;
   /** The viewer paused it. */
   let stopped = false;
   let loadTimer: ReturnType<typeof setTimeout> | undefined;
@@ -99,13 +103,17 @@
     if (!feed || !el) return;
     el.muted = quiet;
     if (!on) {
-      tapped = false;
-      stopped = false;
+      started = false;
+      // In another tab or app: what waited or was paused still does on return.
+      stopped = document.hidden && (stopped || blocked);
       clearTimeout(loadTimer);
       el.pause();
-    } else if (el.paused) {
-      if (!tapped) blocked = true;
-      else if (!stopped) void start();
+    } else {
+      if (playOn) started = true;
+      if (el.paused) {
+        if (!started) blocked = true;
+        else if (!stopped) void start();
+      }
     }
   }
   $: follow(videoEl, active, muted);
@@ -113,7 +121,8 @@
   function togglePlay(click: MouseEvent) {
     if (!videoEl || click.defaultPrevented) return;
     if (videoEl.paused) {
-      tapped = true;
+      started = true;
+      dispatch('tapped');
       void start();
     } else {
       stopped = true;
@@ -124,7 +133,7 @@
   function onMetadata() {
     clearTimeout(loadTimer);
     // Safari draws nothing for a video that hasn't played until it seeks.
-    if (feed && videoEl && !tapped && !meta?.poster) videoEl.currentTime = 0.1;
+    if (feed && videoEl && !started && !meta?.poster) videoEl.currentTime = 0.1;
     if (feed && videoEl?.videoWidth)
       dispatch('size', { width: videoEl.videoWidth, height: videoEl.videoHeight });
     if (feed && videoEl && Number.isFinite(videoEl.duration) && tooLong(videoEl.duration))

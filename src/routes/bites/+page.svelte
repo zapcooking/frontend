@@ -56,6 +56,8 @@
   let frame: DOMRectReadOnly | null = null;
   let scroller: HTMLElement | null = null;
   let muted = true;
+  /** The viewer tapped a clip since the page opened. */
+  let tapped = false;
   let online = true;
   let pageVisible = true;
   let reducedMotion = false;
@@ -75,6 +77,8 @@
         content: `${b.event.tags.find((t) => t[0] === 'title')?.[1] ?? ''}\n${b.event.content}`
       })
   );
+  /** One tap, then the next clips play by themselves. */
+  $: playOn = tapped && !reducedMotion;
   $: void show(wanted);
   $: if (feed && !state.loading && !state.done && shown.length - index < AHEAD) feed.more(AHEAD);
 
@@ -167,7 +171,6 @@
     online = navigator.onLine;
     reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     setBottomDockClaim('bites', true);
-    if ($userPublickey) void muteListStore.load();
     void hiddenListReady().then(() => {
       if (!gone && !feed) load();
     });
@@ -175,6 +178,10 @@
       replaceState('/bites', {});
       void openBiteComposer();
     }
+    // Also when someone signs in here.
+    return userPublickey.subscribe((pubkey) => {
+      if (pubkey) void muteListStore.load();
+    });
   });
   // A clip hidden for everyone goes, and one brought back returns.
   const unhook = hiddenListChanges.subscribe(() => feed?.recheck());
@@ -238,6 +245,8 @@
           active={i === index && pageVisible}
           load={i === index || i === index + 1}
           {muted}
+          {playOn}
+          on:tapped={() => (tapped = true)}
           on:unplayable={() => drop(bite)}
           on:mutedByBrowser={() => (muted = true)}
           on:sound={() => (muted = !muted)}
