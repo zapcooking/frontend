@@ -194,7 +194,104 @@ function extractOgImageUrl(html: string, baseUrl: string): string | null {
   return null;
 }
 
-function extractImageUrls(html: string, baseUrl: string): string[] {
+const IMG_EXT_RE = /\.(jpg|jpeg|png|webp|gif)/i;
+
+function isWhitespaceCode(ch: number): boolean {
+  if (ch <= 32) {
+    return ch === 32 || (ch >= 9 && ch <= 13);
+  }
+  if (ch < 0x00a0) return false;
+  return (
+    ch === 0x00a0 ||
+    ch === 0x1680 ||
+    (ch >= 0x2000 && ch <= 0x200a) ||
+    ch === 0x2028 ||
+    ch === 0x2029 ||
+    ch === 0x202f ||
+    ch === 0x205f ||
+    ch === 0x3000 ||
+    ch === 0xfeff
+  );
+}
+
+function findNextQuote(html: string, start: number): number {
+  const len = html.length;
+  for (let i = start; i < len; i++) {
+    const ch = html.charCodeAt(i);
+    if (ch === 34 || ch === 39) return i;
+  }
+  return -1;
+}
+
+/**
+ * Find the last quoted `src="..."` or `src='...'` value starting inside
+ * `[start, firstGt)` of an `<img ...>` tag, allowing `>` inside the quoted value.
+ */
+function extractLastImgMatch(
+  html: string,
+  start: number,
+  firstGt: number
+): { src: string; matchEnd: number; noMoreMatches: boolean } | null {
+  let bestSrcStart = -1;
+  let bestSrcEnd = -1;
+  let bestMatchEnd = -1;
+  let noMoreMatches = false;
+
+  for (let p = start; p + 4 < firstGt; p++) {
+    const c0 = html.charCodeAt(p);
+    if (c0 !== 115 && c0 !== 83) continue; // s / S
+    const c1 = html.charCodeAt(p + 1);
+    if (c1 !== 114 && c1 !== 82) continue; // r / R
+    const c2 = html.charCodeAt(p + 2);
+    if (c2 !== 99 && c2 !== 67) continue; // c / C
+    if (html.charCodeAt(p + 3) !== 61) continue; // =
+
+    const quote = html.charCodeAt(p + 4);
+    if (quote !== 34 && quote !== 39) continue; // " or '
+
+    const vStart = p + 5;
+    const vEnd = findNextQuote(html, vStart);
+    if (vEnd === -1) {
+      noMoreMatches = true;
+      break;
+    }
+
+    if (vEnd >= firstGt) {
+      if (vEnd > vStart) {
+        const endGt = html.indexOf('>', vEnd + 1);
+        if (endGt !== -1) {
+          bestSrcStart = vStart;
+          bestSrcEnd = vEnd;
+          bestMatchEnd = endGt;
+        } else {
+          noMoreMatches = true;
+        }
+      }
+      break;
+    }
+
+    if (vEnd > vStart) {
+      bestSrcStart = vStart;
+      bestSrcEnd = vEnd;
+      bestMatchEnd = firstGt;
+    }
+
+    const nextP = Math.max(p + 5, vEnd - 4);
+    p = nextP - 1;
+  }
+
+  if (bestSrcStart === -1) {
+    return noMoreMatches ? { src: '', matchEnd: -1, noMoreMatches: true } : null;
+  }
+  return {
+    src: html.slice(bestSrcStart, bestSrcEnd),
+    matchEnd: bestMatchEnd,
+    noMoreMatches
+  };
+}
+
+/** Read candidate image URLs from page markup in one pass per source. */
+export function extractImageUrls(html: string, baseUrl: string): string[] {
   const imageUrls: string[] = [];
 
   try {
@@ -203,35 +300,67 @@ function extractImageUrls(html: string, baseUrl: string): string[] {
     return imageUrls;
   }
 
-  const imgRegex = /<img[^>]+src=["']([^"']+)["'][^>]*>/gi;
-  let match;
-  while ((match = imgRegex.exec(html)) !== null) {
-    const rawSrc = match[1];
-    if (
-      rawSrc.includes('1x1') ||
-      rawSrc.includes('pixel') ||
-      rawSrc.includes('spacer') ||
-      rawSrc.includes('icon')
-    ) {
+  const seenRawSrc = new Set<string>();
+  const seenResolved = new Set<string>();
+  const imgStartRe = /<img/gi;
+  let match: RegExpExecArray | null;
+  while ((match = imgStartRe.exec(html)) !== null) {
+    const imgIdx = match.index;
+    const firstGt = html.indexOf('>', imgIdx + 4);
+    if (firstGt === -1) break;
+
+    const found = extractLastImgMatch(html, imgIdx + 5, firstGt);
+    if (!found) {
+      imgStartRe.lastIndex = firstGt + 1;
+      continue;
+    }
+    if (found.matchEnd === -1) {
+      if (found.noMoreMatches) break;
+      imgStartRe.lastIndex = firstGt + 1;
       continue;
     }
 
-    const resolved = resolveHttpUrl(rawSrc, baseUrl);
-    if (resolved && (resolved.match(/\.(jpg|jpeg|png|webp|gif)/i) || resolved.includes('image'))) {
-      imageUrls.push(resolved);
+    imgStartRe.lastIndex = found.matchEnd + 1;
+    const rawSrc = found.src;
+    if (!seenRawSrc.has(rawSrc)) {
+      seenRawSrc.add(rawSrc);
+      if (
+        !rawSrc.includes('1x1') &&
+        !rawSrc.includes('pixel') &&
+        !rawSrc.includes('spacer') &&
+        !rawSrc.includes('icon')
+      ) {
+        const resolved = resolveHttpUrl(rawSrc, baseUrl);
+        if (
+          resolved &&
+          !seenResolved.has(resolved) &&
+          (IMG_EXT_RE.test(resolved) || resolved.includes('image'))
+        ) {
+          seenResolved.add(resolved);
+          imageUrls.push(resolved);
+        }
+      }
     }
+
+    if (found.noMoreMatches) break;
   }
 
   const ogImage = extractOgImageUrl(html, baseUrl);
-  if (ogImage && !imageUrls.includes(ogImage)) imageUrls.unshift(ogImage);
+  if (ogImage && !seenResolved.has(ogImage)) {
+    seenResolved.add(ogImage);
+    imageUrls.unshift(ogImage);
+  }
 
   const schemaImageMatch = html.match(/"image"\s*:\s*"([^"]+)"/);
   if (schemaImageMatch && schemaImageMatch[1]) {
     const schemaImage = resolveHttpUrl(schemaImageMatch[1], baseUrl);
-    if (schemaImage && !imageUrls.includes(schemaImage)) imageUrls.unshift(schemaImage);
+    if (schemaImage && !seenResolved.has(schemaImage)) {
+      seenResolved.add(schemaImage);
+      imageUrls.unshift(schemaImage);
+    }
   }
 
-  return [...new Set(imageUrls)].slice(0, 5);
+  return imageUrls.slice(0, 5);
 }
 
 const MAX_REDIRECTS = 5;
@@ -425,14 +554,105 @@ async function readResponseBody(
   };
 }
 
-function stripHtmlToText(html: string): string {
-  return html
-    .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .substring(0, MAX_PROMPT_CONTENT_CHARS);
+/** Remove matched `<tag ...>...</tag>` blocks in one forward pass. */
+function stripTagBlock(
+  html: string,
+  openRe: RegExp,
+  openLen: number,
+  closeRe: RegExp
+): string {
+  openRe.lastIndex = 0;
+  let match = openRe.exec(html);
+  if (!match) return html;
+
+  const parts: string[] = [];
+  let cursor = 0;
+
+  while (match) {
+    const gt = html.indexOf('>', match.index + openLen);
+    if (gt === -1) break;
+
+    closeRe.lastIndex = gt + 1;
+    const closeMatch = closeRe.exec(html);
+    if (!closeMatch) break;
+
+    if (match.index > cursor) {
+      parts.push(html.slice(cursor, match.index));
+    }
+    cursor = closeMatch.index + closeMatch[0].length;
+    openRe.lastIndex = cursor;
+    match = openRe.exec(html);
+  }
+
+  if (cursor === 0) return html;
+  if (cursor < html.length) parts.push(html.slice(cursor));
+  return parts.join('');
+}
+
+/** Read visible text from HTML, dropping script blocks, style blocks, and remaining tags in order. */
+export function stripHtmlToText(html: string): string {
+  const withoutScripts = stripTagBlock(html, /<script/gi, 7, /<\/script>/gi);
+  const withoutStyles = stripTagBlock(withoutScripts, /<style/gi, 6, /<\/style>/gi);
+
+  const len = withoutStyles.length;
+  const parts: string[] = [];
+  let outLen = 0;
+  let pendingSpace = false;
+  let noMoreGt = false;
+
+  let i = 0;
+  while (i < len && outLen < MAX_PROMPT_CONTENT_CHARS) {
+    const ch = withoutStyles.charCodeAt(i);
+
+    if (ch === 60 && !noMoreGt) {
+      const nextCh = i + 1 < len ? withoutStyles.charCodeAt(i + 1) : -1;
+      if (nextCh !== 62) {
+        const gt = withoutStyles.indexOf('>', i + 1);
+        if (gt === -1) {
+          noMoreGt = true;
+        } else {
+          if (outLen > 0) pendingSpace = true;
+          i = gt + 1;
+          continue;
+        }
+      }
+    }
+
+    if (isWhitespaceCode(ch)) {
+      if (outLen > 0) pendingSpace = true;
+      i++;
+      while (i < len && isWhitespaceCode(withoutStyles.charCodeAt(i))) i++;
+      continue;
+    }
+
+    const runStart = i;
+    i++;
+    while (i < len) {
+      const c = withoutStyles.charCodeAt(i);
+      if ((c === 60 && !noMoreGt) || isWhitespaceCode(c)) break;
+      i++;
+    }
+
+    if (pendingSpace) {
+      parts.push(' ');
+      outLen++;
+      pendingSpace = false;
+      if (outLen >= MAX_PROMPT_CONTENT_CHARS) break;
+    }
+
+    const remaining = MAX_PROMPT_CONTENT_CHARS - outLen;
+    const runLen = i - runStart;
+    if (runLen <= remaining) {
+      parts.push(withoutStyles.slice(runStart, i));
+      outLen += runLen;
+    } else {
+      parts.push(withoutStyles.slice(runStart, runStart + remaining));
+      outLen = MAX_PROMPT_CONTENT_CHARS;
+      break;
+    }
+  }
+
+  return parts.join('');
 }
 
 function extractJsonLdTags(node: Record<string, unknown> | undefined): string[] {
