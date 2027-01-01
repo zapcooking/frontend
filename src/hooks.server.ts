@@ -11,6 +11,9 @@ import {
   resolveReadsOgMeta,
   matchProfileOgRoute,
   resolveProfileOgMeta,
+  matchFriendOgRoute,
+  resolveFriendOgMeta,
+  FALLBACK_FRIEND_OG,
   buildOgTagBlock,
   shouldHideOg,
   createOgPageTransformer,
@@ -154,8 +157,9 @@ async function resolveOgTagBlock(
     const reads = recipe || note ? null : matchReadsOgRoute(path);
     const live = recipe || note || reads ? null : matchLiveOgRoute(path);
     const profile = recipe || note || reads || live ? null : matchProfileOgRoute(path);
+    const friend = recipe || note || reads || live || profile ? null : matchFriendOgRoute(path);
 
-    if (!recipe && !note && !reads && !live && !profile) {
+    if (!recipe && !note && !reads && !live && !profile && !friend) {
       return null;
     }
 
@@ -212,6 +216,14 @@ async function resolveOgTagBlock(
         canonicalUrl: `${origin}/live/s/${live.id}`,
         cacheable: meta.pageTitle !== FALLBACK_LIVE_OG.pageTitle,
         ttlSeconds: LIVE_OG_TTL_SECONDS
+      };
+    } else if (friend) {
+      const meta = await resolveFriendOgMeta(friend.slug);
+      resolved = {
+        meta,
+        canonicalUrl: `${origin}/with/${friend.slug}`,
+        cacheable: meta !== FALLBACK_FRIEND_OG,
+        ttlSeconds: DEFAULT_OG_TTL_SECONDS
       };
     } else {
       const meta = await resolveProfileOgMeta(profile!.slug);

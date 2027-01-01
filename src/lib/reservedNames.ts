@@ -15,7 +15,7 @@ const SITE_NAMES = [
   'market', 'membership', 'memories', 'mesh', 'messages', 'models', 'notifications', 'nourish',
   'onboarding', 'pack', 'packs', 'pantry', 'polls', 'pow', 'premium', 'privacy', 'reads',
   'recent', 'recipe', 'recipes', 'search', 'settings', 'souschef', 'sponsors', 'support', 'tag',
-  'tags', 'terms', 'themes', 'user', 'wallet', 'watch', 'zappy'
+  'tags', 'terms', 'themes', 'user', 'wallet', 'watch', 'with', 'zappy'
 ];
 
 /** Names that look official, or that other services expect to find. */
