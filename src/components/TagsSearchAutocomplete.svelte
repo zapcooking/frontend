@@ -200,6 +200,17 @@
     (peopleSettled ? MAX_PEOPLE - people.length : 0);
   $: emptyHeadings =
     Number(recipesSettled && !recipes.length) + Number(peopleSettled && !people.length);
+  // Only when every group is done. Posts may still match, so it promises
+  // nothing about the results page.
+  $: nothingToSuggest =
+    open &&
+    !!searchedFor &&
+    !noteId &&
+    recipesSettled &&
+    peopleSettled &&
+    !(recipes.length || tags.length || people.length)
+      ? `No suggestions for “${searchedFor}”`
+      : '';
 
   /** Adds below what is already shown; a full group is done. */
   function addRecipes(found: RecipeSearchResult[]) {
@@ -585,6 +596,11 @@
     <input type="submit" class="hidden" />
   </form>
 
+  {#if !isTagPicker}
+    <!-- Always there, so screen readers announce the text when it comes. -->
+    <div role="status" class="sr-only">{nothingToSuggest}</div>
+  {/if}
+
   {#if open && isTagPicker}
     <ul
       class="search-ac-list max-h-[320px] overflow-y-auto absolute top-full left-0 w-full bg-input border shadow-lg rounded-xl mt-1 z-[60]"
@@ -743,7 +759,11 @@
             class="spare"
             style="--rows: {emptyRows}; --headings: {emptyHeadings};"
             aria-hidden="true"
-          ></div>
+          >
+            {#if nothingToSuggest}
+              <p class="nothing">{nothingToSuggest}</p>
+            {/if}
+          </div>
         {/if}
       </div>
 
@@ -856,6 +876,13 @@
 
   .spare {
     height: calc(var(--rows) * var(--row) + var(--headings) * var(--heading));
+  }
+
+  .nothing {
+    padding: 0.75rem;
+    color: var(--color-caption);
+    font-size: 0.875rem;
+    overflow-wrap: anywhere;
   }
 
   .heading {

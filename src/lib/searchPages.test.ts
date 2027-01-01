@@ -73,10 +73,12 @@ vi.mock('$lib/nostr', async () => {
         ? net.posts
         : [];
     const finishes = net.relayFinishes;
+    // People come from Primal; the relay's own people search is never the slow part.
+    const delay = list.some((f) => f.kinds.includes(0)) ? 1 : net.relayDelay;
     return {
       on: (what: string, tell: (event?: unknown) => void) => {
-        if (what === 'event') setTimeout(() => answers.forEach((e) => tell(e)), net.relayDelay);
-        if (what === 'eose' && finishes) setTimeout(() => tell(), net.relayDelay + 1);
+        if (what === 'event') setTimeout(() => answers.forEach((e) => tell(e)), delay);
+        if (what === 'eose' && finishes) setTimeout(() => tell(), delay + 1);
       },
       stop: () => {}
     };
@@ -259,6 +261,45 @@ describe('suggestions', () => {
     await type('zzzz');
     expect(rows().map(text)).toEqual(['See all results for “zzzz” →', 'Advanced']);
     expect(text()).not.toMatch(/no results|searching/i);
+  });
+
+  it('says there are no suggestions, but only once every group is done', async () => {
+    const said = () => [text(document.querySelector('.nothing')), text(all('[role="status"]')[0])];
+    const line = 'No suggestions for “zzzz”';
+    net.relayDelay = 300;
+    net.primalDelay = 1200;
+    const status = all('[role="status"]')[0];
+    await type('zzzz', 1400);
+    expect(said()).toEqual(['', '']); // people are still coming
+    await wait(6000);
+    expect(said()).toEqual([line, line]);
+    expect(all('[role="status"]')[0]).toBe(status);
+
+    net.relayDelay = 1400;
+    net.primalDelay = 1;
+    await type('zzz', 1000);
+    expect(said()).toEqual(['', '']); // recipes are
+    await wait(6000);
+    expect(said()[0]).toBe('No suggestions for “zzz”');
+    await press('Escape');
+    expect(said()).toEqual(['', '']);
+  });
+
+  it('does not say so when something matches', async () => {
+    const nothing = () => document.querySelector('.nothing');
+    await type('mexi'); // only a tag
+    expect(text()).toContain('Mexican');
+    expect(nothing()).toBeNull();
+    net.recipes = [recipe(1, 'Zzq')];
+    await type('zzq');
+    expect(nothing()).toBeNull();
+    net.recipes = [];
+    net.profiles = [person(1, 'Xqz')];
+    await type('xqz');
+    expect(nothing()).toBeNull();
+    await type(nip19.noteEncode(key(8)));
+    expect(text()).toContain('View note');
+    expect(text()).not.toContain('No suggestions');
   });
 
   it('never moves a row that is on screen', async () => {
