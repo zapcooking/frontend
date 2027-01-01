@@ -625,6 +625,28 @@ describe('/souschef/cook/+page.svelte: swaps (Sous #5), tap-time Pantry (#6), li
     expect(get(cheffyAttachedRecipe)?.servings).toBe(6);
     expect(document.querySelector('[data-testid="cheffy-recipe-chip"]')).not.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+
+    // Case 4: Tap Ask Cheffy while signed out, close the recipe sign-in screen
+    // first, and then sign in via the page's own Sign in button -> Cheffy stays
+    // closed and no recipe is attached.
+    userPublickey.set('');
+    closeCheffy();
+    await tick();
+    document.querySelector<HTMLButtonElement>('[data-testid="cook-ask-cheffy"]')!.click();
+    await tick();
+    expect(get(cheffyOpen)).toBe(true);
+    expect(get(cheffyPendingSignInRecipe)?.a).toBe(PASTA_COORD);
+
+    document.querySelector<HTMLButtonElement>('button[aria-label="Close Cheffy"]')!.click();
+    await tick();
+    expect(get(cheffyOpen)).toBe(false);
+    expect(get(cheffyPendingSignInRecipe)).toBeNull();
+
+    userPublickey.set(MEMBER_PK);
+    await tick();
+    expect(get(cheffyOpen)).toBe(false);
+    expect(get(cheffyAttachedRecipe)).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('keeps focus inside Cheffy during and after sending so ArrowRight keeps the step and Escape closes Cheffy (Check 17)', async () => {
@@ -645,6 +667,11 @@ describe('/souschef/cook/+page.svelte: swaps (Sous #5), tap-time Pantry (#6), li
       expect(document.querySelector('[data-testid="cook-step-count"]')?.textContent).toBe('Step 2 of 3');
       document.querySelector<HTMLButtonElement>('[data-testid="cook-ask-cheffy"]')!.click();
       await tick();
+      // Wait for Cheffy's opening focus on .cheffy-dialog to settle before
+      // focusing the composer, then assert the composer actually holds focus
+      // when sending (so the test genuinely exercises the post-send focus fix).
+      await new Promise((r) => setTimeout(r, 20));
+      await tick();
 
       let resolveReply!: () => void;
       fetchMock.mockImplementationOnce(
@@ -660,6 +687,7 @@ describe('/souschef/cook/+page.svelte: swaps (Sous #5), tap-time Pantry (#6), li
 
       const box = document.querySelector<HTMLTextAreaElement>('#cheffy-composer-input')!;
       box.focus();
+      expect(document.activeElement).toBe(box);
       cheffyDraft.set('How do I know when it is ready?');
       await tick();
       box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
@@ -693,6 +721,31 @@ describe('/souschef/cook/+page.svelte: swaps (Sous #5), tap-time Pantry (#6), li
       await tick();
       expect(get(cheffyOpen)).toBe(false);
     }
+
+    // Modal Escape also works when focus has moved back to the page behind Cheffy.
+    document.body.innerHTML = '';
+    for (const c of mounted) c.$destroy();
+    mounted = [];
+    sessionStorage.clear();
+    setViewport(390, 844);
+    cheffyLoading.set(false);
+    startOverCheffy();
+    closeCheffy();
+    await mountCookPage({ signedIn: true });
+
+    document.querySelector<HTMLButtonElement>('[data-testid="cook-ask-cheffy"]')!.click();
+    await tick();
+    await new Promise((r) => setTimeout(r, 20));
+    await tick();
+    expect(get(cheffyOpen)).toBe(true);
+
+    const pageBtn = document.querySelector<HTMLButtonElement>('[data-testid="cook-next"]')!;
+    pageBtn.focus();
+    expect(document.activeElement).toBe(pageBtn);
+    expect(document.activeElement?.closest('.cheffy-dialog')).toBeNull();
+    pageBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await tick();
+    expect(get(cheffyOpen)).toBe(false);
   });
 });
 
