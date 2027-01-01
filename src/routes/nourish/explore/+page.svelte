@@ -141,7 +141,7 @@
   <!-- Header -->
   <div class="header">
     <div class="header-top">
-      <LeafIcon size={22} weight="fill" class="text-green-500" />
+      <LeafIcon size={22} weight="fill" class="nourish-accent-icon" />
       <h1 class="page-title">Nourish Explore</h1>
       <span class="beta-badge">Beta</span>
     </div>
@@ -188,7 +188,7 @@
   <!-- Content -->
   {#if loading}
     <div class="state-center">
-      <SpinnerIcon size={28} class="animate-spin text-green-500" />
+      <SpinnerIcon size={28} class="animate-spin nourish-accent-icon" />
       <p class="state-text">Finding analyzed recipes...</p>
     </div>
 
@@ -200,7 +200,7 @@
 
   {:else if recipes.length === 0}
     <div class="state-center">
-      <LeafIcon size={32} weight="light" class="text-green-500" style="opacity: 0.3;" />
+      <LeafIcon size={32} weight="light" class="nourish-accent-icon" style="opacity: 0.3;" />
       <p class="state-text">No analyzed recipes yet.</p>
       <p class="state-sub">Once recipes are analyzed with Nourish, they'll appear here ranked by their nutrition profile.</p>
       <a href="/nourish" class="state-link">Try Nourish</a>
@@ -254,6 +254,9 @@
     align-items: center;
     gap: 0.5rem;
   }
+  .explore-page :global(.nourish-accent-icon) {
+    color: var(--color-nourish);
+  }
   .page-title {
     font-size: 1.375rem;
     font-weight: 700;
@@ -267,8 +270,8 @@
     letter-spacing: 0.06em;
     padding: 0.125rem 0.375rem;
     border-radius: 0.25rem;
-    background: color-mix(in srgb, var(--color-primary) 12%, transparent);
-    color: var(--color-primary);
+    background: color-mix(in srgb, var(--color-nourish) 10%, transparent);
+    color: var(--color-nourish);
   }
   .page-subtitle {
     font-size: 0.875rem;
@@ -314,14 +317,19 @@
     transition: background 150ms, border-color 150ms, color 150ms;
   }
   .filter-chip:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--color-primary) 6%, transparent);
-    border-color: color-mix(in srgb, var(--color-primary) 20%, transparent);
+    background: color-mix(in srgb, var(--color-nourish) 8%, transparent);
+    border-color: color-mix(in srgb, var(--color-nourish) 25%, transparent);
   }
   .filter-chip.active {
-    background: color-mix(in srgb, var(--color-primary) 14%, transparent);
-    border-color: color-mix(in srgb, var(--color-primary) 40%, transparent);
-    color: var(--color-primary);
+    background: color-mix(in srgb, var(--color-nourish) 10%, transparent);
+    border-color: color-mix(in srgb, var(--color-nourish) 40%, transparent);
+    color: var(--color-nourish);
     font-weight: 600;
+  }
+  .filter-chip:focus-visible,
+  .sort-btn:focus-visible {
+    outline: 2px solid var(--color-nourish);
+    outline-offset: 2px;
   }
   .degrade-note {
     font-size: 0.8125rem;
@@ -372,13 +380,13 @@
     transition: background 150ms, border-color 150ms, color 150ms;
   }
   .sort-btn:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--color-primary) 6%, transparent);
-    border-color: color-mix(in srgb, var(--color-primary) 20%, transparent);
+    background: color-mix(in srgb, var(--color-nourish) 8%, transparent);
+    border-color: color-mix(in srgb, var(--color-nourish) 25%, transparent);
   }
   .sort-btn.active {
-    background: color-mix(in srgb, var(--color-primary) 10%, transparent);
-    border-color: color-mix(in srgb, var(--color-primary) 30%, transparent);
-    color: var(--color-primary);
+    background: color-mix(in srgb, var(--color-nourish) 10%, transparent);
+    border-color: color-mix(in srgb, var(--color-nourish) 35%, transparent);
+    color: var(--color-nourish);
     font-weight: 600;
   }
   .sort-btn:disabled {

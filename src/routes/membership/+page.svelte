@@ -38,7 +38,7 @@
   import CheffyAvatar from '../../components/CheffyAvatar.svelte';
   import MembersPage from './MembersPage.svelte';
   import PlanPicker from './PlanPicker.svelte';
-  import MagicWandIcon from 'phosphor-svelte/lib/MagicWand';
+  import CookingPotIcon from 'phosphor-svelte/lib/CookingPot';
   import LeafIcon from 'phosphor-svelte/lib/Leaf';
   import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRight';
   import IdentificationBadgeIcon from 'phosphor-svelte/lib/IdentificationBadge';
@@ -457,7 +457,7 @@
           >
             <span class="tool-strip-mark" aria-hidden="true">
               {#if tool.key === 'souschef'}
-                <MagicWandIcon size={18} weight="fill" />
+                <CookingPotIcon size={18} weight="fill" />
               {:else if tool.key === 'nourish'}
                 <LeafIcon size={18} weight="fill" />
               {:else}
@@ -487,7 +487,7 @@
           <div class="product-copy">
             <p class="tool-name">
               {#if tool.key === 'souschef'}
-                <MagicWandIcon size={14} weight="fill" />
+                <CookingPotIcon size={14} weight="fill" />
               {:else if tool.key === 'nourish'}
                 <LeafIcon size={14} weight="fill" />
               {:else}
@@ -1165,11 +1165,11 @@
   }
 
   .tool-strip-souschef {
-    --tool-accent: #a855f7;
+    --tool-accent: var(--color-primary);
   }
 
   .tool-strip-nourish {
-    --tool-accent: #22c55e;
+    --tool-accent: var(--color-nourish);
   }
 
   .tool-strip-mark {
@@ -1269,11 +1269,11 @@
   }
 
   .tool-souschef {
-    --tool-accent: #a855f7;
+    --tool-accent: var(--color-primary);
   }
 
   .tool-nourish {
-    --tool-accent: #22c55e;
+    --tool-accent: var(--color-nourish);
   }
 
   .product-copy {
@@ -1357,9 +1357,8 @@
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
   }
 
-  /* Sous Chef — mirrors the /souschef unified input (purple-scoped there). */
+  /* Sous Chef — mirrors the /souschef unified input. */
   .souschef-shot {
-    --color-primary: #a855f7;
     padding: 1rem;
     display: flex;
     flex-direction: column;
@@ -1455,8 +1454,8 @@
     font-weight: 500;
     padding: 0.25rem 0.55rem;
     border-radius: 9999px;
-    background: rgba(34, 197, 94, 0.1);
-    color: var(--color-success);
+    background: color-mix(in srgb, var(--color-nourish) 10%, transparent);
+    color: var(--color-nourish);
     white-space: nowrap;
   }
 

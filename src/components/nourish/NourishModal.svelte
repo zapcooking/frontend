@@ -640,9 +640,9 @@
 	/* ── Updated pill (24h post-admin-rescore) ── */
 	.updated-pill {
 		@apply inline-flex items-center gap-1 self-start px-2 py-0.5 rounded-full text-xs font-medium mb-2;
-		color: #22c55e;
-		background: rgba(34, 197, 94, 0.1);
-		border: 1px solid rgba(34, 197, 94, 0.2);
+		color: var(--color-nourish);
+		background: color-mix(in srgb, var(--color-nourish) 10%, transparent);
+		border: 1px solid color-mix(in srgb, var(--color-nourish) 22%, transparent);
 	}
 
 	/* ── Loading / Error ── */

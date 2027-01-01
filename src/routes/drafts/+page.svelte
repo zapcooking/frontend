@@ -931,8 +931,8 @@
 	}
 
 	.kind-badge.kind-poll {
-		color: #9333ea;
-		border-color: color-mix(in srgb, #9333ea 35%, transparent);
+		color: var(--color-warning);
+		border-color: color-mix(in srgb, var(--color-warning) 35%, transparent);
 	}
 
 	.kind-badge.kind-reply {
