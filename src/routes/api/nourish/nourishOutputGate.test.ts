@@ -5,6 +5,7 @@
  * output can't reach the publisher via /api/nourish or admin rescore.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { finalizeEvent } from 'nostr-tools';
 import { hasValidCoreScores, CORE_NOURISH_DIMENSIONS } from '$lib/nourish/scoreSheet';
 import { runScoringPipeline } from '$lib/nourish/scoringEngine.server';
 import { createAiClient } from '$lib/server/ai';
@@ -70,8 +71,42 @@ function aiReturning(text: string) {
 }
 const INPUT = { title: 'Stew', ingredients: ['1 cup beans'], tags: [], servings: '2' };
 
+const AUTHOR_SK = Uint8Array.from({ length: 32 }, (_, i) => i + 17);
+const SIGNED_RECIPE = finalizeEvent(
+  {
+    kind: 30023,
+    created_at: 1700000100,
+    tags: [
+      ['d', 'stew'],
+      ['title', 'Stew']
+    ],
+    content: '## Details\n- 🍽️ Servings: 2\n\n## Ingredients\n- 1 cup beans\n\n## Directions\n1. Simmer.'
+  },
+  AUTHOR_SK
+);
+
+class EmptyRelaySocket {
+  static readonly OPEN = 1;
+  readyState = 1;
+  onopen: (() => void) | null = null;
+  onmessage: ((msg: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  constructor() {
+    queueMicrotask(() => this.onopen?.());
+  }
+  send(raw: string) {
+    const [type, subId] = JSON.parse(raw);
+    if (type === 'REQ') {
+      queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(['EOSE', subId]) }));
+    }
+  }
+  close() {}
+}
+
 beforeEach(() => {
   for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => {});
+  vi.stubGlobal('WebSocket', EmptyRelaySocket);
   mocks.verifyNip98.mockReset().mockResolvedValue({ ok: true, pubkey: MARK.pubkey });
   mocks.checkMembership.mockReset().mockResolvedValue({ state: 'active', found: true });
   mocks.publishNourishEvent.mockReset().mockResolvedValue(true);
@@ -115,12 +150,13 @@ const stubModel = (value: unknown) =>
   vi.stubGlobal('fetch', vi.fn(providerFetch('success', JSON.stringify(value))));
 
 const scoreBody = {
-  eventId: HEX('e'),
+  eventId: SIGNED_RECIPE.id,
+  recipeEvent: SIGNED_RECIPE,
   title: 'Stew',
   ingredients: ['1 cup beans'],
   tags: [],
   servings: '2',
-  recipePubkey: HEX('a'),
+  recipePubkey: SIGNED_RECIPE.pubkey,
   recipeDTag: 'stew',
   contentHash: HEX('c')
 };

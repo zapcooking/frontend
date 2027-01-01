@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { finalizeEvent } from 'nostr-tools';
 import { env as publicEnv } from '$env/dynamic/public';
 import { CORE_NOURISH_DIMENSIONS } from '$lib/nourish/scoreSheet';
 import { MARK, memberEnv } from '$lib/server/ai/eval/featureCases';
@@ -39,13 +40,47 @@ const sheet = (() => {
   };
 })();
 
+const AUTHOR_SK = Uint8Array.from({ length: 32 }, (_, i) => i + 23);
+const SIGNED_RECIPE = finalizeEvent(
+  {
+    kind: 30023,
+    created_at: 1700000100,
+    tags: [
+      ['d', 'synthetic-stew'],
+      ['title', 'Synthetic Stew']
+    ],
+    content: '## Details\n- 🍽️ Servings: 4\n\n## Ingredients\n- 1 cup lentils\n- 1 onion\n\n## Directions\n1. Simmer.'
+  },
+  AUTHOR_SK
+);
+
+class EmptyRelaySocket {
+  static readonly OPEN = 1;
+  readyState = 1;
+  onopen: (() => void) | null = null;
+  onmessage: ((msg: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  constructor() {
+    queueMicrotask(() => this.onopen?.());
+  }
+  send(raw: string) {
+    const [type, subId] = JSON.parse(raw);
+    if (type === 'REQ') {
+      queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(['EOSE', subId]) }));
+    }
+  }
+  close() {}
+}
+
 const scoreBody = {
-  eventId: HEX('e'),
+  eventId: SIGNED_RECIPE.id,
+  recipeEvent: SIGNED_RECIPE,
   title: 'Synthetic Stew',
   ingredients: ['1 cup lentils', '1 onion'],
   tags: [],
   servings: '4',
-  recipePubkey: HEX('a'),
+  recipePubkey: SIGNED_RECIPE.pubkey,
   recipeDTag: 'synthetic-stew',
   contentHash: HEX('c')
 };
@@ -91,6 +126,7 @@ beforeEach(() => {
   mocks.verifyNip98.mockReset().mockResolvedValue({ ok: true, pubkey: MARK.pubkey });
   mocks.checkMembership.mockReset().mockResolvedValue({ state: 'active', found: true });
   mocks.publishNourishEvent.mockReset().mockResolvedValue(true);
+  vi.stubGlobal('WebSocket', EmptyRelaySocket);
   vi.stubGlobal(
     'fetch',
     vi.fn(async (_url: unknown, init?: RequestInit) => {
