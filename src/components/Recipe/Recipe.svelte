@@ -73,8 +73,20 @@
   import { nip19 } from 'nostr-tools';
   import Modal from '../Modal.svelte';
   import AuthorProfile from '../AuthorProfile.svelte';
-  import { RECIPE_TAGS } from '$lib/consts';
+  import { RECIPE_TAGS, isHiddenRecipeCoordinate } from '$lib/consts';
   import { formatCoordinate } from '$lib/coordinate';
+  import { isPantryOnly } from '$lib/pantryPosts';
+  import { askCheffyRecipeFlag } from '$lib/cheffyRecipeFlag';
+  import { buildRecipePageContext } from '$lib/cheffyRecipeContext';
+  import {
+    attachCheffyRecipe,
+    cheffyAttachedRecipe,
+    cheffyPendingSignInRecipe,
+    cheffyRecipeDocked,
+    detachCheffyRecipe,
+    syncCheffyRecipe
+  } from '$lib/stores/cheffyChat';
+  import CheffyIcon from '../icons/CheffyIcon.svelte';
   import { recipeCategories, recipePublishedAt, recipeSourceUrl } from '$lib/recipeAddress';
   import { onMount, onDestroy } from 'svelte';
   import RecipeEditDialog from '../RecipeEditDialog.svelte';
@@ -223,20 +235,79 @@
   // Check if current user owns this recipe
   $: isOwner = $userPublickey && $userPublickey === event.author.pubkey;
 
+  let ingredientScale = 1;
+
   // Check if this is an actual recipe (has recipe-related tags) vs a general longform article
   // Only recipes should show "Add to Grocery List"
   // Sous Chef cooking (flag off by default): public recipes with directions.
   $: canCookWithSousChef =
     !preview && $sousChefCookFlag && isActualRecipe && event.kind === 30023 && directionsPhases.length > 0;
 
+  $: recipeDTag = event?.replaceableDTag?.() || event?.tags?.find((t) => t[0] === 'd')?.[1] || '';
+  $: recipeCoord =
+    event && event.kind === 30023 && event.pubkey && recipeDTag
+      ? formatCoordinate({ kind: 30023, pubkey: event.pubkey.toLowerCase(), identifier: recipeDTag })
+      : '';
+  // Ask Cheffy: public kind-30023 recipes only (no drafts, previews, gated 35000,
+  // hidden coordinates, or Pantry-only recipes). Shown even without directions.
+  $: canAskCheffy = Boolean(
+    !preview &&
+      $askCheffyRecipeFlag &&
+      isActualRecipe &&
+      event?.kind === 30023 &&
+      recipeCoord &&
+      !covered &&
+      !isHiddenRecipeCoordinate(30023, event.pubkey, recipeDTag) &&
+      !isPantryOnly(event)
+  );
+
+  function buildCurrentRecipeCheffyContext(scale: number) {
+    if (!event || !recipeCoord) return null;
+    return buildRecipePageContext(
+      { title: recipeTitle, content: event.content || '' },
+      { a: recipeCoord, scale }
+    );
+  }
+
+  function askCheffyAboutRecipe() {
+    // Sous correction #6: re-check isPantryOnly right at tap time.
+    if (!canAskCheffy || !event || isPantryOnly(event)) return;
+    const contextInput = buildCurrentRecipeCheffyContext(ingredientScale);
+    if (!contextInput) return;
+    attachCheffyRecipe(contextInput, { surface: 'recipe', hasSwaps: false });
+  }
+
+  // Keep Cheffy synced live when the cook changes ingredient scaling on desktop,
+  // and never leave a previous recipe attached after navigating to a different one.
+  // Pass `ingredientScale` lexically here so Svelte 4 tracks scale changes.
+  $: if (browser && event && !preview) {
+    const currentScale = ingredientScale;
+    const attached = $cheffyAttachedRecipe;
+    const pending = $cheffyPendingSignInRecipe;
+    if (recipeCoord && (attached?.a === recipeCoord || pending?.a === recipeCoord)) {
+      if (!canAskCheffy || isPantryOnly(event)) {
+        detachCheffyRecipe();
+      } else {
+        const contextInput = buildCurrentRecipeCheffyContext(currentScale);
+        if (contextInput) {
+          syncCheffyRecipe(contextInput, { surface: 'recipe', hasSwaps: false });
+        }
+      }
+    } else if (attached && recipeCoord && attached.a !== recipeCoord) {
+      detachCheffyRecipe();
+    }
+  }
+
   function cookWithSousChef() {
     // The multiplier picked on the ingredient list, as Ingredients.svelte stores it.
-    let scale = 1;
-    try {
-      const n = parseFloat(localStorage.getItem(`recipe_ingredients_scale:${event.id}`) || '1');
-      if (Number.isFinite(n) && n > 0) scale = n;
-    } catch {
-      scale = 1;
+    let scale = ingredientScale;
+    if (scale === 1) {
+      try {
+        const n = parseFloat(localStorage.getItem(`recipe_ingredients_scale:${event.id}`) || '1');
+        if (Number.isFinite(n) && n > 0) scale = n;
+      } catch {
+        scale = 1;
+      }
     }
     const ctx = contextFromRecipePage({
       kind: event.kind,
@@ -835,7 +906,11 @@
 <!-- No mx-auto: the reading column is left-anchored at the same content
      margin as the feed on desktop (the layout's px-4/lg:pl-[26px]), which
      centering here used to break. -->
-<article class="max-w-[760px]" bind:this={articleEl}>
+<article
+  class="max-w-[760px]"
+  class:cheffy-recipe-docked={$cheffyRecipeDocked}
+  bind:this={articleEl}
+>
   {#if event}
     <div class="flex flex-col gap-6">
       <div class="flex flex-col gap-4">
@@ -1353,22 +1428,40 @@
 
       <!-- Ingredients with checkboxes — persisted per recipe so checks
            survive reloads while cooking -->
-      {#if canCookWithSousChef}
-        <div class="print:hidden">
-          <button
-            type="button"
-            class="inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-semibold bg-action text-on-action hover:bg-action-hover transition-colors"
-            on:click={cookWithSousChef}
-            data-testid="cook-with-souschef"
-          >
-            <CookingPotIcon size={18} />
-            Cook with Sous Chef
-          </button>
+      {#if canCookWithSousChef || canAskCheffy}
+        <div class="flex flex-wrap items-center gap-2.5 print:hidden">
+          {#if canCookWithSousChef}
+            <button
+              type="button"
+              class="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-full text-sm font-semibold bg-action text-on-action hover:bg-action-hover transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)]"
+              on:click={cookWithSousChef}
+              data-testid="cook-with-souschef"
+            >
+              <CookingPotIcon size={18} />
+              Cook with Sous Chef
+            </button>
+          {/if}
+          {#if canAskCheffy}
+            <button
+              type="button"
+              class="ask-cheffy-btn"
+              on:click={askCheffyAboutRecipe}
+              aria-label={`Ask Cheffy about ${recipeTitle}`}
+              data-testid="recipe-ask-cheffy"
+            >
+              <CheffyIcon size={18} mono />
+              <span>Ask Cheffy</span>
+            </button>
+          {/if}
         </div>
       {/if}
 
       {#if ingredients.length > 0}
-        <Ingredients parts={ingredients} recipeId={preview ? '' : event.id} />
+        <Ingredients
+          parts={ingredients}
+          recipeId={preview ? '' : event.id}
+          bind:scale={ingredientScale}
+        />
       {/if}
 
       <!-- Directions with checkboxes -->
@@ -1436,6 +1529,39 @@
 </article>
 
 <style>
+  .ask-cheffy-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 44px;
+    padding: 0 1rem;
+    border-radius: 9999px;
+    border: 1.5px solid var(--color-caption);
+    background-color: var(--color-bg-primary);
+    color: var(--color-text-primary);
+    font-size: 0.875rem;
+    font-weight: 600;
+    line-height: 1.2;
+    cursor: pointer;
+    transition: background-color 140ms ease;
+  }
+  .ask-cheffy-btn:hover {
+    background-color: var(--color-hover-bg);
+  }
+  .ask-cheffy-btn:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+
+  /* Check 13: shift/constrain the reading column on ≥1280px ONLY while
+     Cheffy is open with a recipe attached so Cheffy never covers text. */
+  @media (min-width: 1280px) {
+    article.cheffy-recipe-docked {
+      max-width: min(760px, calc(100% - 424px));
+    }
+  }
+
   /* Alt-description modal header kicker — quiet all-caps label instead
      of a page-level heading; the alt text itself is the content. Flex
      (block-level inside the h2) so the label escapes the h2's 18px

@@ -27,6 +27,7 @@
  */
 
 import MarkdownIt from 'markdown-it';
+import { nip19 } from 'nostr-tools';
 import { isHiddenRecipeCoordinate } from '$lib/consts';
 import { parseCoordinate } from '$lib/coordinate';
 import { scaleIngredientLine } from '$lib/ingredientScaling';
@@ -664,4 +665,90 @@ export function shouldLockDownCheffyAnswer(
   historyHasRecipeAnswer: boolean
 ): boolean {
   return hasAttachedRecipe || historyHasRecipeAnswer;
+}
+
+// ── UI copy & route helpers ──────────────────────────────────────
+
+/**
+ * Approved privacy disclosure shown directly under the recipe chip ONLY
+ * when the recipe will actually be sent with the next message. Leaves out
+ * "step" or "servings" when there are none to send.
+ */
+export function buildRecipePrivacyDisclosure(opts: {
+  hasStep: boolean;
+  hasServings: boolean;
+}): string {
+  if (opts.hasStep && opts.hasServings) {
+    return "When you send a message, this recipe's text, step and servings go with it to our AI provider, OpenAI.";
+  }
+  if (opts.hasStep) {
+    return "When you send a message, this recipe's text and step go with it to our AI provider, OpenAI.";
+  }
+  if (opts.hasServings) {
+    return "When you send a message, this recipe's text and servings go with it to our AI provider, OpenAI.";
+  }
+  return "When you send a message, this recipe's text goes with it to our AI provider, OpenAI.";
+}
+
+/**
+ * Second line of the recipe chip: "Step 4 of 9 · 6 servings", "Step 4 of 9",
+ * "6 servings", or "" when neither step nor servings exist.
+ */
+export function formatRecipeChipMeta(opts: {
+  activeStep?: number;
+  totalSteps?: number;
+  servings?: number;
+}): string {
+  const parts: string[] = [];
+  if (
+    typeof opts.activeStep === 'number' &&
+    typeof opts.totalSteps === 'number' &&
+    opts.activeStep >= 1 &&
+    opts.totalSteps >= 1
+  ) {
+    parts.push(`Step ${opts.activeStep} of ${opts.totalSteps}`);
+  }
+  if (typeof opts.servings === 'number' && Number.isFinite(opts.servings) && opts.servings > 0) {
+    const unit = opts.servings === 1 ? 'serving' : 'servings';
+    parts.push(`${opts.servings} ${unit}`);
+  }
+  return parts.join(' · ');
+}
+
+/**
+ * True when `url` is the recipe page or Sous Chef cooking page for the
+ * given normalized public kind-30023 coordinate (`30023:<pubkey>:<d-tag>`).
+ * Used to keep an attached recipe when moving between a recipe and its own
+ * cooking page, and drop it as soon as the cook leaves for another recipe
+ * or any other page.
+ */
+export function doesUrlMatchRecipeCoordinate(url: URL, coordinate: string): boolean {
+  const normalizedTarget = validateRecipeCoordinate(coordinate);
+  if (!normalizedTarget) return false;
+
+  const pathname = url.pathname.replace(/\/+$/, '') || '/';
+  if (pathname === '/souschef/cook') {
+    const param = url.searchParams.get('recipe');
+    return validateRecipeCoordinate(param) === normalizedTarget;
+  }
+
+  let slug: string | null = null;
+  if (pathname.startsWith('/recipe/')) {
+    slug = pathname.slice('/recipe/'.length);
+  } else if (pathname.startsWith('/r/')) {
+    slug = pathname.slice('/r/'.length);
+  }
+  if (!slug || slug.includes('/')) return false;
+
+  try {
+    const decodedSlug = decodeURIComponent(slug);
+    if (!decodedSlug.startsWith('naddr1')) return false;
+    const decoded = nip19.decode(decodedSlug);
+    if (decoded.type !== 'naddr') return false;
+    const data = decoded.data;
+    const coord = `${data.kind}:${data.pubkey}:${data.identifier}`;
+    return validateRecipeCoordinate(coord) === normalizedTarget;
+  } catch {
+    return false;
+  }
 }

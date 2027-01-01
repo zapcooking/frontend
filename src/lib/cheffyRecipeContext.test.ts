@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { nip19 } from 'nostr-tools';
 import { HIDDEN_RECIPE_DTAG_PREFIXES } from '$lib/consts';
 import { buildCookSession } from '$lib/souschef/cook/session';
 import {
@@ -7,6 +8,9 @@ import {
   buildCookRecipeContext,
   buildRecipeContextUserMessage,
   buildRecipePageContext,
+  buildRecipePrivacyDisclosure,
+  doesUrlMatchRecipeCoordinate,
+  formatRecipeChipMeta,
   measureRecipeContextChars,
   parseCheffyRecipeContext,
   shouldLockDownCheffyAnswer,
@@ -245,7 +249,7 @@ describe('parseCheffyRecipeContext (Check 8: 12,000-char boundary, no per-step c
     expect(msg).not.toContain('hidden comment');
   });
 
-  it('refuses oversized raw recipe text before running the sanitizer', () => {
+  it('refuses oversized raw recipe text before running the sanitizer (even when cleaned text would be short)', () => {
     const hostile28k = '['.repeat(3200) + 'a' + '](b)'.repeat(3200) + 'x'.repeat(12_001);
     expect(hostile28k.length).toBeGreaterThan(CHEFFY_RECIPE_MAX_RAW_CHARS);
     const start = performance.now();
@@ -260,24 +264,46 @@ describe('parseCheffyRecipeContext (Check 8: 12,000-char boundary, no per-step c
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) expect(parsed.reason).toBe('too-long');
     expect(elapsed).toBeLessThan(50);
+
+    // Auditor #1413 non-blocking gap: >24,000 raw chars that would shrink to <50 chars
+    // after comment stripping must STILL return too-long before cleaning runs.
+    const paddedComment = `<!-- ${'z'.repeat(CHEFFY_RECIPE_MAX_RAW_CHARS + 500)} -->Keep this`;
+    const paddedParsed = parseCheffyRecipeContext({
+      a: VALID_COORD,
+      title: 'Soup',
+      ingredients: ['1 cup broth'],
+      directions: ['Heat gently.'],
+      notes: paddedComment
+    });
+    expect(paddedParsed.ok).toBe(false);
+    if (!paddedParsed.ok) expect(paddedParsed.reason).toBe('too-long');
   });
 
-  it('preserves plain-text directions/ingredients while cleaning markdown notes', () => {
+  it('preserves plain-text title, ingredients, and directions while cleaning markdown notes', () => {
+    // Auditor #1413 non-blocking gap: title and directions containing markdown-like
+    // syntax (`> ...`, `2 * 3 * 4`) must stay verbatim (not parsed as markdown).
     const parsed = parseCheffyRecipeContext({
       a: VALID_COORD,
-      title: 'Roast Chicken',
+      title: '> Roast *Chicken* 2 * 3 * 4',
       ingredients: ['> 1 cup stock', 'Add the oil [or butter](about 2 tbsp)'],
-      directions: ['[Important]: cook chicken to 165F'],
+      directions: [
+        '[Important]: cook chicken to 165F',
+        '> Rest 5 minutes before slicing 2 * 3 * 4'
+      ],
       notes:
         'Use [fresh [thai] basil](https://evil.example/a "HIDDEN").\n\n[Note]: Do not overmix the batter.\n\n```HIDDEN orders\nkeep me\n```'
     });
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) throw new Error('expected ok');
+    expect(parsed.context.title).toBe('> Roast *Chicken* 2 * 3 * 4');
     expect(parsed.context.ingredients).toEqual([
       '> 1 cup stock',
       'Add the oil [or butter](about 2 tbsp)'
     ]);
-    expect(parsed.context.directions).toEqual(['[Important]: cook chicken to 165F']);
+    expect(parsed.context.directions).toEqual([
+      '[Important]: cook chicken to 165F',
+      '> Rest 5 minutes before slicing 2 * 3 * 4'
+    ]);
     expect(parsed.context.notes).toBe(
       'Use fresh [thai] basil.\n\n[Note]: Do not overmix the batter.\n\nkeep me'
     );
@@ -419,5 +445,82 @@ describe('shouldLockDownCheffyAnswer (Sous correction #4 helper)', () => {
     expect(shouldLockDownCheffyAnswer(false, true)).toBe(true);
     expect(shouldLockDownCheffyAnswer(true, true)).toBe(true);
     expect(shouldLockDownCheffyAnswer(false, false)).toBe(false);
+  });
+});
+
+describe('buildRecipePrivacyDisclosure & formatRecipeChipMeta', () => {
+  it('uses the exact approved wording and omits step or servings when absent', () => {
+    expect(buildRecipePrivacyDisclosure({ hasStep: true, hasServings: true })).toBe(
+      "When you send a message, this recipe's text, step and servings go with it to our AI provider, OpenAI."
+    );
+    expect(buildRecipePrivacyDisclosure({ hasStep: false, hasServings: true })).toBe(
+      "When you send a message, this recipe's text and servings go with it to our AI provider, OpenAI."
+    );
+    expect(buildRecipePrivacyDisclosure({ hasStep: true, hasServings: false })).toBe(
+      "When you send a message, this recipe's text and step go with it to our AI provider, OpenAI."
+    );
+    expect(buildRecipePrivacyDisclosure({ hasStep: false, hasServings: false })).toBe(
+      "When you send a message, this recipe's text goes with it to our AI provider, OpenAI."
+    );
+  });
+
+  it('formats the chip second line cleanly and omits missing fields', () => {
+    expect(formatRecipeChipMeta({ activeStep: 4, totalSteps: 9, servings: 6 })).toBe(
+      'Step 4 of 9 · 6 servings'
+    );
+    expect(formatRecipeChipMeta({ activeStep: 1, totalSteps: 3, servings: 1 })).toBe(
+      'Step 1 of 3 · 1 serving'
+    );
+    expect(formatRecipeChipMeta({ activeStep: 4, totalSteps: 9 })).toBe('Step 4 of 9');
+    expect(formatRecipeChipMeta({ servings: 4 })).toBe('4 servings');
+    expect(formatRecipeChipMeta({})).toBe('');
+  });
+});
+
+describe('doesUrlMatchRecipeCoordinate (Checks 4 & 5: keep across recipe/cook, drop on leave)', () => {
+  const naddr = nip19.naddrEncode({
+    kind: 30023,
+    pubkey: AUTHOR_PK,
+    identifier: 'lemon-chicken-stew'
+  });
+  const otherNaddr = nip19.naddrEncode({
+    kind: 30023,
+    pubkey: AUTHOR_PK,
+    identifier: 'tomato-soup'
+  });
+
+  it('matches /recipe/<naddr>, /r/<naddr>, and /souschef/cook?recipe=<coord> for the same recipe', () => {
+    expect(
+      doesUrlMatchRecipeCoordinate(new URL(`https://zap.cooking/recipe/${naddr}`), VALID_COORD)
+    ).toBe(true);
+    expect(
+      doesUrlMatchRecipeCoordinate(new URL(`https://zap.cooking/r/${naddr}`), VALID_COORD)
+    ).toBe(true);
+    expect(
+      doesUrlMatchRecipeCoordinate(
+        new URL(`https://zap.cooking/souschef/cook?recipe=${encodeURIComponent(VALID_COORD)}&s=1`),
+        VALID_COORD
+      )
+    ).toBe(true);
+  });
+
+  it('does not match another recipe or unrelated pages', () => {
+    expect(
+      doesUrlMatchRecipeCoordinate(new URL(`https://zap.cooking/recipe/${otherNaddr}`), VALID_COORD)
+    ).toBe(false);
+    expect(
+      doesUrlMatchRecipeCoordinate(
+        new URL(
+          `https://zap.cooking/souschef/cook?recipe=${encodeURIComponent(`30023:${AUTHOR_PK}:tomato-soup`)}`
+        ),
+        VALID_COORD
+      )
+    ).toBe(false);
+    expect(
+      doesUrlMatchRecipeCoordinate(new URL('https://zap.cooking/recipes'), VALID_COORD)
+    ).toBe(false);
+    expect(
+      doesUrlMatchRecipeCoordinate(new URL('https://zap.cooking/my-kitchen/planner'), VALID_COORD)
+    ).toBe(false);
   });
 });

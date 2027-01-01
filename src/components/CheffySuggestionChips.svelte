@@ -37,6 +37,19 @@
     { label: 'What went wrong?', prompt: 'What went wrong?', behavior: 'populate' }
   ];
 
+  // Recipe-attached starters: always 'populate' (never auto-send; Check 3).
+  export const RECIPE_STEP_STARTERS: CheffySuggestion[] = [
+    { label: 'Swap an ingredient', prompt: 'What can I substitute for ', behavior: 'populate' },
+    { label: 'Is it done?', prompt: 'How do I tell if this step is done?', behavior: 'populate' },
+    { label: 'Fix a problem', prompt: 'Something went wrong on this step: ', behavior: 'populate' }
+  ];
+
+  export const RECIPE_PAGE_STARTERS: CheffySuggestion[] = [
+    { label: 'Swap an ingredient', prompt: 'What can I substitute for ', behavior: 'populate' },
+    { label: 'Make it faster', prompt: 'How can I make this recipe faster?', behavior: 'populate' },
+    { label: 'What goes with it?', prompt: 'What goes well with this recipe?', behavior: 'populate' }
+  ];
+
   // Contextual follow-ups after a structured recipe (max four).
   export const CONTEXT_RECIPE: CheffySuggestion[] = [
     { label: 'Scale servings', prompt: 'Scale this recipe to serve ', behavior: 'populate' },
@@ -109,6 +122,7 @@
     const idx = chips.indexOf(document.activeElement as HTMLButtonElement);
     if (idx === -1) return;
     e.preventDefault();
+    e.stopPropagation();
     const next =
       e.key === 'ArrowRight' ? Math.min(idx + 1, chips.length - 1) : Math.max(idx - 1, 0);
     chips[next].focus();
@@ -197,11 +211,17 @@
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary) 50%, transparent);
   }
 
-  /* Contextual follow-ups sit a touch smaller and more secondary. */
+  /* Contextual follow-ups and 3-chip recipe starters sit a touch narrower
+     so all three fit cleanly inside the 400px desktop dock while keeping
+     a 44px touch target. */
+  .chip-scroller.compact {
+    gap: 6px;
+    padding: 2px 12px;
+  }
   .compact .chip {
-    min-height: 36px;
-    padding: 0 13px;
-    font-size: 0.82rem;
+    min-height: 44px;
+    padding: 0 8px;
+    font-size: 0.8125rem;
   }
 
   @media (prefers-reduced-motion: reduce) {
