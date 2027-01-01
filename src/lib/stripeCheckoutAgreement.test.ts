@@ -48,3 +48,12 @@ it('monthly: the box is required and names the monthly charge', async () => {
 it('promo codes still work', async () => {
   expect((await sent('annual')).allow_promotion_codes).toBe(true);
 });
+
+it('both plans take cards only', async () => {
+  for (const period of ['annual', 'monthly'] as const) {
+    create.mockClear();
+    const session = await sent(period);
+    expect(session.payment_method_types).toEqual(['card']);
+    expect(session.wallet_options).toEqual({ link: { display: 'never' } });
+  }
+});
