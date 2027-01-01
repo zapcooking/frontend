@@ -25,7 +25,7 @@
   <h1 class="text-3xl font-bold mb-8" style="color: var(--color-text-primary)">Privacy Policy</h1>
 
   <div class="flex flex-col gap-6 leading-relaxed" style="color: var(--color-text-primary)">
-    <p class="text-sm opacity-75">Last updated: December 30, 2026</p>
+    <p class="text-sm opacity-75">Last updated: January 1, 2027</p>
 
     <p>Zap Cooking LLC ("Zap Cooking," "we," "our," or "us") respects your privacy and is committed to transparency about how information is handled when you use our website, mobile applications, and related services (collectively, the "Service").</p>
 
@@ -208,7 +208,7 @@
 
     <p>Zap Cooking offers AI-assisted features including Cheffy, Sous Chef recipe extraction, note review, and Nourish scoring. They are optional. If you do not use them, none of your content is sent to OpenAI.</p>
 
-    <p><strong>What is sent.</strong> When you use one of these features, the content you submit — recipe text, a URL, an image, or your message to Cheffy — is transmitted to our servers and forwarded to OpenAI for processing. If you turn on "Use my cooking preferences", the saved preferences that apply to your Cheffy chat request are sent too. Plan with Cheffy has its own form, which fills in your saved servings and, for plans with only weeknight dinners, your saved time limit. Those are sent with your plan even if "Use my cooking preferences" is off, but you can change or clear them first. When "Use My Pantry" is on for a plan, the names of your pantry ingredients are sent too. Your dietary goal is sent only if you choose to share it. Your Nostr public key is associated with the request so we can apply your membership entitlement and credit balance.</p>
+    <p><strong>What is sent.</strong> When you use one of these features, the content you submit — recipe text, a URL, an image, or your message to Cheffy — is transmitted to our servers and forwarded to OpenAI for processing. If you use Ask Cheffy on a recipe, each message also sends that recipe's text, your servings and the step you're on, until you remove the recipe. If you turn on "Use my cooking preferences", the saved preferences that apply to your Cheffy chat request are sent too. Plan with Cheffy has its own form, which fills in your saved servings and, for plans with only weeknight dinners, your saved time limit. Those are sent with your plan even if "Use my cooking preferences" is off, but you can change or clear them first. When "Use My Pantry" is on for a plan, the names of your pantry ingredients are sent too. Your dietary goal is sent only if you choose to share it. Your Nostr public key is associated with the request so we can apply your membership entitlement and credit balance.</p>
 
     <p><strong>Nourish results are published publicly.</strong> When a recipe is scored, the resulting scores, suggested improvements, and ingredient signals are published to Nostr relays, including relays we do not operate. This is how Nourish scores appear across the network. Like anything published to Nostr, these results are public and permanent, and we cannot retract them from relays we do not control.</p>
 

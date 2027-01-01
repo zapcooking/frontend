@@ -137,8 +137,8 @@
     // "false" turns it off. Also makes free Cheffy replies longer.
     "PUBLIC_TASTE_TEST_ENABLED": "true",
     // Ask Cheffy about the recipe you're looking at (PLANS/ASK_CHEFFY_ABOUT_RECIPE_2027_01.md).
-    // Off in production; on for previews. Seth approves turning it on after review.
-    "PUBLIC_ASK_CHEFFY_RECIPE_ENABLED": "false",
+    // "false" turns it off.
+    "PUBLIC_ASK_CHEFFY_RECIPE_ENABLED": "true",
     // Cooks' public pages at /kitchen/<name> (docs/kitchen-page-contract.md). Also needs
     // the secret KITCHEN_PAGES_ACCOUNTS, the accounts that may have one, unless
     // KITCHEN_PAGES_ALL_MEMBERS is "true". Leave that off until a name keeps working
