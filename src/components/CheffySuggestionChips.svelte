@@ -211,11 +211,17 @@
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary) 50%, transparent);
   }
 
-  /* Contextual follow-ups sit a touch narrower while keeping a 44px touch target. */
+  /* Contextual follow-ups and 3-chip recipe starters sit a touch narrower
+     so all three fit cleanly inside the 400px desktop dock while keeping
+     a 44px touch target. */
+  .chip-scroller.compact {
+    gap: 6px;
+    padding: 2px 12px;
+  }
   .compact .chip {
     min-height: 44px;
-    padding: 0 13px;
-    font-size: 0.82rem;
+    padding: 0 11px;
+    font-size: 0.8125rem;
   }
 
   @media (prefers-reduced-motion: reduce) {

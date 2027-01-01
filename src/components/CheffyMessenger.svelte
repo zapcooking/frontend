@@ -179,7 +179,10 @@
   let isDesktop1024 = browser ? window.matchMedia('(min-width: 1024px)').matches : false;
   let isDesktop1280 = browser ? window.matchMedia('(min-width: 1280px)').matches : false;
   let viewportHeight = browser ? (window.visualViewport?.height ?? window.innerHeight) : 900;
-  $: isDockedDesktop = hasAttachedRecipe ? isDesktop1280 : isDesktop1024;
+  // Use the ≥1280px docked breakpoint both when a recipe is attached AND while
+  // awaiting same-page sign-in from a recipe/cooking step (Check 13).
+  $: hasRecipeLayout = hasAttachedRecipe || $cheffyPendingSignInRecipe !== null;
+  $: isDockedDesktop = hasRecipeLayout ? isDesktop1280 : isDesktop1024;
   $: isModal = !isDockedDesktop;
   $: isShortViewport = isModal && viewportHeight < 480;
 
@@ -206,9 +209,12 @@
     await tick();
     if (!composerEl) return;
     composerEl.style.height = 'auto';
-    // Check 14: below 480 px visible height, cap composer at 2 lines (~60 px).
-    const maxPx = isShortViewport ? 60 : 132;
-    composerEl.style.height = `${Math.min(composerEl.scrollHeight, maxPx)}px`;
+    // Check 14: below 480 px visible height, cap composer at 2 lines (~64 px).
+    const maxPx = isShortViewport ? 64 : 132;
+    const borderY = composerEl.offsetHeight - composerEl.clientHeight;
+    const naturalHeight = composerEl.scrollHeight + borderY;
+    composerEl.style.height = `${Math.min(naturalHeight, maxPx)}px`;
+    composerEl.style.overflowY = naturalHeight > maxPx ? 'auto' : 'hidden';
   }
   $: if (browser) {
     $cheffyDraft;
@@ -585,7 +591,7 @@
   <button
     type="button"
     class="cheffy-backdrop"
-    class:has-recipe={hasAttachedRecipe}
+    class:has-recipe={hasRecipeLayout}
     aria-label="Close Cheffy"
     tabindex="-1"
     on:click={() => closeCheffy()}
@@ -595,7 +601,7 @@
   <!-- The dialog handles Escape + Tab focus-trap; keydown here is correct. -->
   <div
     class="cheffy-dialog"
-    class:has-recipe={hasAttachedRecipe}
+    class:has-recipe={hasRecipeLayout}
     class:short-vh={isShortViewport}
     bind:this={dialogEl}
     role="dialog"
@@ -698,7 +704,7 @@
       <div class="cheffy-gate" data-testid={$cheffyPendingSignInRecipe ? 'cheffy-recipe-signin-gate' : 'cheffy-signin-gate'}>
         <CheffyAvatar size={72} expression="neutral" />
         {#if $cheffyPendingSignInRecipe}
-          <h2>Sign in to ask about this recipe</h2>
+          <h2>Sign in to ask about this recipe.</h2>
           <p>You get {CHEFFY_TRIAL_LIMIT} free messages with a free account.</p>
           <button
             type="button"
@@ -873,6 +879,7 @@
           <div class="in-list-starters" data-testid="cheffy-recipe-starters">
             <CheffySuggestionChips
               suggestions={recipeStarters}
+              compact
               ariaLabel="Questions to ask about this recipe"
               onSelect={handleSuggestion}
             />
@@ -942,6 +949,7 @@
           <div class="starter-row" data-testid="cheffy-recipe-starters">
             <CheffySuggestionChips
               suggestions={recipeStarters}
+              compact
               ariaLabel="Questions to ask about this recipe"
               onSelect={handleSuggestion}
             />
@@ -1045,7 +1053,13 @@
                     <strong class="recipe-chip-title">{attachedRecipe.title}</strong>
                   </p>
                   {#if recipeChipMeta || attachedRecipe.hasSwaps}
-                    <p class="recipe-chip-line2">
+                    <p
+                      class="recipe-chip-line2"
+                      class:has-swaps={attachedRecipe.hasSwaps}
+                      title={attachedRecipe.hasSwaps
+                        ? `${recipeChipMeta ? recipeChipMeta + ' · ' : ''}Your swaps aren't included.`
+                        : recipeChipMeta}
+                    >
                       {#if recipeChipMeta}<span>{recipeChipMeta}</span>{/if}
                       {#if recipeChipMeta && attachedRecipe.hasSwaps}<span aria-hidden="true"> · </span>{/if}
                       {#if attachedRecipe.hasSwaps}<span class="recipe-chip-swaps" data-testid="cheffy-recipe-swaps-note">Your swaps aren't included.</span>{/if}
@@ -1726,6 +1740,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .recipe-chip-line2.has-swaps {
+    white-space: normal;
+  }
+  .cheffy-dialog.short-vh .recipe-chip-line2.has-swaps {
+    white-space: nowrap;
+  }
   .recipe-chip-swaps {
     color: var(--color-warning);
     font-weight: 500;
@@ -1804,7 +1824,7 @@
     line-height: 1.2;
   }
   .cheffy-dialog.short-vh .composer-input {
-    max-height: 60px;
+    max-height: 64px;
   }
   .scan-error {
     margin: 0 0 8px;
@@ -1895,7 +1915,7 @@
     min-width: 0;
     min-height: 44px;
     max-height: 132px;
-    padding: 11px 14px;
+    padding: 10px 14px;
     border-radius: 18px;
     border: 1px solid var(--color-input-border);
     background-color: var(--color-input-bg);
@@ -1903,7 +1923,7 @@
     font-size: 16px; /* ≥16px stops iOS zoom-on-focus */
     line-height: 1.35;
     resize: none;
-    overflow-y: auto;
+    overflow-y: hidden;
   }
   .composer-input:focus {
     outline: none;

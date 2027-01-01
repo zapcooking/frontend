@@ -530,8 +530,12 @@ describe('/souschef/cook/+page.svelte: swaps (Sous #5), tap-time Pantry (#6), li
     await tick();
     expect(get(cheffyAttachedRecipe)).toBeNull();
     expect(get(cheffyPendingSignInRecipe)?.a).toBe(PASTA_COORD);
+    expect(document.querySelector('.cheffy-dialog')?.classList.contains('has-recipe')).toBe(true);
+    expect(
+      document.querySelector('[data-testid="souschef-cook"]')?.classList.contains('cheffy-recipe-docked')
+    ).toBe(true);
     const gate = document.querySelector('[data-testid="cheffy-recipe-signin-gate"]')!;
-    expect(gate.textContent).toContain('Sign in to ask about this recipe');
+    expect(gate.textContent).toContain('Sign in to ask about this recipe.');
     expect(gate.textContent).toContain('You get 3 free messages with a free account.');
     expect(gate.textContent).not.toContain("We'll bring you back here.");
 

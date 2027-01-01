@@ -161,12 +161,13 @@ export const cheffyAttachedRecipe = writable<CheffyAttachedRecipe | null>(null);
  */
 export const cheffyPendingSignInRecipe = writable<PendingRecipeSignIn | null>(null);
 /**
- * True while Cheffy is open with an attached recipe (used by the recipe and
- * cooking pages to reserve right clearance at ≥1280px only).
+ * True while Cheffy is open from a recipe or cooking step (attached or awaiting
+ * same-page sign-in), used by the recipe and cooking pages to reserve right
+ * clearance at ≥1280px only.
  */
 export const cheffyRecipeDocked = derived(
-  [cheffyOpen, cheffyAttachedRecipe],
-  ([$open, $recipe]) => $open && $recipe !== null
+  [cheffyOpen, cheffyAttachedRecipe, cheffyPendingSignInRecipe],
+  ([$open, $recipe, $pending]) => $open && ($recipe !== null || $pending !== null)
 );
 
 function normPubkey(pk: string | null | undefined): string {
