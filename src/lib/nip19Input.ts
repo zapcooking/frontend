@@ -73,15 +73,19 @@ export function stripNostrPrefix(input: string): string {
  * is refused too. No other identifier can contain the prefix: `1` is not a
  * bech32 data character.
  *
+ * The same key without its first letter (`sec1…`, `cryptsec1…`) counts too, but
+ * only when at least 20 bech32 data characters follow, so ordinary words that
+ * happen to contain `sec1` still search.
+ *
  * A raw 64-hex secret key is deliberately not detected: hex is
  * indistinguishable from a public key or event id, and refusing every hex
  * string would break legitimate searches.
  *
- * The people, recipe and note searches check this first: search text goes into
+ * The people, recipe, note and GIF searches check this first: search text goes into
  * the address bar and to search services, and a key belongs in neither.
  */
 export function isSecretKeyInput(input: string): boolean {
-  return /n(?:crypt)?sec1[a-z0-9]/i.test(input || '');
+  return /n(?:crypt)?sec1[a-z0-9]|sec1[ac-hj-np-z02-9]{20}/i.test(input || '');
 }
 
 /**

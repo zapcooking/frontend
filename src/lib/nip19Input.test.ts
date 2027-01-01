@@ -106,6 +106,42 @@ describe('isSecretKeyInput', () => {
     }
   }
 
+  // The same strings without their first letter.
+  for (const key of [`sec1${body}${body}qq`, `cryptsec1${body.repeat(5)}`]) {
+    const start = key.indexOf('1') + 1;
+    const texts = {
+      alone: key,
+      capitals: key.toUpperCase(),
+      'behind nostr:': `nostr:${key}`,
+      'behind an at sign': `@${key}`,
+      'after other words': `sourdough bread ${key}`,
+      'cut off after 20 characters': key.slice(0, start + 20)
+    };
+    for (const [how, text] of Object.entries(texts)) {
+      it(`finds ${key.slice(0, start)} ${how}`, () => {
+        expect(isSecretKeyInput(text)).toBe(true);
+        expect(parseNip19Input(text)).toBeNull();
+      });
+    }
+  }
+
+  it('finds every bech32 character behind sec1, and only those', () => {
+    for (const c of '0123456789abcdefghijklmnopqrstuvwxyz') {
+      const isData = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'.includes(c);
+      expect(isSecretKeyInput(`sec1${'q'.repeat(19)}${c}`), c).toBe(isData);
+    }
+  });
+
+  it('leaves ordinary words with sec1 in them alone', () => {
+    for (const text of [
+      'sec1', 'sec12', 'parsec1', 'infosec1 meetup', 'sec1 sourdough', 'SEC1 2027', 'sec12027',
+      'sec1-elliptic-curve-cryptography', 'sec1footballchampionship2027', 'sec1/sourdough/starter/bread',
+      `sec1${body.slice(0, 19)}`, `sec1 ${body}`
+    ]) {
+      expect(isSecretKeyInput(text), text).toBe(false);
+    }
+  });
+
   it('leaves names, addresses and public identifiers alone', () => {
     const pubkey = '85df822a86599ffbe8143db1e1e1bf2d162fa60fc685c65515963e67cfd7499f';
     for (const text of [
