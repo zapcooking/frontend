@@ -200,9 +200,9 @@ export function formatNumber(value: number | null): string {
     return '';
   }
   
-  // Round to 2 decimal places, then remove trailing zeros
+  // Round to 2 decimal places; Number.prototype.toString() omits trailing fractional zeros
   const rounded = Math.round(value * 100) / 100;
-  return rounded.toString().replace(/\.?0+$/, '');
+  return rounded.toString();
 }
 
 /**
